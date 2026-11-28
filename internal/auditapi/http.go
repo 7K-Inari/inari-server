@@ -7,6 +7,7 @@ package auditapi
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -115,11 +116,40 @@ func (h *Handler) authorizeAuditService(ctx context.Context) (*authn.Identity, e
 	return id, nil
 }
 
-func (h *Handler) ingest(ctx context.Context, _ *ingestEventInput) (*ingestEventOutput, error) {
-	if _, err := h.authorizeAuditService(ctx); err != nil {
+func (h *Handler) ingest(ctx context.Context, in *ingestEventInput) (*ingestEventOutput, error) {
+	identity, err := h.authorizeAuditService(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return nil, huma.Error501NotImplemented("audit ingestion store not configured")
+	org, err := h.tenants.GetTenant(ctx, in.Org)
+	if errors.Is(err, tenancy.ErrOrgNotFound) {
+		return nil, huma.Error404NotFound("organization not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(in.Body.Payload)
+	if err != nil {
+		return nil, huma.Error400BadRequest("payload must be valid JSON")
+	}
+	event, replay, err := h.store.RecordExternal(ctx, h.db, audit.ExternalEvent{
+		ClientID: identity.AuthorizedParty, EventID: in.Body.EventID, OrgID: org.ID,
+		Actor: in.Body.Actor, Impersonator: identity.AuthorizedParty + ":" + identity.Subject,
+		Action: in.Body.Action, ObjectType: in.Body.ObjectType, ObjectID: in.Body.ObjectID, Payload: payload,
+	})
+	if errors.Is(err, audit.ErrInvalidExternalEvent) {
+		return nil, huma.Error400BadRequest("invalid external audit event")
+	}
+	if errors.Is(err, audit.ErrExternalEventConflict) {
+		return nil, huma.Error409Conflict("event ID was already used for different content")
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &ingestEventOutput{}
+	out.Body.Event = event
+	out.Body.Replay = replay
+	return out, nil
 }
 
 func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
@@ -127,7 +157,14 @@ func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*typ
 	if id == nil {
 		return nil, nil, huma.Error401Unauthorized("unauthenticated")
 	}
-	if !id.MemberOf(slug) {
+	machineService := false
+	if _, configured := h.auditServiceIdentities[id.AuthorizedParty]; configured {
+		if _, err := h.authorizeAuditService(ctx); err != nil {
+			return nil, nil, err
+		}
+		machineService = true
+	}
+	if !machineService && !id.MemberOf(slug) {
 		return nil, nil, huma.Error403Forbidden("not a member of this organization")
 	}
 	org, err := h.tenants.GetTenant(ctx, slug)
@@ -137,12 +174,14 @@ func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*typ
 	if err != nil {
 		return nil, nil, err
 	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
+	if !machineService {
+		ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			return nil, nil, huma.Error403Forbidden("insufficient permissions")
+		}
 	}
 	return org, id, nil
 }

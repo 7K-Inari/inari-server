@@ -94,6 +94,9 @@ type Deps struct {
 	// TenantProvisioningIdentities enables actor-free service-account creation
 	// only for exact client/subject pairs; the route set is unchanged.
 	TenantProvisioningIdentities map[string]string
+	// AuditServiceIdentities enables generic audit append/read access only for
+	// exact client/subject pairs carrying the audit scope.
+	AuditServiceIdentities map[string]string
 
 	// Platform-declared agent compatibility policy (config.Agent* fields);
 	// all empty omits the agentCompat block from cluster responses.
@@ -170,5 +173,6 @@ func Register(api huma.API, d Deps) {
 	extensionhost.NewMetaHandler(contractPolicy, d.ServerVersion).RegisterRoutes(api)
 	usergit.NewHandler(d.UserGit, d.Tenancy, d.Authz).RegisterRoutes(api)
 	featureflags.NewHandler(d.FeatureFlags, d.FeatureFlagsResolver, d.Tenancy, d.Clusters, d.Authz, d.FeatureFlagEnvOverrides).RegisterRoutes(api)
-	auditapi.NewHandler(d.DB, d.AuditStore, d.Tenancy, d.Authz).RegisterRoutes(api)
+	auditapi.NewHandler(d.DB, d.AuditStore, d.Tenancy, d.Authz).
+		WithAuditServiceIdentities(d.AuditServiceIdentities).RegisterRoutes(api)
 }

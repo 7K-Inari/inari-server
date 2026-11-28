@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -59,7 +60,9 @@ func ValidateExternalEvent(event ExternalEvent) error {
 	if strings.ContainsAny(event.Actor+event.ObjectID, "\x00\r\n\t") {
 		return invalid("actor and object ID contain control characters")
 	}
-	if len(event.Payload) > maxExternalPayloadBytes || len(event.Payload) > 0 && !json.Valid(event.Payload) {
+	trimmedPayload := bytes.TrimSpace(event.Payload)
+	if len(event.Payload) > maxExternalPayloadBytes || len(trimmedPayload) > 0 &&
+		(trimmedPayload[0] != '{' || !json.Valid(trimmedPayload)) {
 		return invalid("payload must be a JSON object no larger than 32 KiB")
 	}
 	return nil

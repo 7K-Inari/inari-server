@@ -53,8 +53,11 @@ type Config struct {
 	// TenantProvisioningIdentities maps allowed OAuth client IDs to exact
 	// Keycloak service-account subjects. Empty disables actor-free creation.
 	TenantProvisioningIdentities map[string]string
-	OpenFGAAPIURL                string
-	OpenFGAStoreName             string
+	// AuditServiceIdentities maps exact OAuth client/subject pairs allowed to
+	// append and read generic audit events. Empty disables machine audit access.
+	AuditServiceIdentities map[string]string
+	OpenFGAAPIURL          string
+	OpenFGAStoreName       string
 	// PlatformAdminGroup is the Keycloak realm group whose members receive
 	// platform:inari org_creator tuples (M1; path relative to realm root).
 	PlatformAdminGroup string
@@ -598,6 +601,10 @@ func Load() (*Config, error) {
 	}
 	var err error
 	c.TenantProvisioningIdentities, err = serviceIdentitiesEnv("INARI_TENANT_PROVISIONING_IDENTITIES")
+	if err != nil {
+		return nil, err
+	}
+	c.AuditServiceIdentities, err = serviceIdentitiesEnv("INARI_AUDIT_SERVICE_IDENTITIES")
 	if err != nil {
 		return nil, err
 	}

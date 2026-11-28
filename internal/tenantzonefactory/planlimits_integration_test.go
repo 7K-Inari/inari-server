@@ -29,6 +29,17 @@ func TestZoneVendingDeniedWithoutFeature(t *testing.T) {
 	if code != http.StatusForbidden {
 		t.Fatalf("request zone = %d %s, want 403", code, body)
 	}
+	var denial struct {
+		Code      string `json:"code"`
+		LimitKind string `json:"limitKind"`
+		Limit     string `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(body), &denial); err != nil {
+		t.Fatal(err)
+	}
+	if denial.Code != "plan_limit_exceeded" || denial.LimitKind != "feature" || denial.Limit != planlimits.GateZoneVending {
+		t.Fatalf("request zone denial payload = %+v", denial)
+	}
 	if len(f.aws.CreatedAccounts()) != 0 || f.wiring.wired != 0 {
 		t.Fatal("denied zone vending produced external work")
 	}

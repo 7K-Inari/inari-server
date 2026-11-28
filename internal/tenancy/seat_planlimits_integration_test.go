@@ -11,6 +11,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 type staticSeatLimits struct{ maximum int64 }
@@ -47,6 +48,38 @@ func TestDeveloperSeatLimitDeniesOnlyNewMembers(t *testing.T) {
 
 	if err := svc.SetMemberRole(ctx, "user-1", "acme", "user-1", "admin"); err != nil {
 		t.Fatalf("existing member must remain manageable at cap: %v", err)
+	}
+}
+
+func TestDeveloperSeatLimitDeniesBeforeCustomAnchorTeamCreation(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := newFakeIdP()
+	idp.users["user-1"] = true
+	idp.users["user-2"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore()).
+		WithPlanLimitsProvider(staticSeatLimits{maximum: 1})
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{Name: "auditor"}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = svc.SetMemberRole(ctx, "user-1", "acme", "user-2", "auditor")
+	var denied *planlimits.LimitExceededError
+	if !errors.As(err, &denied) || denied.Limit != planlimits.LimitDeveloperSeats {
+		t.Fatalf("new member denial = %T %+v", err, err)
+	}
+	teams, err := svc.ListTeams(ctx, org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, team := range teams {
+		if team.Name == "auditor" {
+			t.Fatal("seat-denied request created the custom role anchor team")
+		}
 	}
 }
 

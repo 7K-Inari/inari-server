@@ -19,6 +19,37 @@ func (p staticPlanLimits) PlanLimits(context.Context, string) (planlimits.Limits
 	return p.limits, nil
 }
 
+type failingPlanLimits struct{}
+
+func (failingPlanLimits) PlanLimits(context.Context, string) (planlimits.Limits, error) {
+	return planlimits.Limits{}, errors.New("identity provider unavailable")
+}
+
+func TestClusterLimitProviderFailureHTTPError(t *testing.T) {
+	srv, svc, _ := itServerDB(t, itAuthorizer{allow: true})
+	defer srv.Close()
+	svc.WithPlanLimitsProvider(failingPlanLimits{})
+
+	code, body := itReq(t, srv, http.MethodPost, "/api/v1/tenants/acme/clusters", "good", `{"name":"blocked-by-outage"}`)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("provider failure create = %d %s, want 503", code, body)
+	}
+	var payload struct {
+		Code       string `json:"code"`
+		UpgradeURL string `json:"upgradeUrl"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Code != "plan_limits_unavailable" || payload.UpgradeURL != "" {
+		t.Fatalf("provider failure payload = %+v", payload)
+	}
+	clusters, err := svc.ListClusters(context.Background(), "org:1")
+	if err != nil || len(clusters) != 0 {
+		t.Fatalf("provider failure created clusters = %+v, %v", clusters, err)
+	}
+}
+
 func TestClusterLimitHTTPErrorAndExistingUsage(t *testing.T) {
 	srv, svc, _ := itServerDB(t, itAuthorizer{allow: true})
 	defer srv.Close()

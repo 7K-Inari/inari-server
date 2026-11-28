@@ -29,18 +29,34 @@ type TenantResolver interface {
 
 // Handler exposes the audit REST surface.
 type Handler struct {
-	db      *db.DB
-	store   *audit.Store
-	tenants TenantResolver
-	authz   authz.Authorizer
+	db                     *db.DB
+	store                  *audit.Store
+	tenants                TenantResolver
+	authz                  authz.Authorizer
+	auditServiceIdentities map[string]string
 }
 
 func NewHandler(d *db.DB, store *audit.Store, tenants TenantResolver, az authz.Authorizer) *Handler {
 	return &Handler{db: d, store: store, tenants: tenants, authz: az}
 }
 
+// WithAuditServiceIdentities configures exact OAuth client/subject pairs that
+// may append and read audit events without an interactive tenant membership.
+func (h *Handler) WithAuditServiceIdentities(identities map[string]string) *Handler {
+	h.auditServiceIdentities = identities
+	return h
+}
+
 // RegisterRoutes mounts the audit API on the huma API instance.
 func (h *Handler) RegisterRoutes(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "ingestAuditEvent",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tenants/{org}/audit-events",
+		Summary:     "Append a generic audit event for an authorized machine service",
+		Security:    httpserver.SecurityRequirement(),
+	}, h.ingest)
+
 	huma.Register(api, huma.Operation{
 		OperationID: "listAuditEvents",
 		Method:      http.MethodGet,
@@ -64,6 +80,46 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Summary:     "Org audit log as CSV (same filters as the list)",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.exportCSV)
+}
+
+const auditServiceScope = "audit"
+
+type ingestEventInput struct {
+	Org  string `path:"org"`
+	Body struct {
+		EventID    string         `json:"eventId" minLength:"1" maxLength:"128"`
+		Actor      string         `json:"actor" minLength:"1" maxLength:"256"`
+		Action     string         `json:"action" minLength:"1" maxLength:"128"`
+		ObjectType string         `json:"objectType" minLength:"1" maxLength:"128"`
+		ObjectID   string         `json:"objectId" minLength:"1" maxLength:"256"`
+		Payload    map[string]any `json:"payload"`
+	}
+}
+
+type ingestEventOutput struct {
+	Body struct {
+		Event  types.AuditEvent `json:"event"`
+		Replay bool             `json:"replay"`
+	}
+}
+
+func (h *Handler) authorizeAuditService(ctx context.Context) (*authn.Identity, error) {
+	id := httpserver.IdentityFromContext(ctx)
+	if id == nil {
+		return nil, huma.Error401Unauthorized("unauthenticated")
+	}
+	expected, configured := h.auditServiceIdentities[id.AuthorizedParty]
+	if !configured || expected == "" || id.Subject != expected || !id.HasScope(auditServiceScope) {
+		return nil, huma.Error403Forbidden("audit service identity is not authorized")
+	}
+	return id, nil
+}
+
+func (h *Handler) ingest(ctx context.Context, _ *ingestEventInput) (*ingestEventOutput, error) {
+	if _, err := h.authorizeAuditService(ctx); err != nil {
+		return nil, err
+	}
+	return nil, huma.Error501NotImplemented("audit ingestion store not configured")
 }
 
 func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {

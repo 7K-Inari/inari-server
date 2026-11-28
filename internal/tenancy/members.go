@@ -47,6 +47,11 @@ func (s *Service) AddMember(ctx context.Context, actor, slug, teamName, userID s
 	if err != nil {
 		return err
 	}
+	releaseSeat, err := s.admitNewSeat(ctx, org, userID)
+	if err != nil {
+		return err
+	}
+	defer releaseSeat()
 	if err := s.idp.AddOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
 		return fmt.Errorf("tenancy: add org member: %w", err)
 	}
@@ -194,6 +199,11 @@ func (s *Service) SetMemberRole(ctx context.Context, actor, slug, userID, roleID
 	if err != nil {
 		return err
 	}
+	releaseSeat, err := s.admitNewSeat(ctx, org, userID)
+	if err != nil {
+		return err
+	}
+	defer releaseSeat()
 	anchor, err := s.ensureTeam(ctx, actor, org, AnchorTeamForRole(role), role)
 	if err != nil {
 		return err

@@ -45,7 +45,7 @@ func TestAuditIngestionRejectsUnconfiguredService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("unconfigured audit service status = %d, want 403", resp.StatusCode)
 	}

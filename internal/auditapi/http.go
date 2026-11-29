@@ -7,6 +7,7 @@ package auditapi
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -29,18 +30,34 @@ type TenantResolver interface {
 
 // Handler exposes the audit REST surface.
 type Handler struct {
-	db      *db.DB
-	store   *audit.Store
-	tenants TenantResolver
-	authz   authz.Authorizer
+	db                     *db.DB
+	store                  *audit.Store
+	tenants                TenantResolver
+	authz                  authz.Authorizer
+	auditServiceIdentities map[string]string
 }
 
 func NewHandler(d *db.DB, store *audit.Store, tenants TenantResolver, az authz.Authorizer) *Handler {
 	return &Handler{db: d, store: store, tenants: tenants, authz: az}
 }
 
+// WithAuditServiceIdentities configures exact OAuth client/subject pairs that
+// may append and read audit events without an interactive tenant membership.
+func (h *Handler) WithAuditServiceIdentities(identities map[string]string) *Handler {
+	h.auditServiceIdentities = identities
+	return h
+}
+
 // RegisterRoutes mounts the audit API on the huma API instance.
 func (h *Handler) RegisterRoutes(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "ingestAuditEvent",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tenants/{org}/audit-events",
+		Summary:     "Append a generic audit event for an authorized machine service",
+		Security:    httpserver.SecurityRequirement(),
+	}, h.ingest)
+
 	huma.Register(api, huma.Operation{
 		OperationID: "listAuditEvents",
 		Method:      http.MethodGet,
@@ -66,12 +83,88 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.exportCSV)
 }
 
+const auditServiceScope = "audit"
+
+type ingestEventInput struct {
+	Org  string `path:"org"`
+	Body struct {
+		EventID    string         `json:"eventId" minLength:"1" maxLength:"128"`
+		Actor      string         `json:"actor" minLength:"1" maxLength:"256"`
+		Action     string         `json:"action" minLength:"1" maxLength:"128"`
+		ObjectType string         `json:"objectType" minLength:"1" maxLength:"128"`
+		ObjectID   string         `json:"objectId" minLength:"1" maxLength:"256"`
+		Payload    map[string]any `json:"payload"`
+	}
+}
+
+type ingestEventOutput struct {
+	Body struct {
+		Event  types.AuditEvent `json:"event"`
+		Replay bool             `json:"replay"`
+	}
+}
+
+func (h *Handler) authorizeAuditService(ctx context.Context) (*authn.Identity, error) {
+	id := httpserver.IdentityFromContext(ctx)
+	if id == nil {
+		return nil, huma.Error401Unauthorized("unauthenticated")
+	}
+	expected, configured := h.auditServiceIdentities[id.AuthorizedParty]
+	if !configured || expected == "" || id.Subject != expected || !id.HasScope(auditServiceScope) {
+		return nil, huma.Error403Forbidden("audit service identity is not authorized")
+	}
+	return id, nil
+}
+
+func (h *Handler) ingest(ctx context.Context, in *ingestEventInput) (*ingestEventOutput, error) {
+	identity, err := h.authorizeAuditService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	org, err := h.tenants.GetTenant(ctx, in.Org)
+	if errors.Is(err, tenancy.ErrOrgNotFound) {
+		return nil, huma.Error404NotFound("organization not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(in.Body.Payload)
+	if err != nil {
+		return nil, huma.Error400BadRequest("payload must be valid JSON")
+	}
+	event, replay, err := h.store.RecordExternal(ctx, h.db, audit.ExternalEvent{
+		ClientID: identity.AuthorizedParty, EventID: in.Body.EventID, OrgID: org.ID,
+		Actor: in.Body.Actor, Impersonator: identity.AuthorizedParty + ":" + identity.Subject,
+		Action: in.Body.Action, ObjectType: in.Body.ObjectType, ObjectID: in.Body.ObjectID, Payload: payload,
+	})
+	if errors.Is(err, audit.ErrInvalidExternalEvent) {
+		return nil, huma.Error400BadRequest("invalid external audit event")
+	}
+	if errors.Is(err, audit.ErrExternalEventConflict) {
+		return nil, huma.Error409Conflict("event ID was already used for different content")
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &ingestEventOutput{}
+	out.Body.Event = event
+	out.Body.Replay = replay
+	return out, nil
+}
+
 func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
 	id := httpserver.IdentityFromContext(ctx)
 	if id == nil {
 		return nil, nil, huma.Error401Unauthorized("unauthenticated")
 	}
-	if !id.MemberOf(slug) {
+	machineService := false
+	if _, configured := h.auditServiceIdentities[id.AuthorizedParty]; configured {
+		if _, err := h.authorizeAuditService(ctx); err != nil {
+			return nil, nil, err
+		}
+		machineService = true
+	}
+	if !machineService && !id.MemberOf(slug) {
 		return nil, nil, huma.Error403Forbidden("not a member of this organization")
 	}
 	org, err := h.tenants.GetTenant(ctx, slug)
@@ -81,12 +174,14 @@ func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*typ
 	if err != nil {
 		return nil, nil, err
 	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
+	if !machineService {
+		ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			return nil, nil, huma.Error403Forbidden("insufficient permissions")
+		}
 	}
 	return org, id, nil
 }

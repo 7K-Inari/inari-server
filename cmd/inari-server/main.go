@@ -1187,6 +1187,7 @@ func run() error {
 
 		PlatformAdminGroup:           cfg.PlatformAdminGroup,
 		TenantProvisioningIdentities: cfg.TenantProvisioningIdentities,
+		AuditServiceIdentities:       cfg.AuditServiceIdentities,
 
 		// Feature A repo-write enforcement (decision 5b): team-scope repos
 		// are writable by owning-team members; platform repos by settings-write.

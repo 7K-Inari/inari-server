@@ -61,6 +61,9 @@ func ValidateExternalEvent(event ExternalEvent) error {
 		return invalid("actor and object ID contain control characters")
 	}
 	trimmedPayload := bytes.TrimSpace(event.Payload)
+	if len(event.Payload) > 0 && len(trimmedPayload) == 0 {
+		return invalid("payload must be a JSON object no larger than 32 KiB")
+	}
 	if len(event.Payload) > maxExternalPayloadBytes || len(trimmedPayload) > 0 &&
 		(trimmedPayload[0] != '{' || !json.Valid(trimmedPayload)) {
 		return invalid("payload must be a JSON object no larger than 32 KiB")

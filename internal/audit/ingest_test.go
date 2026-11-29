@@ -33,6 +33,9 @@ func TestValidateExternalEvent(t *testing.T) {
 		{name: "payload must be object", mutate: func(e *ExternalEvent) {
 			e.Payload = json.RawMessage(`[1,2,3]`)
 		}},
+		{name: "payload cannot be whitespace", mutate: func(e *ExternalEvent) {
+			e.Payload = json.RawMessage(` `)
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

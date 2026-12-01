@@ -130,9 +130,9 @@ func TestQARoutingAuthInterceptorFiresThroughChi(t *testing.T) {
 		t.Fatalf("open stream: %v", err)
 	}
 	defer func() { _ = stream.Close() }()
-	if err := stream.Send(&agentv1.ConnectRequest{}); err != nil {
-		t.Fatalf("send: %v", err)
-	}
+	// The interceptor may reject and close the stream before Send returns.
+	// Receive is the authoritative assertion for the Connect error code.
+	_ = stream.Send(&agentv1.ConnectRequest{})
 	_, err = stream.Receive()
 	var connectErr *connect.Error
 	if !errors.As(err, &connectErr) || connectErr.Code() != connect.CodeUnauthenticated {

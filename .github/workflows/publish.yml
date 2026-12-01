@@ -18,12 +18,22 @@ env:
   IMAGE: ghcr.io/7k-inari/inari-server
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Validate stable or RC version
+        run: scripts/release-version.sh validate '${{ inputs.version }}'
+
   # Publish the huma-generated OpenAPI contract as an OCI artifact so the
   # inari-ui (and any other client) can codegen TypeScript types from the
   # exact released schema instead of hand-maintained copies (the drift
   # class behind e.g. 422 "unexpected property" in production).
   openapi:
+    needs: validate
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       SPEC_IMAGE: ghcr.io/7k-inari/inari-server-openapi
     steps:
@@ -47,13 +57,12 @@ jobs:
       - name: push spec to GHCR
         id: push
         run: |
-          major_minor="${VERSION%.*}"
-          for tag in "${VERSION}" "${major_minor}" "latest"; do
-            out="$(oras push "${SPEC_IMAGE}:${tag}" \
-              dist/openapi.yaml:application/vnd.oai.openapi+yaml)"
-            echo "${out}"
-            if [ "${tag}" = "${VERSION}" ]; then
-              echo "digest=$(echo "${out}" | grep -oE 'sha256:[a-f0-9]{64}' | tail -1)" >> "$GITHUB_OUTPUT"
+          mapfile -t refs < <(scripts/release-version.sh tags "$SPEC_IMAGE" "$VERSION")
+          for ref in "${refs[@]}"; do
+            out="$(oras push "$ref" dist/openapi.yaml:application/vnd.oai.openapi+yaml)"
+            echo "$out"
+            if [ "$ref" = "${SPEC_IMAGE}:${VERSION}" ]; then
+              echo "digest=$(echo "$out" | grep -oE 'sha256:[a-f0-9]{64}' | tail -1)" >> "$GITHUB_OUTPUT"
             fi
           done
         env:
@@ -66,7 +75,10 @@ jobs:
         run: cosign sign --yes ${{ env.SPEC_IMAGE }}@${{ steps.push.outputs.digest }}
 
   build:
+    needs: validate
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -81,12 +93,9 @@ jobs:
       - name: image tags
         id: tags
         run: |
-          major_minor="${VERSION%.*}"
           {
             echo "tags<<EOF"
-            echo "${IMAGE}:${VERSION}"
-            echo "${IMAGE}:${major_minor}"
-            echo "${IMAGE}:latest"
+            scripts/release-version.sh tags "$IMAGE" "$VERSION"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
         env:
@@ -131,7 +140,10 @@ jobs:
   # same version tags as the server image — the inari-server chart's
   # kubeproxy.image.tag defaults to the chart appVersion.
   build-kubeproxy:
+    needs: validate
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       IMAGE: ghcr.io/7k-inari/inari-kubeproxy
     steps:
@@ -148,12 +160,9 @@ jobs:
       - name: image tags
         id: tags
         run: |
-          major_minor="${VERSION%.*}"
           {
             echo "tags<<EOF"
-            echo "${IMAGE}:${VERSION}"
-            echo "${IMAGE}:${major_minor}"
-            echo "${IMAGE}:latest"
+            scripts/release-version.sh tags "$IMAGE" "$VERSION"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
         env:
@@ -192,3 +201,25 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  metadata:
+    needs: [openapi, build, build-kubeproxy]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Write immutable release artifact manifest
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
+          KUBEPROXY_DIGEST: ${{ needs.build-kubeproxy.outputs.digest }}
+          OPENAPI_DIGEST: ${{ needs.openapi.outputs.digest }}
+        run: |
+          scripts/release-version.sh manifest "$VERSION" "$SOURCE_SHA" \
+            "image=$IMAGE_DIGEST" "kubeproxy=$KUBEPROXY_DIGEST" "openApi=$OPENAPI_DIGEST" \
+            > release-artifacts.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-artifacts-${{ inputs.version }}
+          path: release-artifacts.json
+          if-no-files-found: error

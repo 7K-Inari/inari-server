@@ -44,6 +44,9 @@ jobs:
       - if: steps.gate.outputs.skip != 'true'
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
         with:
+          # Use the PAT when configured so Release PR opened/synchronize events
+          # trigger normal PR checks. GITHUB_TOKEN remains the documented fallback.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           skip-github-release: true

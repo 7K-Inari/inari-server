@@ -1,5 +1,7 @@
 {
   "include-component-in-tag": false,
+  "versioning": "prerelease",
+  "prerelease": false,
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": true,
   "changelog-sections": [
@@ -11,7 +13,8 @@
   ],
   "packages": {
     ".": {
-      "release-type": "go"
+      "release-type": "go",
+      "prerelease-type": "rc.1"
     }
   }
 }

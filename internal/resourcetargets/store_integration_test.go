@@ -142,3 +142,27 @@ func TestStoreRejectsDuplicateAndRevocationSurvivesStaleFGA(t *testing.T) {
 		t.Fatal("stale cached allow must not bypass a deleted DB grant")
 	}
 }
+
+func TestStoreListAllQualifiesColumnsAndFiltersDeletingOrganizations(t *testing.T) {
+	database, ctx, _, _ := setupStore(t)
+	s := NewStore()
+	if err := s.Create(ctx, database.Pool, testTarget("target-1")); err != nil {
+		t.Fatal(err)
+	}
+	other := testTarget("target-other")
+	other.OrgID = "org:other"
+	if err := s.Create(ctx, database.Pool, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE organizations SET status='deleting' WHERE id='org:other'`); err != nil {
+		t.Fatal(err)
+	}
+
+	targets, err := s.ListAll(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(targets) != 1 || targets[0].ID != "target-1" {
+		t.Fatalf("list all = %+v, want only target-1 from the active organization", targets)
+	}
+}

@@ -105,7 +105,9 @@ func (s *Store) List(ctx context.Context, q db.Querier, orgID, capability string
 // ListAll feeds authorization convergence. Deleting organizations are skipped
 // so this reconciler cannot resurrect tuples retracted by tenant teardown.
 func (s *Store) ListAll(ctx context.Context, q db.Querier) ([]*Target, error) {
-	rows, err := q.Query(ctx, `SELECT `+targetColumns+` FROM resource_targets rt
+	rows, err := q.Query(ctx, `SELECT rt.id, rt.org_id, rt.name, rt.resource_kind, rt.resource_id, rt.capability, rt.config,
+		rt.enabled, rt.is_default, rt.revision, rt.created_by, rt.created_at, rt.updated_at
+		FROM resource_targets rt
 		JOIN organizations o ON o.id=rt.org_id AND o.status='active' ORDER BY rt.org_id, rt.id`)
 	if err != nil {
 		return nil, err

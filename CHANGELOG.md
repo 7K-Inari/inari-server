@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.1.1](https://github.com/7K-Inari/inari-server/compare/v4.1.0...v4.1.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* qualify resource target list columns ([9bc67a8](https://github.com/7K-Inari/inari-server/commit/9bc67a8c8287bf3abcb7f5a340d167b1cb6ef8bc))
+* qualify resource target list columns ([b31f9b8](https://github.com/7K-Inari/inari-server/commit/b31f9b84d670da1dd3623a0d17efecf73e9da8de))
+
 ## [4.1.0](https://github.com/7K-Inari/inari-server/compare/v4.0.0...v4.1.0) (2026-11-29)
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.1.4](https://github.com/7K-Inari/inari-server/compare/v4.1.3...v4.1.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* **scaffold:** resolve source IDs in later steps ([b3a5dbb](https://github.com/7K-Inari/inari-server/commit/b3a5dbbcc3df62c37959b51ee6799271d8a06c3f))
+* **scaffold:** resolve source IDs in later steps ([59e9182](https://github.com/7K-Inari/inari-server/commit/59e91828fa5d4de230785a9d4452d0e8e4ab3b88))
+
 ## [4.1.3](https://github.com/7K-Inari/inari-server/compare/v4.1.2...v4.1.3) (2026-12-09)
 
 

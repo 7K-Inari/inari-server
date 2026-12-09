@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
@@ -61,6 +62,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/approvals/{id}",
 		Summary:     "Get one approval request",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.get)
 
 	huma.Register(api, huma.Operation{
@@ -69,6 +71,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/approvals/{id}/decide",
 		Summary:     "Approve or reject a pending approval request",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.decide)
 
 	huma.Register(api, huma.Operation{
@@ -77,6 +80,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/approvals/{id}/cancel",
 		Summary:     "Withdraw a pending approval request (requester only)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.cancel)
 
 	huma.Register(api, huma.Operation{
@@ -156,6 +160,13 @@ type approvalPathInput struct {
 	ID  string `path:"id"`
 }
 
+func validateApprovalID(id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return huma.Error400BadRequest("approval id must be a valid UUID")
+	}
+	return nil
+}
+
 // inboxListLimit bounds the caller-scoped inbox aggregate.
 const (
 	inboxDefaultLimit = 50
@@ -225,6 +236,9 @@ type approvalOutput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *approvalPathInput) (*approvalOutput, error) {
+	if err := validateApprovalID(in.ID); err != nil {
+		return nil, err
+	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
@@ -242,6 +256,9 @@ func (h *Handler) get(ctx context.Context, in *approvalPathInput) (*approvalOutp
 }
 
 func (h *Handler) cancel(ctx context.Context, in *approvalPathInput) (*approvalOutput, error) {
+	if err := validateApprovalID(in.ID); err != nil {
+		return nil, err
+	}
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
 	if err != nil {
 		org, id, err = h.authorizeOrgFallback(ctx, in.Org, authz.PermApprovalsManage, err)
@@ -406,6 +423,9 @@ func (h *Handler) authorizeOrgFallback(ctx context.Context, slug, permission str
 }
 
 func (h *Handler) decide(ctx context.Context, in *decideInput) (*decideOutput, error) {
+	if err := validateApprovalID(in.ID); err != nil {
+		return nil, err
+	}
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
 	if err != nil {
 		org, id, err = h.authorizeOrgFallback(ctx, in.Org, authz.PermApprovalsManage, err)

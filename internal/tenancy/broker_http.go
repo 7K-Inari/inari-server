@@ -35,6 +35,7 @@ func (h *Handler) registerBrokerRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/identity/providers",
 		Summary:     "Broker an OIDC identity provider into the tenant; the client secret is write-only (org admin only)",
 		Security:    sec,
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.createBrokeredIdP)
 
 	huma.Register(api, huma.Operation{
@@ -51,6 +52,7 @@ func (h *Handler) registerBrokerRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/identity/providers/{alias}",
 		Summary:     "Update a brokered identity provider; clientSecret rotates the secret when set (org admin only)",
 		Security:    sec,
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.updateBrokeredIdP)
 
 	huma.Register(api, huma.Operation{
@@ -80,6 +82,7 @@ func (h *Handler) registerBrokerRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/identity/provider",
 		Summary:     "Create-or-replace the tenant's single identity provider (UI contract; org admin only)",
 		Security:    sec,
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.putProviderCompat)
 
 	huma.Register(api, huma.Operation{
@@ -261,6 +264,8 @@ func providerCompatResult(broker *types.BrokeredIdP, err error) (*providerCompat
 		return nil, huma.Error409Conflict("organization already has an identity provider")
 	case errors.Is(err, ErrDomainTaken):
 		return nil, huma.Error409Conflict("domain already used by another organization")
+	case errors.Is(err, ErrInvalidIssuerURL):
+		return nil, huma.Error400BadRequest("issuerUrl must be an absolute HTTPS URL")
 	case errors.Is(err, ErrInvalidDomain):
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	case err != nil:
@@ -416,6 +421,8 @@ func brokeredIdPResult(broker *types.BrokeredIdP, err error) (*brokeredIdPOutput
 		return nil, huma.Error409Conflict("organization already has an identity provider")
 	case errors.Is(err, ErrDomainTaken):
 		return nil, huma.Error409Conflict("domain already used by another organization")
+	case errors.Is(err, ErrInvalidIssuerURL):
+		return nil, huma.Error400BadRequest("issuerUrl must be an absolute HTTPS URL")
 	case errors.Is(err, ErrInvalidDomain):
 		return nil, huma.Error400BadRequest(err.Error())
 	case errors.Is(err, ErrOrgNotFound):

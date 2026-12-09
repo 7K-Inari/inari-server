@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -257,6 +258,10 @@ func (s *Store) SetVisibility(ctx context.Context, q db.Querier, rules []types.V
 		const sql = `INSERT INTO catalog_visibility (item_id, org_id, cluster_id) VALUES ($1,$2,$3)
 		             ON CONFLICT (item_id, org_id, cluster_id) DO NOTHING`
 		if _, err := q.Exec(ctx, sql, r.ItemID, r.OrgID, cluster); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "catalog_visibility_item_id_fkey" {
+				return ErrItemNotFound
+			}
 			return err
 		}
 	}

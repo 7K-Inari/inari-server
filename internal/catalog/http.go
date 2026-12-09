@@ -87,6 +87,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/admin/catalog/{item}/visibility",
 		Summary:     "Set per-tenant/cluster visibility rules (platform engineer)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.setVisibility)
 
 	huma.Register(api, huma.Operation{
@@ -151,6 +152,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/admin/catalog/{source}/{name}/visibility",
 		Summary:     "Set visibility for a source-qualified item (platform engineer)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.setSourceVisibility)
 }
 
@@ -365,11 +367,23 @@ func (h *Handler) setVisibility(ctx context.Context, in *visibilityInput) (*stru
 	if err != nil {
 		return nil, err
 	}
+	if _, err := h.svc.GetItemByID(ctx, in.Item); err != nil {
+		if errors.Is(err, ErrItemNotFound) {
+			return nil, huma.Error404NotFound("catalog item not found")
+		}
+		return nil, err
+	}
 	rules := make([]types.VisibilityRule, 0, len(in.Body.Rules))
 	for _, r := range in.Body.Rules {
 		rules = append(rules, types.VisibilityRule{ItemID: in.Item, OrgID: r.OrgID, ClusterID: r.ClusterID})
 	}
-	return nil, h.svc.SetVisibility(ctx, "user:"+id.Subject, rules)
+	if err := h.svc.SetVisibility(ctx, "user:"+id.Subject, rules); err != nil {
+		if errors.Is(err, ErrItemNotFound) {
+			return nil, huma.Error404NotFound("catalog item not found")
+		}
+		return nil, err
+	}
+	return nil, nil
 }
 
 type syncOutput struct {

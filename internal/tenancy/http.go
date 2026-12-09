@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -46,7 +47,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants",
 		Summary:     "Create a tenant (Keycloak Organization + default teams)",
 		Security:    httpserver.SecurityRequirement(),
-		Errors:      []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
 	}, h.createTenant)
 
 	huma.Register(api, huma.Operation{
@@ -71,6 +72,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}",
 		Summary:     "Update the tenant profile (org admin only)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.updateTenant)
 
 	huma.Register(api, huma.Operation{
@@ -184,6 +186,15 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	h.registerBrokerRoutes(api)
 }
 
+func hasControlCharacter(value string) bool {
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
 type createTenantInput struct {
 	Body struct {
 		Slug        string `json:"slug" minLength:"2" maxLength:"63" pattern:"^[a-z0-9][a-z0-9-]*$" doc:"URL-safe tenant slug"`
@@ -200,6 +211,9 @@ type tenantOutput struct {
 }
 
 func (h *Handler) createTenant(ctx context.Context, in *createTenantInput) (*tenantOutput, error) {
+	if hasControlCharacter(in.Body.DisplayName) {
+		return nil, huma.Error400BadRequest("displayName must not contain control characters")
+	}
 	id := identity(ctx)
 	if id == nil {
 		return nil, huma.Error401Unauthorized("unauthenticated")
@@ -532,6 +546,9 @@ type updateTenantInput struct {
 }
 
 func (h *Handler) updateTenant(ctx context.Context, in *updateTenantInput) (*tenantOutput, error) {
+	if hasControlCharacter(in.Body.DisplayName) {
+		return nil, huma.Error400BadRequest("displayName must not contain control characters")
+	}
 	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantSettingsWrite)
 	if err != nil {
 		return nil, err

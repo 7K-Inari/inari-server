@@ -45,6 +45,7 @@ func (h *PlatformHandler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/platform/admins/{subject}",
 		Summary:     "Grant platform admin (joins the platform admin group; org_creator tuple converges via PlatformGroupSync)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.grantAdmin)
 
 	huma.Register(api, huma.Operation{
@@ -53,6 +54,7 @@ func (h *PlatformHandler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/platform/admins/{subject}",
 		Summary:     "Revoke platform admin (leaves the platform admin group; idempotent)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.revokeAdmin)
 }
 
@@ -97,6 +99,9 @@ type platformAdminSubjectInput struct {
 }
 
 func (h *PlatformHandler) grantAdmin(ctx context.Context, in *platformAdminSubjectInput) (*struct{}, error) {
+	if hasControlCharacter(in.Subject) {
+		return nil, huma.Error400BadRequest("subject must not contain control characters")
+	}
 	actor, err := h.authorizeOrgCreator(ctx)
 	if err != nil {
 		return nil, err
@@ -112,6 +117,9 @@ func (h *PlatformHandler) grantAdmin(ctx context.Context, in *platformAdminSubje
 }
 
 func (h *PlatformHandler) revokeAdmin(ctx context.Context, in *platformAdminSubjectInput) (*struct{}, error) {
+	if hasControlCharacter(in.Subject) {
+		return nil, huma.Error400BadRequest("subject must not contain control characters")
+	}
 	actor, err := h.authorizeOrgCreator(ctx)
 	if err != nil {
 		return nil, err

@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.1.3](https://github.com/7K-Inari/inari-server/compare/v4.1.2...v4.1.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **scaffold:** preserve phases in manifest comparison ([bee415b](https://github.com/7K-Inari/inari-server/commit/bee415baa1e6117012674f7cdf343cfd83825b45))
+* **scaffold:** preserve phases in manifest comparison ([a02c7d1](https://github.com/7K-Inari/inari-server/commit/a02c7d1d33759d2d02b7e8740df045c9d07a2ff7))
+
 ## [4.1.2](https://github.com/7K-Inari/inari-server/compare/v4.1.1...v4.1.2) (2026-12-09)
 
 

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -245,6 +246,10 @@ type listAuditUIInput struct {
 	Limit      int    `query:"limit"`
 }
 
+// time.Parse accepts comma fractions and normalizes out-of-range zone
+// components, so check the RFC3339 lexical form in addition to parsing.
+var rfc3339Syntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
 func validateAuditTimestamps(in *listAuditUIInput) error {
 	for _, filter := range []struct {
 		name  string
@@ -256,7 +261,7 @@ func validateAuditTimestamps(in *listAuditUIInput) error {
 		if filter.value == "" {
 			continue
 		}
-		if _, err := time.Parse(time.RFC3339, filter.value); err != nil {
+		if _, err := time.Parse(time.RFC3339, filter.value); err != nil || !rfc3339Syntax.MatchString(filter.value) {
 			return huma.Error400BadRequest(filter.name + " must be a valid RFC3339 timestamp")
 		}
 	}

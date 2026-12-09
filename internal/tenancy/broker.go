@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -64,6 +65,12 @@ func validateIssuerURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || !u.IsAbs() || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" {
 		return ErrInvalidIssuerURL
+	}
+	if port := u.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return ErrInvalidIssuerURL
+		}
 	}
 	return nil
 }

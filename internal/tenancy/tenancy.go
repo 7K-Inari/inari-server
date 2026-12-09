@@ -685,6 +685,9 @@ func (s *Service) createTenant(ctx context.Context, actor, creatorUserID, slug, 
 		kcOrgID, err = s.idp.CreateOrganization(ctx, slug, displayName)
 	}
 	if err != nil {
+		if !ensure && errors.Is(err, ErrOrganizationAlreadyExists) {
+			return nil, nil, ErrSlugTaken
+		}
 		return nil, nil, fmt.Errorf("tenancy: create keycloak organization: %w", err)
 	}
 	org := &types.Organization{

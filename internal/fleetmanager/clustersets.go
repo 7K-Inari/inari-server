@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
@@ -42,6 +43,10 @@ func (s *Store) CreateClusterSet(ctx context.Context, q db.Querier, cs *types.Cl
 	             RETURNING ` + clusterSetCols
 	out, err := scanClusterSet(q.QueryRow(ctx, sql, cs.ID, cs.OrgID, cs.Name, sel))
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "cluster_sets_org_id_name_key" {
+			return ErrClusterSetNameTaken
+		}
 		return err
 	}
 	*cs = *out

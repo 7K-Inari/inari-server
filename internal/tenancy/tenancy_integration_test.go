@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,22 @@ func (f *fakeIdP) CreateOrganization(_ context.Context, alias, _ string) (string
 	id := fmt.Sprintf("kc-%s-%d", alias, f.nextID)
 	f.orgs[id] = alias
 	return id, nil
+}
+
+// keycloakConflictFakeIDP reproduces Keycloak's real duplicate-alias behavior,
+// unlike fakeIdP's deliberately permissive create used to exercise DB conflicts.
+type keycloakConflictFakeIDP struct{ *fakeIdP }
+
+func (f *keycloakConflictFakeIDP) CreateOrganization(ctx context.Context, alias, displayName string) (string, error) {
+	f.mu.Lock()
+	for _, existingAlias := range f.orgs {
+		if existingAlias == alias {
+			f.mu.Unlock()
+			return "", tenancy.ErrOrganizationAlreadyExists
+		}
+	}
+	f.mu.Unlock()
+	return f.fakeIdP.CreateOrganization(ctx, alias, displayName)
 }
 func (f *fakeIdP) DeleteOrganization(_ context.Context, id string) error {
 	f.mu.Lock()
@@ -280,6 +297,54 @@ func TestCreateTenantDuplicateSlugRollsBackKeycloak(t *testing.T) {
 	}
 	if len(idp.orgs) != 1 {
 		t.Errorf("keycloak orgs after compensation = %v, want 1", idp.orgs)
+	}
+}
+
+func TestCreateTenantDuplicateSlugHTTPConflict(t *testing.T) {
+	database := setupDB(t)
+	idp := &keycloakConflictFakeIDP{newFakeIdP()}
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
+	router, api := httpserver.NewRouter(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		fixedValidator{id: &authn.Identity{Subject: "user-1"}}, readyOK{},
+	)
+	tenancy.NewHandler(svc, allowOrgCreator{allow: true}).RegisterRoutes(api)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	create := func() (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/tenants",
+			strings.NewReader(`{"slug":"acme","displayName":"Acme"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer good")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+
+	if status, body := create(); status != http.StatusOK {
+		t.Fatalf("first create status = %d, want 200; body = %s", status, body)
+	}
+	status, body := create()
+	if status != http.StatusConflict {
+		t.Fatalf("duplicate create status = %d, want 409; body = %s", status, body)
+	}
+	if !strings.Contains(body, "tenant slug already exists") {
+		t.Errorf("duplicate response does not contain public conflict detail: %s", body)
+	}
+	if strings.Contains(body, "keycloak:") {
+		t.Errorf("duplicate response leaks Keycloak internals: %s", body)
 	}
 }
 

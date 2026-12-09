@@ -142,6 +142,27 @@ func TestRegistryTemplateSourceAcceptsJSONBManifestKeyOrder(t *testing.T) {
 	}
 }
 
+func TestTemplateManifestSemanticallyEqualPreservesInlinePhases(t *testing.T) {
+	manifest := TemplateManifest{
+		Name: "go-service", Version: "1.0.0", Channel: "stable",
+		Scaffold: &ScaffoldConfig{Phases: map[string]map[string]any{
+			"registerCatalog": {"lifecycle": "experimental"},
+		}},
+	}
+	expected := []byte(`{"scaffold":{"registerCatalog":{"lifecycle":"experimental"}},"channel":"stable","version":"1.0.0","name":"go-service"}`)
+	equal, err := templateManifestSemanticallyEqual(manifest, expected)
+	if err != nil || !equal {
+		t.Fatalf("inline phase lost during semantic comparison: equal=%t err=%v", equal, err)
+	}
+	equal, err = templateManifestSemanticallyEqual(manifest, []byte(`{"name":"go-service","version":"1.0.0","channel":"stable","scaffold":{"registerCatalog":{"lifecycle":"production"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if equal {
+		t.Fatal("semantic phase change was accepted")
+	}
+}
+
 func TestRegistryTemplateSourceDetectsCacheTamper(t *testing.T) {
 	source := setupTrustedTemplateRegistry(t)
 	catalogPackages, err := (CatalogTemplatePuller{source}).Pull(context.Background())

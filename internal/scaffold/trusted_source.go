@@ -160,6 +160,24 @@ func (p *RegistryTemplateSource) Get(_ context.Context, name, version string) (*
 	return pkg, nil
 }
 
+// templateManifestSemanticallyEqual compares the custom-marshaled manifest
+// content, not its object key order or its Go struct shape. JSONB may reorder
+// keys, and ScaffoldConfig.Phases exists only through its custom MarshalJSON.
+func templateManifestSemanticallyEqual(manifest TemplateManifest, expectedRaw []byte) (bool, error) {
+	actualRaw, err := json.Marshal(manifest)
+	if err != nil {
+		return false, err
+	}
+	var actual, expected any
+	if err := json.Unmarshal(actualRaw, &actual); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(expectedRaw, &expected); err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(actual, expected), nil
+}
+
 // GetArtifact resolves one exact OCI template artifact. The caller has
 // already admitted this exact ref/digest through catalog.AdmitVersion.
 func (p *RegistryTemplateSource) GetArtifact(ctx context.Context, ref, version, expectedSkeletonDigest string, expectedManifest []byte) (*TemplatePackage, error) {
@@ -200,14 +218,14 @@ func (p *RegistryTemplateSource) GetArtifact(ctx context.Context, ref, version, 
 	}
 	if len(expectedManifest) > 0 {
 		// catalog_item_versions.payload is JSONB, whose object key order is not
-		// preserved. Compare the typed content instead of struct-marshaled bytes:
-		// key reordering is benign, but every semantic manifest change still
-		// invalidates the exact signed artifact admitted for this run.
-		var expected TemplateManifest
-		if err := json.Unmarshal(expectedManifest, &expected); err != nil {
-			return nil, fmt.Errorf("scaffold: decode template manifest %s: %w", name, err)
+		// preserved. Compare semantic JSON content: key reordering is benign,
+		// but every semantic manifest change invalidates the exact signed
+		// artifact admitted for this run.
+		equal, err := templateManifestSemanticallyEqual(pkg.Manifest, expectedManifest)
+		if err != nil {
+			return nil, fmt.Errorf("scaffold: compare template manifest %s: %w", name, err)
 		}
-		if !reflect.DeepEqual(pkg.Manifest, expected) {
+		if !equal {
 			return nil, fmt.Errorf("scaffold: template %s manifest digest mismatch", name)
 		}
 	}

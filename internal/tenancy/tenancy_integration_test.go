@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,22 @@ func (f *fakeIdP) CreateOrganization(_ context.Context, alias, _ string) (string
 	id := fmt.Sprintf("kc-%s-%d", alias, f.nextID)
 	f.orgs[id] = alias
 	return id, nil
+}
+
+// keycloakConflictFakeIDP reproduces Keycloak's real duplicate-alias behavior,
+// unlike fakeIdP's deliberately permissive create used to exercise DB conflicts.
+type keycloakConflictFakeIDP struct{ *fakeIdP }
+
+func (f *keycloakConflictFakeIDP) CreateOrganization(ctx context.Context, alias, displayName string) (string, error) {
+	f.mu.Lock()
+	for _, existingAlias := range f.orgs {
+		if existingAlias == alias {
+			f.mu.Unlock()
+			return "", tenancy.ErrOrganizationAlreadyExists
+		}
+	}
+	f.mu.Unlock()
+	return f.fakeIdP.CreateOrganization(ctx, alias, displayName)
 }
 func (f *fakeIdP) DeleteOrganization(_ context.Context, id string) error {
 	f.mu.Lock()
@@ -280,6 +297,133 @@ func TestCreateTenantDuplicateSlugRollsBackKeycloak(t *testing.T) {
 	}
 	if len(idp.orgs) != 1 {
 		t.Errorf("keycloak orgs after compensation = %v, want 1", idp.orgs)
+	}
+}
+
+func TestCreateTenantDuplicateSlugHTTPConflict(t *testing.T) {
+	database := setupDB(t)
+	idp := &keycloakConflictFakeIDP{newFakeIdP()}
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
+	router, api := httpserver.NewRouter(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		fixedValidator{id: &authn.Identity{Subject: "user-1"}}, readyOK{},
+	)
+	tenancy.NewHandler(svc, allowOrgCreator{allow: true}).RegisterRoutes(api)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	create := func(slug string) (int, string, error) {
+		payload, err := json.Marshal(map[string]string{"slug": slug, "displayName": "Acme"})
+		if err != nil {
+			return 0, "", err
+		}
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/tenants",
+			strings.NewReader(string(payload)))
+		if err != nil {
+			return 0, "", err
+		}
+		req.Header.Set("Authorization", "Bearer good")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return 0, "", err
+		}
+		return resp.StatusCode, string(body), nil
+	}
+
+	for _, slug := range []string{"", strings.Repeat("a", 64)} {
+		status, body, err := create(slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != http.StatusUnprocessableEntity {
+			t.Errorf("invalid slug length %d: status = %d, want 422; body = %s", len(slug), status, body)
+		}
+	}
+
+	status, body, err := create("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("first create status = %d, want 200; body = %s", status, body)
+	}
+	status, body, err = create("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusConflict {
+		t.Fatalf("duplicate create status = %d, want 409; body = %s", status, body)
+	}
+	if !strings.Contains(body, "tenant slug already exists") {
+		t.Errorf("duplicate response does not contain public conflict detail: %s", body)
+	}
+	if strings.Contains(body, "keycloak:") {
+		t.Errorf("duplicate response leaks Keycloak internals: %s", body)
+	}
+
+	type createResult struct {
+		status int
+		body   string
+		err    error
+	}
+	const concurrentCreates = 8
+	results := make(chan createResult, concurrentCreates)
+	var wg sync.WaitGroup
+	for range concurrentCreates {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status, body, err := create("concurrent")
+			results <- createResult{status: status, body: body, err: err}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	var successes, conflicts int
+	for result := range results {
+		if result.err != nil {
+			t.Errorf("concurrent create: %v", result.err)
+			continue
+		}
+		switch result.status {
+		case http.StatusOK:
+			successes++
+		case http.StatusConflict:
+			conflicts++
+		default:
+			t.Errorf("concurrent create status = %d; body = %s", result.status, result.body)
+		}
+		if strings.Contains(result.body, "keycloak:") {
+			t.Errorf("concurrent response leaks Keycloak internals: %s", result.body)
+		}
+	}
+	if successes != 1 || conflicts != concurrentCreates-1 {
+		t.Errorf("concurrent creates: successes = %d, conflicts = %d; want 1 and %d", successes, conflicts, concurrentCreates-1)
+	}
+	var count int
+	if err := database.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM organizations WHERE slug = 'concurrent'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("stored concurrent tenants = %d, want exactly one", count)
+	}
+	idp.mu.Lock()
+	remainingKeycloakOrgs := 0
+	for _, alias := range idp.orgs {
+		if alias == "concurrent" {
+			remainingKeycloakOrgs++
+		}
+	}
+	idp.mu.Unlock()
+	if remainingKeycloakOrgs != 1 {
+		t.Errorf("remaining concurrent Keycloak organizations = %d, want exactly one", remainingKeycloakOrgs)
 	}
 }
 

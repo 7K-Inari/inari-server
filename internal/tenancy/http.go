@@ -46,6 +46,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants",
 		Summary:     "Create a tenant (Keycloak Organization + default teams)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
 	}, h.createTenant)
 
 	huma.Register(api, huma.Operation{

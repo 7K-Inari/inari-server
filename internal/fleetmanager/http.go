@@ -38,7 +38,9 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	op := func(id, method, path, summary string) huma.Operation {
 		return huma.Operation{OperationID: id, Method: method, Path: path, Summary: summary, Security: httpserver.SecurityRequirement()}
 	}
-	huma.Register(api, op("createClusterSet", http.MethodPost, "/api/v1/tenants/{org}/cluster-sets", "Create a cluster set"), h.createClusterSet)
+	createClusterSetOp := op("createClusterSet", http.MethodPost, "/api/v1/tenants/{org}/cluster-sets", "Create a cluster set")
+	createClusterSetOp.Errors = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
+	huma.Register(api, createClusterSetOp, h.createClusterSet)
 	huma.Register(api, op("listClusterSets", http.MethodGet, "/api/v1/tenants/{org}/cluster-sets", "List cluster sets"), h.listClusterSets)
 	huma.Register(api, op("getClusterSet", http.MethodGet, "/api/v1/tenants/{org}/cluster-sets/{id}", "Get a cluster set"), h.getClusterSet)
 	huma.Register(api, op("deleteClusterSet", http.MethodDelete, "/api/v1/tenants/{org}/cluster-sets/{id}", "Delete a cluster set"), h.deleteClusterSet)
@@ -95,6 +97,8 @@ func mapErr(err error) error {
 		return nil
 	case errors.Is(err, ErrNotFound):
 		return huma.Error404NotFound(ErrNotFound.Error())
+	case errors.Is(err, ErrClusterSetNameTaken):
+		return huma.Error409Conflict("cluster set name already exists in tenant")
 	case errors.Is(err, ErrInvalidInput):
 		return huma.Error422UnprocessableEntity(err.Error())
 	case errors.Is(err, ErrInvalidTransition):

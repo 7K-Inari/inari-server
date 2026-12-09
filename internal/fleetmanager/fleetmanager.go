@@ -25,6 +25,10 @@ var ErrNotFound = errors.New("fleetmanager: not found")
 // ErrInvalidInput is returned for malformed requests.
 var ErrInvalidInput = errors.New("fleetmanager: invalid input")
 
+// ErrClusterSetNameTaken is returned when an org already has a cluster set
+// with the requested name.
+var ErrClusterSetNameTaken = errors.New("fleetmanager: cluster set name already exists")
+
 // ErrInvalidTransition is returned for rollout state transitions that are
 // not allowed from the current state.
 var ErrInvalidTransition = errors.New("fleetmanager: invalid rollout transition")

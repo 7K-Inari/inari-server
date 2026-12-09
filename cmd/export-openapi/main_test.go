@@ -162,3 +162,20 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		}
 	}
 }
+
+func TestExportDuplicateResourceResponses(t *testing.T) {
+	api := buildAPI()
+	for _, path := range []string{
+		"/api/v1/tenants",
+		"/api/v1/tenants/{org}/cluster-sets",
+	} {
+		item := api.OpenAPI().Paths[path]
+		if item == nil || item.Post == nil {
+			t.Errorf("POST %s is not exported", path)
+			continue
+		}
+		if item.Post.Responses["409"] == nil {
+			t.Errorf("POST %s does not document duplicate-resource 409", path)
+		}
+	}
+}

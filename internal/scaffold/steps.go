@@ -329,15 +329,15 @@ func componentName(rc *RunContext) (string, error) {
 	return slug, nil
 }
 
-// templatePackage re-reads the run's template package from the configured
-// source (same defensive pattern as stepRendering: name must be a single
-// safe path segment and the source must hold the run's exact version).
+// templatePackage re-reads the run's exact admitted artifact. Later steps
+// must use the same source-qualified resolver as rendering: a catalog ID such
+// as e2e/go-service is not a filesystem-safe name and cannot use the legacy
+// last-synced name lookup after a server pod has been replaced.
 func templatePackage(ctx context.Context, env *ExecEnv, rc *RunContext) (*TemplatePackage, error) {
 	if env == nil || env.Templates == nil {
 		return nil, errors.New("scaffold: no template source configured")
 	}
-	name := strings.TrimPrefix(rc.Run.TemplateItemID, "template:")
-	return env.Templates.Get(ctx, name, rc.Run.TemplateVersion)
+	return templatePackageForRun(ctx, env, rc.Run)
 }
 
 // manifestParam reads one string param from a manifest scaffold block

@@ -163,6 +163,36 @@ func TestTemplateManifestSemanticallyEqualPreservesInlinePhases(t *testing.T) {
 	}
 }
 
+func TestTemplatePackageUsesExactSourceQualifiedArtifact(t *testing.T) {
+	source := setupTrustedTemplateRegistry(t)
+	catalogPackages, err := (CatalogTemplatePuller{source}).Pull(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := catalogPackages[0].Entry
+	payload, err := json.Marshal(map[string]any{
+		"manifest": json.RawMessage(catalogPackages[0].ManifestJSON), "skeletonDigest": catalogPackages[0].SkeletonDigest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := newStubCatalog()
+	catalog.byID["e2e/go-service"] = &types.CatalogItem{ID: "e2e/go-service", SourceID: "e2e", Name: "go-service", Source: types.CatalogSourceTemplate}
+	catalog.versions["e2e/go-service@1.0.0"] = &types.CatalogItemVersion{
+		ItemID: "e2e/go-service", Version: "1.0.0", ArtifactRef: entry.OCIRef + "@" + entry.Digest,
+		ArtifactDigest: entry.Digest, Payload: payload,
+	}
+	run := &types.ScaffoldRun{TemplateItemID: "e2e/go-service", TemplateVersion: "1.0.0", TemplateDigest: entry.Digest}
+	env := &ExecEnv{Templates: source, Catalog: catalog, Environment: trustedsource.EnvironmentDevelopment}
+	pkg, err := templatePackage(context.Background(), env, &RunContext{Run: run})
+	if err != nil {
+		t.Fatalf("source-qualified template rejected after rendering: %v", err)
+	}
+	if pkg.Manifest.Name != "go-service" || pkg.SkeletonDigest != catalogPackages[0].SkeletonDigest {
+		t.Fatalf("wrong exact package: %+v", pkg)
+	}
+}
+
 func TestRegistryTemplateSourceDetectsCacheTamper(t *testing.T) {
 	source := setupTrustedTemplateRegistry(t)
 	catalogPackages, err := (CatalogTemplatePuller{source}).Pull(context.Background())

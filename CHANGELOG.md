@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.1.2](https://github.com/7K-Inari/inari-server/compare/v4.1.1...v4.1.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **scaffold:** compare JSONB manifests semantically ([66058cf](https://github.com/7K-Inari/inari-server/commit/66058cfef2fd2551e9c106a25a93139bfc92d4e1))
+* **scaffold:** compare JSONB manifests semantically ([49202c4](https://github.com/7K-Inari/inari-server/commit/49202c4a85cd578d7093f352aab9bddd582bcb61))
+
 ## [4.1.1](https://github.com/7K-Inari/inari-server/compare/v4.1.0...v4.1.1) (2026-12-01)
 
 

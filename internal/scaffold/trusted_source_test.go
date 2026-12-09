@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -113,6 +114,31 @@ func TestRegistryTemplateSourceSyncAndExactGet(t *testing.T) {
 	}
 	if pkg.Manifest.Name != "go-service" || pkg.SkeletonDigest != catalogPackages[0].SkeletonDigest {
 		t.Fatalf("exact package = %+v", pkg)
+	}
+}
+
+func TestRegistryTemplateSourceAcceptsJSONBManifestKeyOrder(t *testing.T) {
+	source := setupTrustedTemplateRegistry(t)
+	catalogPackages, err := (CatalogTemplatePuller{source}).Pull(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PostgreSQL JSONB does not preserve the struct-marshaled key order. A
+	// catalog read therefore returns equivalent JSON with different bytes.
+	var reordered map[string]any
+	if err := json.Unmarshal(catalogPackages[0].ManifestJSON, &reordered); err != nil {
+		t.Fatal(err)
+	}
+	jsonbManifest, err := json.Marshal(reordered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(jsonbManifest, catalogPackages[0].ManifestJSON) {
+		t.Fatal("test requires a different JSON key order")
+	}
+	entry := catalogPackages[0].Entry
+	if _, err := source.GetArtifact(context.Background(), entry.OCIRef+"@"+entry.Digest, "1.0.0", catalogPackages[0].SkeletonDigest, jsonbManifest); err != nil {
+		t.Fatalf("JSONB-equivalent manifest rejected: %v", err)
 	}
 }
 

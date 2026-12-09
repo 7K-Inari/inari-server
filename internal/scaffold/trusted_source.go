@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -198,11 +199,15 @@ func (p *RegistryTemplateSource) GetArtifact(ctx context.Context, ref, version, 
 		return nil, fmt.Errorf("scaffold: template %s version %s does not match manifest %s", name, version, pkg.Manifest.Version)
 	}
 	if len(expectedManifest) > 0 {
-		manifest, err := json.Marshal(pkg.Manifest)
-		if err != nil {
-			return nil, fmt.Errorf("scaffold: encode template manifest %s: %w", name, err)
+		// catalog_item_versions.payload is JSONB, whose object key order is not
+		// preserved. Compare the typed content instead of struct-marshaled bytes:
+		// key reordering is benign, but every semantic manifest change still
+		// invalidates the exact signed artifact admitted for this run.
+		var expected TemplateManifest
+		if err := json.Unmarshal(expectedManifest, &expected); err != nil {
+			return nil, fmt.Errorf("scaffold: decode template manifest %s: %w", name, err)
 		}
-		if !bytes.Equal(manifest, expectedManifest) {
+		if !reflect.DeepEqual(pkg.Manifest, expected) {
 			return nil, fmt.Errorf("scaffold: template %s manifest digest mismatch", name)
 		}
 	}

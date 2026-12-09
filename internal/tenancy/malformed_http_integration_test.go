@@ -133,6 +133,7 @@ func TestTenantDisplayNameControlCharacterReturns400(t *testing.T) {
 			t.Fatal(err)
 		}
 		server := newMalformedTenantServer(t, svc, []string{"acme"})
+		beforeKeycloakDisplay := idp.orgs[org.KeycloakOrgID]
 		beforeAudit := malformedRowCount(t, database, `SELECT count(*) FROM audit_events`)
 		beforeOutbox := malformedRowCount(t, database, `SELECT count(*) FROM outbox`)
 
@@ -149,8 +150,8 @@ func TestTenantDisplayNameControlCharacterReturns400(t *testing.T) {
 				t.Errorf("control-character displayName response leaks %q: %s", marker, body)
 			}
 		}
-		if got := idp.orgs[org.KeycloakOrgID]; got != "Acme" {
-			t.Errorf("Keycloak display name changed to %q before validation", got)
+		if got := idp.orgs[org.KeycloakOrgID]; got != beforeKeycloakDisplay {
+			t.Errorf("Keycloak display name changed from %q to %q before validation", beforeKeycloakDisplay, got)
 		}
 		var displayName string
 		if err := database.Pool.QueryRow(context.Background(),

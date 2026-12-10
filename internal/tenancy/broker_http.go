@@ -72,7 +72,7 @@ func (h *Handler) registerBrokerRoutes(api huma.API) {
 		OperationID: "getIdentityProviderCompat",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/tenants/{org}/identity/provider",
-		Summary:     "Get the tenant's single identity provider, or null (UI contract; org admin only)",
+		Summary:     "Get the tenant's single identity provider; returns an empty envelope when unconfigured (UI contract; org admin only)",
 		Security:    sec,
 	}, h.getProviderCompat)
 
@@ -126,17 +126,26 @@ func (h *Handler) singleProvider(ctx context.Context, slug string) (*types.Broke
 	return &providers[0], nil
 }
 
+type getProviderCompatOutput struct {
+	Body struct {
+		// Declaring the schema-link property prevents Huma's transformer from
+		// injecting a non-empty value into this exact-empty compatibility body.
+		Schema   string             `json:"$schema,omitempty"`
+		Provider *types.BrokeredIdP `json:"provider,omitempty"`
+	}
+}
+
 type providerCompatOutput struct {
 	Body struct {
 		Provider *types.BrokeredIdP `json:"provider"`
 	}
 }
 
-func (h *Handler) getProviderCompat(ctx context.Context, in *orgPathInput) (*providerCompatOutput, error) {
-	out := &providerCompatOutput{}
+func (h *Handler) getProviderCompat(ctx context.Context, in *orgPathInput) (*getProviderCompatOutput, error) {
+	out := &getProviderCompatOutput{}
 	broker, err := h.singleProvider(ctx, in.Org)
 	if errors.Is(err, ErrBrokerNotFound) {
-		return out, nil // 200 {"provider": null} — the UI renders the empty form
+		return out, nil // 200 {} — the UI renders the empty form
 	}
 	if err != nil {
 		return nil, err

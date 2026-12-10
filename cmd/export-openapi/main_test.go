@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 	"testing"
@@ -227,6 +228,89 @@ func TestExportMalformedInputResponses(t *testing.T) {
 				if op.Responses[status] == nil {
 					t.Errorf("%s %s does not document %s", tc.method, tc.path, status)
 				}
+			}
+		})
+	}
+}
+
+func providerCompatResponseBodySchema(t *testing.T, api huma.API, method, path string) *huma.Schema {
+	t.Helper()
+	item := api.OpenAPI().Paths[path]
+	if item == nil {
+		t.Fatalf("path %s is not exported", path)
+	}
+	var op *huma.Operation
+	switch method {
+	case http.MethodGet:
+		op = item.Get
+	case http.MethodPut:
+		op = item.Put
+	default:
+		t.Fatalf("unsupported method %s", method)
+	}
+	if op == nil {
+		t.Fatalf("%s %s is not exported", method, path)
+	}
+	response := op.Responses["200"]
+	if response == nil {
+		t.Fatalf("%s %s has no 200 response", method, path)
+	}
+	media := response.Content["application/json"]
+	if media == nil || media.Schema == nil {
+		t.Fatalf("%s %s has no 200 JSON schema", method, path)
+	}
+	const componentPrefix = "#/components/schemas/"
+	name := strings.TrimPrefix(media.Schema.Ref, componentPrefix)
+	if name == media.Schema.Ref {
+		t.Fatalf("%s %s response schema ref = %q, want component reference", method, path, media.Schema.Ref)
+	}
+	body := api.OpenAPI().Components.Schemas.Map()[name]
+	if body == nil {
+		t.Fatalf("%s %s response component %q is missing", method, path, name)
+	}
+	return body
+}
+
+func TestExportIdentityProviderCompatSchema(t *testing.T) {
+	api := buildAPI()
+	for _, tc := range []struct {
+		method       string
+		path         string
+		wantRequired bool
+	}{
+		{method: http.MethodGet, path: "/api/v1/tenants/{org}/identity/provider", wantRequired: false},
+		{method: http.MethodPut, path: "/api/v1/tenants/{org}/identity/provider", wantRequired: true},
+		{method: http.MethodPut, path: "/api/v1/tenants/{org}/identity/provider/domains", wantRequired: true},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			body := providerCompatResponseBodySchema(t, api, tc.method, tc.path)
+			provider := body.Properties["provider"]
+			if provider == nil {
+				t.Fatalf("response body has no provider property")
+			}
+			const brokeredRef = "#/components/schemas/BrokeredIdP"
+			if provider.Ref != brokeredRef {
+				t.Errorf("provider ref = %q, want %q", provider.Ref, brokeredRef)
+			}
+			if provider.Nullable {
+				t.Error("provider reference is nullable")
+			}
+			brokered := api.OpenAPI().Components.Schemas.Map()["BrokeredIdP"]
+			if brokered == nil {
+				t.Fatal("BrokeredIdP component is missing")
+			}
+			if brokered.Type != "object" || brokered.Nullable {
+				t.Errorf("BrokeredIdP type = %q, nullable = %v; want non-nullable object", brokered.Type, brokered.Nullable)
+			}
+			required := false
+			for _, name := range body.Required {
+				if name == "provider" {
+					required = true
+					break
+				}
+			}
+			if required != tc.wantRequired {
+				t.Errorf("provider required = %v, want %v; body required = %v", required, tc.wantRequired, body.Required)
 			}
 		})
 	}

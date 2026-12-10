@@ -1,5 +1,22 @@
 # Changelog
 
+## [4.1.5](https://github.com/7K-Inari/inari-server/compare/v4.1.4...v4.1.5) (2026-12-10)
+
+
+### Bug Fixes
+
+* align IdP compat empty response schema ([65a0295](https://github.com/7K-Inari/inari-server/commit/65a0295b88c6c9d9ac242ae663b2b86a4dc46313))
+* align IdP compat empty response schema ([#217](https://github.com/7K-Inari/inari-server/issues/217)) ([2a74e6c](https://github.com/7K-Inari/inari-server/commit/2a74e6c86ed4d14086cb61b2bef6f3688fe98983))
+* map duplicate tenant and cluster-set creation to 409 ([#243](https://github.com/7K-Inari/inari-server/issues/243)) ([3c04d57](https://github.com/7K-Inari/inari-server/commit/3c04d57c052bfcf8c785ca88a95fd245dd92f3da))
+* normalize valid UUID and timestamp inputs ([c0045e8](https://github.com/7K-Inari/inari-server/commit/c0045e877652ff1bb93845862df443ee3677b8f8))
+* reject control characters in identity inputs ([c3ad6b8](https://github.com/7K-Inari/inari-server/commit/c3ad6b8024ca5c273b5cd9c5778164a2171ccde0))
+* return 400/404 for malformed semantic input ([#219](https://github.com/7K-Inari/inari-server/issues/219)) ([d08a22a](https://github.com/7K-Inari/inari-server/commit/d08a22a76fd39a5afac473427032e8814969b820))
+* return 404 for missing catalog visibility items ([c5da149](https://github.com/7K-Inari/inari-server/commit/c5da1498c697f0a4da41e85a7d970149a470459f))
+* tighten semantic validation boundaries ([75cc857](https://github.com/7K-Inari/inari-server/commit/75cc857b908ef0c414d4b05944f3f861df2a8674))
+* validate approval ids before lookup ([9b9d354](https://github.com/7K-Inari/inari-server/commit/9b9d3549bb4934409387db04e81ef0f01eca03cb))
+* validate audit timestamp filters ([6c0f7a5](https://github.com/7K-Inari/inari-server/commit/6c0f7a50a939f7aa032433b5bca372c4f6606a54))
+* validate identity provider issuer URLs ([bbc5c5a](https://github.com/7K-Inari/inari-server/commit/bbc5c5a1cf007e78c5886a0801e5a45654716e92))
+
 ## [4.1.4](https://github.com/7K-Inari/inari-server/compare/v4.1.3...v4.1.4) (2026-12-09)
 
 

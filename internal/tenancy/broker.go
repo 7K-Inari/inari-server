@@ -10,8 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
-	"strings"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,10 +24,11 @@ import (
 )
 
 var (
-	ErrBrokerNotFound = errors.New("identity provider not found")
-	ErrBrokerExists   = errors.New("organization already has an identity provider")
-	ErrDomainTaken    = errors.New("domain already used by another organization")
-	ErrInvalidDomain  = errors.New("invalid domain hint")
+	ErrBrokerNotFound   = errors.New("identity provider not found")
+	ErrBrokerExists     = errors.New("organization already has an identity provider")
+	ErrDomainTaken      = errors.New("domain already used by another organization")
+	ErrInvalidDomain    = errors.New("invalid domain hint")
+	ErrInvalidIssuerURL = errors.New("invalid issuer URL")
 )
 
 // IdentityProviderManager abstracts the Keycloak Admin IdP brokering CRUD
@@ -55,6 +57,23 @@ func brokeredIdPAlias(slug, alias string) string {
 // domainHintRe validates org email domains: 2-10 dot-separated lowercase
 // labels with an optional leading "*." wildcard.
 var domainHintRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){1,9}$`)
+
+func validateIssuerURL(raw string) error {
+	if raw == "" || hasControlCharacter(raw) {
+		return ErrInvalidIssuerURL
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" {
+		return ErrInvalidIssuerURL
+	}
+	if port := u.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return ErrInvalidIssuerURL
+		}
+	}
+	return nil
+}
 
 func validateDomainHints(hints []string) error {
 	for _, h := range hints {
@@ -87,11 +106,11 @@ func orgDomains(slug string, hints []string) []string {
 // the org's email domains, then records the metadata projection + audit in
 // one TX. The client secret is passed to Keycloak only.
 func (s *Service) CreateBrokeredIdP(ctx context.Context, actor, slug string, in *types.BrokeredIdP, clientSecret string) (*types.BrokeredIdP, error) {
+	if err := validateIssuerURL(in.IssuerURL); err != nil {
+		return nil, err
+	}
 	if s.brokers == nil {
 		return nil, errors.New("tenancy: identity provider manager not configured")
-	}
-	if !strings.HasPrefix(in.IssuerURL, "https://") {
-		return nil, fmt.Errorf("tenancy: issuer URL must be https")
 	}
 	if err := validateDomainHints(in.DomainHints); err != nil {
 		return nil, err
@@ -198,11 +217,11 @@ func (s *Service) ListBrokeredIdPs(ctx context.Context, orgID string) ([]types.B
 // UpdateBrokeredIdP applies a full metadata update to Keycloak and the
 // projection; clientSecret rotates the KC secret when non-empty.
 func (s *Service) UpdateBrokeredIdP(ctx context.Context, actor, slug string, broker *types.BrokeredIdP, clientSecret string) error {
+	if err := validateIssuerURL(broker.IssuerURL); err != nil {
+		return err
+	}
 	if s.brokers == nil {
 		return errors.New("tenancy: identity provider manager not configured")
-	}
-	if !strings.HasPrefix(broker.IssuerURL, "https://") {
-		return fmt.Errorf("tenancy: issuer URL must be https")
 	}
 	if err := validateDomainHints(broker.DomainHints); err != nil {
 		return err

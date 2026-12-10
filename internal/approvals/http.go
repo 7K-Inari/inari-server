@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
@@ -61,6 +62,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/approvals/{id}",
 		Summary:     "Get one approval request",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.get)
 
 	huma.Register(api, huma.Operation{
@@ -69,6 +71,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/approvals/{id}/decide",
 		Summary:     "Approve or reject a pending approval request",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.decide)
 
 	huma.Register(api, huma.Operation{
@@ -77,6 +80,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/approvals/{id}/cancel",
 		Summary:     "Withdraw a pending approval request (requester only)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, h.cancel)
 
 	huma.Register(api, huma.Operation{
@@ -156,6 +160,14 @@ type approvalPathInput struct {
 	ID  string `path:"id"`
 }
 
+func normalizeApprovalID(id string) (string, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return "", huma.Error400BadRequest("approval id must be a valid UUID")
+	}
+	return parsed.String(), nil
+}
+
 // inboxListLimit bounds the caller-scoped inbox aggregate.
 const (
 	inboxDefaultLimit = 50
@@ -225,11 +237,15 @@ type approvalOutput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *approvalPathInput) (*approvalOutput, error) {
+	approvalID, err := normalizeApprovalID(in.ID)
+	if err != nil {
+		return nil, err
+	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
-	req, err := h.svc.Get(ctx, org.ID, in.ID)
+	req, err := h.svc.Get(ctx, org.ID, approvalID)
 	if errors.Is(err, ErrNotFound) {
 		return nil, huma.Error404NotFound("approval request not found")
 	}
@@ -242,6 +258,10 @@ func (h *Handler) get(ctx context.Context, in *approvalPathInput) (*approvalOutp
 }
 
 func (h *Handler) cancel(ctx context.Context, in *approvalPathInput) (*approvalOutput, error) {
+	approvalID, err := normalizeApprovalID(in.ID)
+	if err != nil {
+		return nil, err
+	}
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
 	if err != nil {
 		org, id, err = h.authorizeOrgFallback(ctx, in.Org, authz.PermApprovalsManage, err)
@@ -249,7 +269,7 @@ func (h *Handler) cancel(ctx context.Context, in *approvalPathInput) (*approvalO
 			return nil, err
 		}
 	}
-	req, err := h.svc.Cancel(ctx, org.ID, in.ID, "user:"+id.Subject)
+	req, err := h.svc.Cancel(ctx, org.ID, approvalID, "user:"+id.Subject)
 	if errors.Is(err, ErrNotFound) {
 		return nil, huma.Error404NotFound("approval request not found")
 	}
@@ -406,6 +426,10 @@ func (h *Handler) authorizeOrgFallback(ctx context.Context, slug, permission str
 }
 
 func (h *Handler) decide(ctx context.Context, in *decideInput) (*decideOutput, error) {
+	approvalID, err := normalizeApprovalID(in.ID)
+	if err != nil {
+		return nil, err
+	}
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
 	if err != nil {
 		org, id, err = h.authorizeOrgFallback(ctx, in.Org, authz.PermApprovalsManage, err)
@@ -413,7 +437,7 @@ func (h *Handler) decide(ctx context.Context, in *decideInput) (*decideOutput, e
 			return nil, err
 		}
 	}
-	req, err := h.svc.Decide(ctx, org.ID, in.ID, id.Subject, in.Body.Approve, in.Body.Reason)
+	req, err := h.svc.Decide(ctx, org.ID, approvalID, id.Subject, in.Body.Approve, in.Body.Reason)
 	if errors.Is(err, ErrNotFound) {
 		return nil, huma.Error404NotFound("approval request not found")
 	}

@@ -179,3 +179,55 @@ func TestExportDuplicateResourceResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestExportMalformedInputResponses(t *testing.T) {
+	api := buildAPI()
+	for _, tc := range []struct {
+		method   string
+		path     string
+		statuses []string
+	}{
+		{method: "GET", path: "/api/v1/tenants/{org}/approvals/{id}", statuses: []string{"400", "404"}},
+		{method: "POST", path: "/api/v1/tenants/{org}/approvals/{id}/decide", statuses: []string{"400", "404"}},
+		{method: "POST", path: "/api/v1/tenants/{org}/approvals/{id}/cancel", statuses: []string{"400", "404"}},
+		{method: "GET", path: "/api/v1/tenants/{org}/audit", statuses: []string{"400"}},
+		{method: "GET", path: "/api/v1/tenants/{org}/audit/export", statuses: []string{"400"}},
+		{method: "POST", path: "/api/v1/tenants", statuses: []string{"400"}},
+		{method: "PATCH", path: "/api/v1/tenants/{org}", statuses: []string{"400"}},
+		{method: "PUT", path: "/api/v1/platform/admins/{subject}", statuses: []string{"400", "404"}},
+		{method: "DELETE", path: "/api/v1/platform/admins/{subject}", statuses: []string{"400", "404"}},
+		{method: "POST", path: "/api/v1/tenants/{org}/identity/providers", statuses: []string{"400"}},
+		{method: "PATCH", path: "/api/v1/tenants/{org}/identity/providers/{alias}", statuses: []string{"400"}},
+		{method: "PUT", path: "/api/v1/tenants/{org}/identity/provider", statuses: []string{"400"}},
+		{method: "PUT", path: "/api/v1/admin/catalog/{item}/visibility", statuses: []string{"404"}},
+		{method: "PUT", path: "/api/v1/admin/catalog/{source}/{name}/visibility", statuses: []string{"404"}},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			item := api.OpenAPI().Paths[tc.path]
+			if item == nil {
+				t.Fatalf("path is not exported")
+			}
+			var op *huma.Operation
+			switch tc.method {
+			case "GET":
+				op = item.Get
+			case "POST":
+				op = item.Post
+			case "PUT":
+				op = item.Put
+			case "PATCH":
+				op = item.Patch
+			case "DELETE":
+				op = item.Delete
+			}
+			if op == nil {
+				t.Fatalf("operation is not exported")
+			}
+			for _, status := range tc.statuses {
+				if op.Responses[status] == nil {
+					t.Errorf("%s %s does not document %s", tc.method, tc.path, status)
+				}
+			}
+		})
+	}
+}

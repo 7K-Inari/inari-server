@@ -9,8 +9,11 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -72,6 +75,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/audit",
 		Summary:     "Org audit log in the console's shape (filterable by actor/action/objectType/from/to)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.listUI)
 
 	huma.Register(api, huma.Operation{
@@ -80,6 +84,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Path:        "/api/v1/tenants/{org}/audit/export",
 		Summary:     "Org audit log as CSV (same filters as the list)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.exportCSV)
 }
 
@@ -242,6 +247,42 @@ type listAuditUIInput struct {
 	Limit      int    `query:"limit"`
 }
 
+// time.Parse accepts comma fractions and normalizes out-of-range zone
+// components, so check the RFC3339 lexical form in addition to parsing.
+var rfc3339Syntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+// normalizeAuditTimestamps validates the bounds and converts them to UTC so
+// PostgreSQL accepts every RFC3339 offset. PostgreSQL has no year zero, so
+// non-positive astronomical years use the equivalent BC notation.
+func normalizeAuditTimestamps(in *listAuditUIInput) error {
+	for _, filter := range []struct {
+		name  string
+		value *string
+	}{
+		{name: "from", value: &in.From},
+		{name: "to", value: &in.To},
+	} {
+		if *filter.value == "" {
+			continue
+		}
+		if !rfc3339Syntax.MatchString(*filter.value) {
+			return huma.Error400BadRequest(filter.name + " must be a valid RFC3339 timestamp")
+		}
+		parsed, err := time.Parse(time.RFC3339, *filter.value)
+		if err != nil {
+			return huma.Error400BadRequest(filter.name + " must be a valid RFC3339 timestamp")
+		}
+		utc := parsed.UTC()
+		if utc.Year() <= 0 {
+			*filter.value = fmt.Sprintf("%04d-%02d-%02dT%s BC",
+				1-utc.Year(), int(utc.Month()), utc.Day(), utc.Format("15:04:05.999999999Z07:00"))
+			continue
+		}
+		*filter.value = utc.Format(time.RFC3339Nano)
+	}
+	return nil
+}
+
 type listAuditUIOutput struct {
 	Body struct {
 		Events []uiAuditEvent `json:"events"`
@@ -266,6 +307,9 @@ func toUIEvents(slug string, events []types.AuditEvent) []uiAuditEvent {
 }
 
 func (h *Handler) listUI(ctx context.Context, in *listAuditUIInput) (*listAuditUIOutput, error) {
+	if err := normalizeAuditTimestamps(in); err != nil {
+		return nil, err
+	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
@@ -286,6 +330,9 @@ func (h *Handler) exportCSV(ctx context.Context, in *listAuditUIInput) (*struct 
 	ContentType string `header:"Content-Type"`
 	Body        []byte
 }, error) {
+	if err := normalizeAuditTimestamps(in); err != nil {
+		return nil, err
+	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err

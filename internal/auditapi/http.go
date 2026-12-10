@@ -9,6 +9,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -250,20 +251,34 @@ type listAuditUIInput struct {
 // components, so check the RFC3339 lexical form in addition to parsing.
 var rfc3339Syntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
-func validateAuditTimestamps(in *listAuditUIInput) error {
+// normalizeAuditTimestamps validates the bounds and converts them to UTC so
+// PostgreSQL accepts every RFC3339 offset. PostgreSQL has no year zero, so
+// non-positive astronomical years use the equivalent BC notation.
+func normalizeAuditTimestamps(in *listAuditUIInput) error {
 	for _, filter := range []struct {
 		name  string
-		value string
+		value *string
 	}{
-		{name: "from", value: in.From},
-		{name: "to", value: in.To},
+		{name: "from", value: &in.From},
+		{name: "to", value: &in.To},
 	} {
-		if filter.value == "" {
+		if *filter.value == "" {
 			continue
 		}
-		if _, err := time.Parse(time.RFC3339, filter.value); err != nil || !rfc3339Syntax.MatchString(filter.value) {
+		if !rfc3339Syntax.MatchString(*filter.value) {
 			return huma.Error400BadRequest(filter.name + " must be a valid RFC3339 timestamp")
 		}
+		parsed, err := time.Parse(time.RFC3339, *filter.value)
+		if err != nil {
+			return huma.Error400BadRequest(filter.name + " must be a valid RFC3339 timestamp")
+		}
+		utc := parsed.UTC()
+		if utc.Year() <= 0 {
+			*filter.value = fmt.Sprintf("%04d-%02d-%02dT%s BC",
+				1-utc.Year(), int(utc.Month()), utc.Day(), utc.Format("15:04:05.999999999Z07:00"))
+			continue
+		}
+		*filter.value = utc.Format(time.RFC3339Nano)
 	}
 	return nil
 }
@@ -292,7 +307,7 @@ func toUIEvents(slug string, events []types.AuditEvent) []uiAuditEvent {
 }
 
 func (h *Handler) listUI(ctx context.Context, in *listAuditUIInput) (*listAuditUIOutput, error) {
-	if err := validateAuditTimestamps(in); err != nil {
+	if err := normalizeAuditTimestamps(in); err != nil {
 		return nil, err
 	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
@@ -315,7 +330,7 @@ func (h *Handler) exportCSV(ctx context.Context, in *listAuditUIInput) (*struct 
 	ContentType string `header:"Content-Type"`
 	Body        []byte
 }, error) {
-	if err := validateAuditTimestamps(in); err != nil {
+	if err := normalizeAuditTimestamps(in); err != nil {
 		return nil, err
 	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)

@@ -48,14 +48,23 @@ func TestAuditTimestampFiltersReturn400(t *testing.T) {
 			t.Errorf("empty timestamp filters %s status = %d, want 200; body = %s", base, status, raw)
 		}
 
-		query := "?from=" + url.QueryEscape("2026-01-01T00:00:00.123456789+02:00") +
-			"&to=" + url.QueryEscape("2026-12-01T00:00:00Z")
-		status, raw = auditRequest(t, server, http.MethodGet, base+query, "reader", "")
-		if status != http.StatusOK {
-			t.Errorf("valid RFC3339 filters %s status = %d, want 200; body = %s", base, status, raw)
-		}
-		if strings.HasSuffix(base, "/export") && !strings.HasPrefix(string(raw), "id,tenant,actor,action") {
-			t.Errorf("valid CSV export body = %s", raw)
+		for _, from := range []string{
+			"2026-01-01T00:00:00.123456789+02:00",
+			"2026-01-01T00:00:00+16:00",
+			"2026-01-01T00:00:00+23:59",
+			"0000-01-01T00:00:00Z",
+			"0000-01-01T00:00:00+23:59",
+			"9999-12-31T23:59:59-23:59",
+		} {
+			query := "?from=" + url.QueryEscape(from) +
+				"&to=" + url.QueryEscape("2026-12-01T00:00:00Z")
+			status, raw = auditRequest(t, server, http.MethodGet, base+query, "reader", "")
+			if status != http.StatusOK {
+				t.Errorf("valid RFC3339 filters %s from %q status = %d, want 200; body = %s", base, from, status, raw)
+			}
+			if strings.HasSuffix(base, "/export") && !strings.HasPrefix(string(raw), "id,tenant,actor,action") {
+				t.Errorf("valid CSV export body = %s", raw)
+			}
 		}
 	}
 

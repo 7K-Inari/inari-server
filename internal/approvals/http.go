@@ -160,11 +160,12 @@ type approvalPathInput struct {
 	ID  string `path:"id"`
 }
 
-func validateApprovalID(id string) error {
-	if _, err := uuid.Parse(id); err != nil {
-		return huma.Error400BadRequest("approval id must be a valid UUID")
+func normalizeApprovalID(id string) (string, error) {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return "", huma.Error400BadRequest("approval id must be a valid UUID")
 	}
-	return nil
+	return parsed.String(), nil
 }
 
 // inboxListLimit bounds the caller-scoped inbox aggregate.
@@ -236,14 +237,15 @@ type approvalOutput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *approvalPathInput) (*approvalOutput, error) {
-	if err := validateApprovalID(in.ID); err != nil {
+	approvalID, err := normalizeApprovalID(in.ID)
+	if err != nil {
 		return nil, err
 	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
-	req, err := h.svc.Get(ctx, org.ID, in.ID)
+	req, err := h.svc.Get(ctx, org.ID, approvalID)
 	if errors.Is(err, ErrNotFound) {
 		return nil, huma.Error404NotFound("approval request not found")
 	}
@@ -256,7 +258,8 @@ func (h *Handler) get(ctx context.Context, in *approvalPathInput) (*approvalOutp
 }
 
 func (h *Handler) cancel(ctx context.Context, in *approvalPathInput) (*approvalOutput, error) {
-	if err := validateApprovalID(in.ID); err != nil {
+	approvalID, err := normalizeApprovalID(in.ID)
+	if err != nil {
 		return nil, err
 	}
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
@@ -266,7 +269,7 @@ func (h *Handler) cancel(ctx context.Context, in *approvalPathInput) (*approvalO
 			return nil, err
 		}
 	}
-	req, err := h.svc.Cancel(ctx, org.ID, in.ID, "user:"+id.Subject)
+	req, err := h.svc.Cancel(ctx, org.ID, approvalID, "user:"+id.Subject)
 	if errors.Is(err, ErrNotFound) {
 		return nil, huma.Error404NotFound("approval request not found")
 	}
@@ -423,7 +426,8 @@ func (h *Handler) authorizeOrgFallback(ctx context.Context, slug, permission str
 }
 
 func (h *Handler) decide(ctx context.Context, in *decideInput) (*decideOutput, error) {
-	if err := validateApprovalID(in.ID); err != nil {
+	approvalID, err := normalizeApprovalID(in.ID)
+	if err != nil {
 		return nil, err
 	}
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
@@ -433,7 +437,7 @@ func (h *Handler) decide(ctx context.Context, in *decideInput) (*decideOutput, e
 			return nil, err
 		}
 	}
-	req, err := h.svc.Decide(ctx, org.ID, in.ID, id.Subject, in.Body.Approve, in.Body.Reason)
+	req, err := h.svc.Decide(ctx, org.ID, approvalID, id.Subject, in.Body.Approve, in.Body.Reason)
 	if errors.Is(err, ErrNotFound) {
 		return nil, huma.Error404NotFound("approval request not found")
 	}

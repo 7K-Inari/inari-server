@@ -64,12 +64,20 @@ func TestApprovalMalformedUUIDReturns400(t *testing.T) {
 				}
 			}
 
-			status, body = tc.call("00000000-0000-0000-0000-000000000000")
-			if status != http.StatusNotFound {
-				t.Errorf("well-formed unknown approval id status = %d, want 404; body = %s", status, body)
-			}
-			if !strings.Contains(body, "approval request not found") {
-				t.Errorf("well-formed unknown approval id detail = %s", body)
+			const canonicalID = "00000000-0000-0000-0000-000000000000"
+			for _, id := range []string{
+				canonicalID,
+				"urn:uuid:" + canonicalID,
+				"{" + canonicalID + "}",
+				strings.ReplaceAll(canonicalID, "-", ""),
+			} {
+				status, body = tc.call(id)
+				if status != http.StatusNotFound {
+					t.Errorf("well-formed unknown approval id %q status = %d, want 404; body = %s", id, status, body)
+				}
+				if !strings.Contains(body, "approval request not found") {
+					t.Errorf("well-formed unknown approval id %q detail = %s", id, body)
+				}
 			}
 		})
 	}

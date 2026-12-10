@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:19-alpine@sha256:eb37f58646a901dc7727cf448cae36daaefaba79de33b5058dab79aa4c04aefb
+    image: postgres:19-alpine@sha256:5486f5ec5895b1865a92723024e364ed90d09f3def5380251a0523df50608baa
     environment:
       POSTGRES_USER: inari
       POSTGRES_PASSWORD: inari
@@ -8,7 +8,7 @@ services:
     ports: ["5432:5432"]
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8@sha256:79c623a22abacf3fe6c00a5fb30f5b7843d717b234033b80995891c06116d244
+    image: quay.io/keycloak/keycloak:26.8@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
     command: ["start-dev", "--import-realm"]
     environment:
       KEYCLOAK_ADMIN: admin
@@ -18,14 +18,14 @@ services:
     ports: ["8081:8080"]
 
   openfga:
-    image: openfga/openfga:v1.22@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    image: openfga/openfga:v1.23@sha256:2a1b4ef95f2f27e6d420f11cf14390b4f537e699de8d18b6a07d8b355e11cf02
     command: run
     ports: ["8082:8080"]
 
   # NATS JetStream event bus (ADR-0014): obligatory — run the server with
   # INARI_NATS_URL=nats://localhost:4222.
   nats:
-    image: nats:2.15-alpine@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6
+    image: nats:2.15-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
     command: ["-js", "-sd", "/data"]
     volumes:
       - nats-data:/data

@@ -496,6 +496,48 @@ func TestUpgradeFlow(t *testing.T) {
 	}
 }
 
+func TestGitConfigRepoConflict(t *testing.T) {
+	srv, database, _, _ := itServer(t)
+	defer srv.Close()
+	ctx := context.Background()
+
+	code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/git-config", "good",
+		`{"repo":"acme/repo-one","commitPolicy":"direct"}`)
+	if code != http.StatusOK && code != http.StatusNoContent {
+		t.Fatalf("set initial git config: %d %s", code, body)
+	}
+	if err := inventory.NewStore().UpsertGitRepo(ctx, database.Pool, &types.TenantGitRepo{
+		OrgID: "org:1", Name: "secondary", Repo: "acme/repo-two",
+		Provider: types.GitRepoProviderGitHub, Scope: types.GitRepoScopePlatform,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Moving the legacy default onto an already registered repo violates the
+	// global webhook-routing uniqueness rule. It is a conflict, not a 500, and
+	// the transaction must preserve the previous legacy and default rows.
+	code, body = itReq(t, srv, "PUT", "/api/v1/tenants/acme/git-config", "good",
+		`{"repo":"acme/repo-two","commitPolicy":"direct"}`)
+	if code != http.StatusConflict {
+		t.Fatalf("duplicate git config: %d %s, want 409", code, body)
+	}
+	cfg, err := inventory.NewStore().GitConfig(ctx, database.Pool, "org:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Repo != "acme/repo-one" {
+		t.Errorf("repo after conflict = %q, want acme/repo-one", cfg.Repo)
+	}
+	var legacyRepo string
+	if err := database.Pool.QueryRow(ctx,
+		`SELECT repo FROM tenant_git_configs WHERE org_id = 'org:1'`).Scan(&legacyRepo); err != nil {
+		t.Fatal(err)
+	}
+	if legacyRepo != "acme/repo-one" {
+		t.Errorf("legacy repo after conflict = %q, want acme/repo-one", legacyRepo)
+	}
+}
+
 // TestGitConfigBYOApp covers the hybrid git app model API surface: BYO
 // credential reference round-trip, 422 validation, writer COALESCE
 // protection, and provider status surfacing.

@@ -693,11 +693,15 @@ func (h *Handler) setGitConfig(ctx context.Context, in *gitConfigInput) (*struct
 	if branch == "" {
 		branch = "main"
 	}
-	return nil, h.svc.SetGitConfig(ctx, "user:"+id.Subject, &types.TenantGitConfig{
+	err = h.svc.SetGitConfig(ctx, "user:"+id.Subject, &types.TenantGitConfig{
 		OrgID: org.ID, Repo: in.Body.Repo, CommitPolicy: policy, BaseBranch: branch,
 		ScaffoldGitOrg: in.Body.ScaffoldGitOrg, GitHubApp: in.Body.GitHubApp,
 		ClearGitHubApp: in.Body.ClearGitHubApp, UserTemplateFallback: in.Body.UserTemplateFallback,
 	})
+	if errors.Is(err, ErrGitConfigRepoConflict) {
+		return nil, huma.Error409Conflict(err.Error())
+	}
+	return nil, err
 }
 
 type gitConfigGetInput struct {

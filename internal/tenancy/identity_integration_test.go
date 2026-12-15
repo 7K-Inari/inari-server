@@ -428,6 +428,16 @@ func TestIdentityClientHTTPRoutes(t *testing.T) {
 		return resp
 	}
 
+	// Malformed redirects are rejected before Keycloak; a downstream 400 must
+	// never escape as an internal server error.
+	if resp := do(http.MethodPost, "/api/v1/tenants/acme/identity/clients",
+		`{"name":"bad-redirect","type":"public","redirectUris":["\u000ebad"]}`); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("create malformed redirect: got %d, want 400", resp.StatusCode)
+	}
+	if len(cm.clients) != 1 {
+		t.Errorf("malformed redirect reached Keycloak: clients = %v", cm.clients)
+	}
+
 	// Create returns the secret once.
 	resp := do(http.MethodPost, "/api/v1/tenants/acme/identity/clients",
 		`{"name":"ci-bot","type":"service","audiences":["inari-server"],"scopes":["read"]}`)
@@ -460,6 +470,10 @@ func TestIdentityClientHTTPRoutes(t *testing.T) {
 	resp = do(http.MethodPatch, "/api/v1/tenants/acme/identity/clients/org-acme-ci-bot", `{"scopes":["read","write"]}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("patch: got %d", resp.StatusCode)
+	}
+	if resp := do(http.MethodPatch, "/api/v1/tenants/acme/identity/clients/org-acme-ci-bot",
+		`{"redirectUris":["https://example.com/%zz"]}`); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("patch malformed redirect: got %d, want 400", resp.StatusCode)
 	}
 
 	// Put scopes.

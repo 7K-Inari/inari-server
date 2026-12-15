@@ -124,6 +124,11 @@ type Queue interface {
 // ErrNoGitConfig is returned when the tenant has no state repo configured.
 var ErrNoGitConfig = fmt.Errorf("orchestrator: tenant has no git config (provisioned by the tenant zone factory)")
 
+// ErrGitConfigRepoConflict rejects a legacy git-config write whose repository
+// is already registered. The registry enforces global case-insensitive repo
+// uniqueness so webhook delivery always resolves to exactly one organization.
+var ErrGitConfigRepoConflict = errors.New("orchestrator: git repository is already registered")
+
 // ErrClusterNotActive blocks deploys to non-active clusters (§5.11 cordon).
 var ErrClusterNotActive = fmt.Errorf("orchestrator: cluster is not active")
 
@@ -1261,6 +1266,9 @@ func (s *Service) SetGitConfig(ctx context.Context, actor string, cfg *types.Ten
 			Payload: payload,
 		})
 	})
+	if isUniqueViolation(err) {
+		return ErrGitConfigRepoConflict
+	}
 	if err != nil {
 		return err
 	}

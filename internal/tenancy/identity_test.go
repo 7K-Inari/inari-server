@@ -20,6 +20,24 @@ func TestIdentityClientID(t *testing.T) {
 	}
 }
 
+func TestValidateClientRedirectURIs(t *testing.T) {
+	for _, uris := range [][]string{
+		nil,
+		{"https://app.example.com/callback", "http://localhost:8000"},
+		{"myapp:/callback", "/relative/callback", "https://app.example.com/callback/*"},
+		{"https://app.example.com/✓"},
+	} {
+		if err := validateClientRedirectURIs(uris); err != nil {
+			t.Errorf("validateClientRedirectURIs(%q) = %v, want nil", uris, err)
+		}
+	}
+	for _, uri := range []string{"", "\x0ebad", "https://example.com/\x00", "https://example.com/%zz", "://bad"} {
+		if err := validateClientRedirectURIs([]string{uri}); err != ErrInvalidClientRedirectURI {
+			t.Errorf("validateClientRedirectURIs(%q) = %v, want ErrInvalidClientRedirectURI", uri, err)
+		}
+	}
+}
+
 // TestSetRBACMappingsRejectsDuplicateTeams guards the tuple-rewrite bug
 // where a repeated team emitted multiple changes with the same old role and
 // the tuple writer granted every new role. Validation runs before any DB

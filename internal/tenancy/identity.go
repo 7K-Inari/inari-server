@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,10 +18,11 @@ import (
 )
 
 var (
-	ErrClientNotFound        = errors.New("identity client not found")
-	ErrClientNameTaken       = errors.New("client name already exists in tenant")
-	ErrInvalidClientScope    = errors.New("scope must not contain control characters or be empty")
-	ErrInvalidClientAudience = errors.New("audience must not contain control characters or be empty")
+	ErrClientNotFound           = errors.New("identity client not found")
+	ErrClientNameTaken          = errors.New("client name already exists in tenant")
+	ErrInvalidClientScope       = errors.New("scope must not contain control characters or be empty")
+	ErrInvalidClientAudience    = errors.New("audience must not contain control characters or be empty")
+	ErrInvalidClientRedirectURI = errors.New("redirect URI must be a valid non-empty URI without control characters")
 )
 
 func validateClientScopes(scopes []string) error {
@@ -36,6 +38,18 @@ func validateClientAudiences(audiences []string) error {
 	for _, audience := range audiences {
 		if audience == "" || hasControlCharacter(audience) {
 			return ErrInvalidClientAudience
+		}
+	}
+	return nil
+}
+
+func validateClientRedirectURIs(redirectURIs []string) error {
+	for _, redirectURI := range redirectURIs {
+		if redirectURI == "" || hasControlCharacter(redirectURI) {
+			return ErrInvalidClientRedirectURI
+		}
+		if _, err := url.Parse(redirectURI); err != nil {
+			return ErrInvalidClientRedirectURI
 		}
 	}
 	return nil
@@ -77,6 +91,9 @@ func (s *Service) CreateIdentityClient(ctx context.Context, actor, slug string, 
 		return nil, "", err
 	}
 	if err := validateClientAudiences(in.Audiences); err != nil {
+		return nil, "", err
+	}
+	if err := validateClientRedirectURIs(in.RedirectURIs); err != nil {
 		return nil, "", err
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
@@ -150,6 +167,9 @@ func (s *Service) UpdateIdentityClient(ctx context.Context, actor, slug string, 
 		return err
 	}
 	if err := validateClientAudiences(client.Audiences); err != nil {
+		return err
+	}
+	if err := validateClientRedirectURIs(client.RedirectURIs); err != nil {
 		return err
 	}
 	if s.clients == nil {

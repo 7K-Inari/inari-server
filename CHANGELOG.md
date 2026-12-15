@@ -1,5 +1,16 @@
 # Changelog
 
+## [4.1.6](https://github.com/7K-Inari/inari-server/compare/v4.1.5...v4.1.6) (2026-12-15)
+
+
+### Bug Fixes
+
+* reject malformed API inputs without server errors ([9504173](https://github.com/7K-Inari/inari-server/commit/95041737cac0363d52a1d5dd7c661c4621ad3aeb))
+* reject malformed text without server errors ([5390fab](https://github.com/7K-Inari/inari-server/commit/5390fab0372133f63de65aa5be88bd00a7de9a49))
+* validate cluster labels and avoid seat lock starvation ([8250d2a](https://github.com/7K-Inari/inari-server/commit/8250d2a8816d9f6f00e4e0eaa2a5d273bce205ad))
+* validate fuzz filters and encode audit JSON ([0f12d6e](https://github.com/7K-Inari/inari-server/commit/0f12d6ebb18a91e061947a99cc66106009f4ce00))
+* validate redirect URIs and map git config conflicts ([e062e03](https://github.com/7K-Inari/inari-server/commit/e062e03cebf4cfa5933386f801ded3fe42109504))
+
 ## [4.1.5](https://github.com/7K-Inari/inari-server/compare/v4.1.4...v4.1.5) (2026-12-10)
 
 

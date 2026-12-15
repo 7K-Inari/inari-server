@@ -5,12 +5,18 @@ package tenancy_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -83,9 +89,40 @@ func TestDeveloperSeatLimitDeniesBeforeCustomAnchorTeamCreation(t *testing.T) {
 	}
 }
 
-func TestDeveloperSeatLimitConcurrentInvites(t *testing.T) {
-	database := setupDB(t)
+func setupSeatDBWithMaxConns(t *testing.T, maxConns int32) *db.DB {
+	t.Helper()
 	ctx := context.Background()
+	pg, err := testutil.SharedPostgres(ctx)
+	if err != nil {
+		t.Skipf("testcontainers unavailable: %v", err)
+	}
+	dsn, err := pg.CreateDatabase(ctx, fmt.Sprintf("it_seat_pool_%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = maxConns
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := &db.DB{Pool: pool}
+	t.Cleanup(database.Close)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
+
+func TestDeveloperSeatLimitConcurrentInvites(t *testing.T) {
+	// Two pooled connections reproduce the former deadlock: a waiter held the
+	// second connection while the lock holder tried to begin its membership TX.
+	database := setupSeatDBWithMaxConns(t, 2)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	idp := newFakeIdP()
 	idp.users["user-1"] = true
 	for i := 0; i < 6; i++ {

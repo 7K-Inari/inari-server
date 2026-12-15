@@ -2,6 +2,9 @@ package tenancy
 
 import (
 	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -19,17 +22,34 @@ func (s *Service) admitNewSeat(ctx context.Context, org *types.Organization, use
 	if evaluation.MaxDeveloperSeats() == nil {
 		return noop, nil
 	}
-	conn, err := s.db.Pool.Acquire(ctx)
-	if err != nil {
-		return noop, err
+	lockKey := "planlimits/seats/" + org.ID
+	var conn *pgxpool.Conn
+	for {
+		conn, err = s.db.Pool.Acquire(ctx)
+		if err != nil {
+			return noop, err
+		}
+		var acquired bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, lockKey).Scan(&acquired); err != nil {
+			conn.Release()
+			return noop, err
+		}
+		if acquired {
+			break
+		}
+		// Never hold a pooled connection while waiting for another replica's
+		// session lock. Otherwise N waiters can exhaust the pool and prevent the
+		// lock holder from acquiring the transaction connection it needs to finish.
+		conn.Release()
+		select {
+		case <-ctx.Done():
+			return noop, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	release := func() {
-		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext($1))`, "planlimits/seats/"+org.ID)
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext($1))`, lockKey)
 		conn.Release()
-	}
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, "planlimits/seats/"+org.ID); err != nil {
-		conn.Release()
-		return noop, err
 	}
 	members, err := s.idp.ListOrganizationMembers(ctx, org.KeycloakOrgID)
 	if err != nil {

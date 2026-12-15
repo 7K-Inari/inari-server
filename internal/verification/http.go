@@ -131,7 +131,7 @@ func verificationHTTPError(err error) error {
 		return huma.Error422UnprocessableEntity(err.Error())
 	default:
 		message := err.Error()
-		for _, prefix := range []string{"suite_", "verification_", "target_stale", "app_", "side_effect", "rbac_", "test_evidence", "profile", "policy", "timeout", "concurrency", "retention", "grant", "manual trigger", "idempotencyKey", "only a terminal"} {
+		for _, prefix := range []string{"suite_", "verification_", "target_stale", "app_", "side_effect", "rbac_", "test_evidence", "profile", "policy", "promotion policy", "timeout", "concurrency", "retention", "grant", "manual trigger", "idempotencyKey", "only a terminal"} {
 			if strings.HasPrefix(message, prefix) {
 				return huma.Error422UnprocessableEntity(message)
 			}

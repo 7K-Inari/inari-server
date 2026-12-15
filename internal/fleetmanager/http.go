@@ -126,6 +126,13 @@ func (h *Handler) createClusterSet(ctx context.Context, in *createClusterSetInpu
 	if err != nil {
 		return nil, err
 	}
+	invalid := httpserver.InvalidText(in.Body.Name)
+	for key, value := range in.Body.LabelSelector {
+		invalid = invalid || httpserver.InvalidText(key) || httpserver.InvalidText(value)
+	}
+	if invalid {
+		return nil, huma.Error400BadRequest("cluster set contains invalid text")
+	}
 	cs, err := h.svc.CreateClusterSet(ctx, id.Subject, org.ID, in.Body.Name, in.Body.LabelSelector)
 	if err != nil {
 		return nil, mapErr(err)
@@ -445,6 +452,9 @@ func (h *Handler) listDrift(ctx context.Context, in *listDriftInput) (*listDrift
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
+	}
+	if httpserver.InvalidText(in.ClusterID) || httpserver.InvalidText(in.Status) {
+		return nil, huma.Error400BadRequest("drift filters contain invalid text")
 	}
 	ds, err := h.svc.ListDrift(ctx, org.ID, in.ClusterID, in.Status)
 	if err != nil {

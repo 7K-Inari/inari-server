@@ -178,6 +178,12 @@ func TestTenantDisplayNameControlCharacterReturns400(t *testing.T) {
 		}
 
 		status, body = doMalformedTenantRequest(t, server, http.MethodPatch, "/api/v1/tenants/acme",
+			`{"displayName":"Acme \udb65\udcfd"}`)
+		if status != http.StatusOK {
+			t.Errorf("supplementary Unicode displayName status = %d, want 200; body = %s", status, body)
+		}
+
+		status, body = doMalformedTenantRequest(t, server, http.MethodPatch, "/api/v1/tenants/acme",
 			`{"displayName":""}`)
 		if status != http.StatusUnprocessableEntity {
 			t.Errorf("empty displayName structural status = %d, want 422; body = %s", status, body)

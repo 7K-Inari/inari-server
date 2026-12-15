@@ -361,3 +361,16 @@ func TestInboxSkipsUnresolvableOrgs(t *testing.T) {
 		t.Errorf("drifter inbox = %v, want [%s] (ghost org skipped)", got, seeded)
 	}
 }
+
+func TestListApprovalsRejectsNULFilter(t *testing.T) {
+	srv, _ := itServer(t, allowAll())
+	defer srv.Close()
+
+	status, body := itReq(t, srv, "/api/v1/tenants/acme/approvals?state=pending%00", "good")
+	if status != http.StatusBadRequest {
+		t.Errorf("NUL state filter status = %d, want 400; body = %s", status, body)
+	}
+	if strings.Contains(body, "SQLSTATE") || strings.Contains(body, "UTF8") {
+		t.Errorf("NUL state filter leaked database details: %s", body)
+	}
+}

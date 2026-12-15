@@ -142,6 +142,9 @@ func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) 
 	if err != nil {
 		return nil, err
 	}
+	if httpserver.InvalidText(in.State) || httpserver.InvalidText(in.Requester) {
+		return nil, huma.Error400BadRequest("approval filters contain invalid text")
+	}
 	requester := in.Requester
 	if requester == "me" {
 		requester = "user:" + id.Subject

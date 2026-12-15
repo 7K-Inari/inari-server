@@ -218,6 +218,18 @@ func TestClusterAPIAuthAndTenancy(t *testing.T) {
 	if code, _ := itReq(t, srv, "POST", "/api/v1/tenants/acme/clusters", "good", `{"name":"kind-dev"}`); code != http.StatusConflict {
 		t.Errorf("duplicate name: got %d, want 409", code)
 	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"name NUL", `{"name":"bad\u0000name"}`},
+		{"label key NUL", `{"name":"label-key","labels":{"bad\u0000key":"value"}}`},
+		{"label value NUL", `{"name":"label-value","labels":{"key":"bad\u0000value"}}`},
+	} {
+		if code, body := itReq(t, srv, "POST", "/api/v1/tenants/acme/clusters", "good", tc.body); code != http.StatusBadRequest {
+			t.Errorf("%s: got %d %s, want 400", tc.name, code, body)
+		}
+	}
 	if code, _ := itReq(t, srv, "POST", "/api/v1/tenants/acme/clusters", "good", `{"name":""}`); code == http.StatusOK {
 		t.Error("empty name accepted")
 	}

@@ -94,6 +94,11 @@ func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) 
 	if err != nil {
 		return nil, err
 	}
+	for _, value := range []string{in.Cluster, in.Item, in.Health, in.OwnerTeam} {
+		if httpserver.InvalidText(value) {
+			return nil, huma.Error400BadRequest("instance filters contain invalid text")
+		}
+	}
 	instances, err := h.svc.List(ctx, org.ID, ListFilters{
 		ClusterID: in.Cluster, ItemID: in.Item, Health: in.Health, OwnerTeam: in.OwnerTeam,
 	})

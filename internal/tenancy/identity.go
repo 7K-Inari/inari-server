@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,9 +18,42 @@ import (
 )
 
 var (
-	ErrClientNotFound  = errors.New("identity client not found")
-	ErrClientNameTaken = errors.New("client name already exists in tenant")
+	ErrClientNotFound           = errors.New("identity client not found")
+	ErrClientNameTaken          = errors.New("client name already exists in tenant")
+	ErrInvalidClientScope       = errors.New("scope must not contain control characters or be empty")
+	ErrInvalidClientAudience    = errors.New("audience must not contain control characters or be empty")
+	ErrInvalidClientRedirectURI = errors.New("redirect URI must be a valid non-empty URI without control characters")
 )
+
+func validateClientScopes(scopes []string) error {
+	for _, scope := range scopes {
+		if scope == "" || hasControlCharacter(scope) {
+			return ErrInvalidClientScope
+		}
+	}
+	return nil
+}
+
+func validateClientAudiences(audiences []string) error {
+	for _, audience := range audiences {
+		if audience == "" || hasControlCharacter(audience) {
+			return ErrInvalidClientAudience
+		}
+	}
+	return nil
+}
+
+func validateClientRedirectURIs(redirectURIs []string) error {
+	for _, redirectURI := range redirectURIs {
+		if redirectURI == "" || hasControlCharacter(redirectURI) {
+			return ErrInvalidClientRedirectURI
+		}
+		if _, err := url.Parse(redirectURI); err != nil {
+			return ErrInvalidClientRedirectURI
+		}
+	}
+	return nil
+}
 
 // ClientManager abstracts the Keycloak Admin client CRUD the identity
 // section needs (implemented by KeycloakAdmin; faked in tests).
@@ -52,6 +86,15 @@ func (s *Service) CreateIdentityClient(ctx context.Context, actor, slug string, 
 	}
 	if in.Type != types.IdentityClientTypeService && in.Type != types.IdentityClientTypePublic {
 		return nil, "", fmt.Errorf("tenancy: invalid client type %q", in.Type)
+	}
+	if err := validateClientScopes(in.Scopes); err != nil {
+		return nil, "", err
+	}
+	if err := validateClientAudiences(in.Audiences); err != nil {
+		return nil, "", err
+	}
+	if err := validateClientRedirectURIs(in.RedirectURIs); err != nil {
+		return nil, "", err
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
@@ -120,6 +163,15 @@ func (s *Service) GetIdentityClient(ctx context.Context, slug, clientID string) 
 // UpdateIdentityClient applies a full spec update (name, audiences, scopes,
 // redirect URIs) to Keycloak and the DB projection.
 func (s *Service) UpdateIdentityClient(ctx context.Context, actor, slug string, client *types.IdentityClient) error {
+	if err := validateClientScopes(client.Scopes); err != nil {
+		return err
+	}
+	if err := validateClientAudiences(client.Audiences); err != nil {
+		return err
+	}
+	if err := validateClientRedirectURIs(client.RedirectURIs); err != nil {
+		return err
+	}
 	if s.clients == nil {
 		return errors.New("tenancy: identity client manager not configured")
 	}

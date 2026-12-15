@@ -274,6 +274,13 @@ func (h *Handler) createCluster(ctx context.Context, in *createClusterInput) (*c
 	if err != nil {
 		return nil, err
 	}
+	invalid := httpserver.InvalidText(in.Body.Name)
+	for key, value := range in.Body.Labels {
+		invalid = invalid || httpserver.InvalidText(key) || httpserver.InvalidText(value)
+	}
+	if invalid {
+		return nil, huma.Error400BadRequest("cluster contains invalid text")
+	}
 	c, err := h.svc.CreateCluster(ctx, id.Subject, org.ID, in.Body.Name, in.Body.Labels)
 	if errors.Is(err, ErrClusterNameTaken) {
 		return nil, huma.Error409Conflict("cluster name already exists in tenant")

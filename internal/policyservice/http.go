@@ -327,6 +327,10 @@ func (h *Handler) evaluate(ctx context.Context, in *evaluateInput) (*evaluateOut
 	if err != nil {
 		return nil, err
 	}
+	if httpserver.InvalidText(in.Body.ItemID) || httpserver.InvalidText(in.Body.Version) ||
+		httpserver.InvalidText(in.Body.ClusterID) || httpserver.InvalidJSON(in.Body.Spec) {
+		return nil, huma.Error400BadRequest("policy evaluation contains invalid text")
+	}
 	pf := PreFlightInput{
 		OrgID: org.ID, ItemID: in.Body.ItemID, Version: in.Body.Version,
 		ClusterID: in.Body.ClusterID, Spec: in.Body.Spec, Requester: "user:" + id.Subject,
@@ -541,6 +545,9 @@ func (h *Handler) requestExemption(ctx context.Context, in *requestExemptionInpu
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
+	}
+	if httpserver.InvalidText(in.Body.PolicyID) || httpserver.InvalidText(in.Body.Reason) || httpserver.InvalidJSON(in.Body.Scope) {
+		return nil, huma.Error400BadRequest("exemption contains invalid text")
 	}
 	e, err := h.svc.RequestExemption(ctx, id.Subject, org.ID, in.Body.PolicyID, in.Body.Scope, in.Body.Reason, in.Body.ExpiresAt)
 	if err != nil {

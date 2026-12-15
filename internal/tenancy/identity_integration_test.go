@@ -428,6 +428,16 @@ func TestIdentityClientHTTPRoutes(t *testing.T) {
 		return resp
 	}
 
+	// Malformed redirects are rejected before Keycloak; a downstream 400 must
+	// never escape as an internal server error.
+	if resp := do(http.MethodPost, "/api/v1/tenants/acme/identity/clients",
+		`{"name":"bad-redirect","type":"public","redirectUris":["\u000ebad"]}`); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("create malformed redirect: got %d, want 400", resp.StatusCode)
+	}
+	if len(cm.clients) != 1 {
+		t.Errorf("malformed redirect reached Keycloak: clients = %v", cm.clients)
+	}
+
 	// Create returns the secret once.
 	resp := do(http.MethodPost, "/api/v1/tenants/acme/identity/clients",
 		`{"name":"ci-bot","type":"service","audiences":["inari-server"],"scopes":["read"]}`)
@@ -460,6 +470,10 @@ func TestIdentityClientHTTPRoutes(t *testing.T) {
 	resp = do(http.MethodPatch, "/api/v1/tenants/acme/identity/clients/org-acme-ci-bot", `{"scopes":["read","write"]}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("patch: got %d", resp.StatusCode)
+	}
+	if resp := do(http.MethodPatch, "/api/v1/tenants/acme/identity/clients/org-acme-ci-bot",
+		`{"redirectUris":["https://example.com/%zz"]}`); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("patch malformed redirect: got %d, want 400", resp.StatusCode)
 	}
 
 	// Put scopes.
@@ -527,6 +541,38 @@ func TestIdentityClientHTTPRoutes(t *testing.T) {
 		`{"mappings":[{"team":"developers","roleId":"viewer"},{"team":"developers","roleId":"admin"}]}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("mappings duplicate team: got %d, want 400", resp.StatusCode)
+	}
+
+	// Control-character scopes are rejected before any Keycloak write.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "create", method: http.MethodPost, path: "/api/v1/tenants/acme/identity/clients", body: `{"name":"bad-scope","type":"service","scopes":["\u0085"]}`},
+		{name: "update", method: http.MethodPatch, path: "/api/v1/tenants/acme/identity/clients/org-acme-ci-bot", body: `{"scopes":["\u0085"]}`},
+		{name: "replace", method: http.MethodPut, path: "/api/v1/tenants/acme/identity/clients/org-acme-ci-bot/scopes", body: `{"scopes":["\u0085"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := do(tc.method, tc.path, tc.body)
+			body, readErr := io.ReadAll(resp.Body)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("control-character scope status = %d, want 400; body = %s", resp.StatusCode, body)
+			}
+			if !strings.Contains(string(body), "scope must not contain control characters") {
+				t.Errorf("control-character scope detail = %s", body)
+			}
+		})
+	}
+
+	resp = do(http.MethodPost, "/api/v1/tenants/acme/identity/clients",
+		`{"name":"bad-audience","type":"service","audiences":["\u0085"]}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("control-character audience status = %d, want 400", resp.StatusCode)
 	}
 
 	// Delete disables.

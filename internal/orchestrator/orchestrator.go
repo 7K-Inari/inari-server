@@ -124,6 +124,11 @@ type Queue interface {
 // ErrNoGitConfig is returned when the tenant has no state repo configured.
 var ErrNoGitConfig = fmt.Errorf("orchestrator: tenant has no git config (provisioned by the tenant zone factory)")
 
+// ErrGitConfigRepoConflict rejects a legacy git-config write whose repository
+// is already registered. The registry enforces global case-insensitive repo
+// uniqueness so webhook delivery always resolves to exactly one organization.
+var ErrGitConfigRepoConflict = errors.New("orchestrator: git repository is already registered")
+
 // ErrClusterNotActive blocks deploys to non-active clusters (§5.11 cordon).
 var ErrClusterNotActive = fmt.Errorf("orchestrator: cluster is not active")
 
@@ -1244,16 +1249,26 @@ type DiffPreview struct {
 // SetGitConfig configures the tenant's state repo (admin flow; the tenant
 // zone factory will own this later).
 func (s *Service) SetGitConfig(ctx context.Context, actor string, cfg *types.TenantGitConfig) error {
-	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+	payload, err := json.Marshal(map[string]any{
+		"repo": cfg.Repo, "commitPolicy": cfg.CommitPolicy, "byoGitApp": cfg.GitHubApp != nil,
+		"userTemplateFallback": cfg.UserTemplateFallback,
+	})
+	if err != nil {
+		return err
+	}
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.instances.UpsertGitConfig(ctx, tx, cfg); err != nil {
 			return err
 		}
 		return s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: cfg.OrgID, Actor: actor, Action: "git.config_set",
 			ObjectType: "tenant", ObjectID: cfg.OrgID,
-			Payload: json.RawMessage(fmt.Sprintf(`{"repo":%q,"commitPolicy":%q,"byoGitApp":%t,"userTemplateFallback":%q}`, cfg.Repo, cfg.CommitPolicy, cfg.GitHubApp != nil, cfg.UserTemplateFallback)),
+			Payload: payload,
 		})
 	})
+	if isUniqueViolation(err) {
+		return ErrGitConfigRepoConflict
+	}
 	if err != nil {
 		return err
 	}

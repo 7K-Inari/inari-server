@@ -12,6 +12,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
 	"github.com/7K-Inari/inari-server/internal/scaffold"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
@@ -95,7 +96,7 @@ func httpError(err error) error {
 	switch {
 	case errors.Is(err, resourcetargets.ErrTargetDenied):
 		return huma.Error403Forbidden("resource target grant required")
-	case errors.Is(err, resourcetargets.ErrTargetNotFound), errors.Is(err, catalog.ErrItemNotFound), errors.Is(err, catalog.ErrVersionNotFound), errors.Is(err, ErrPlanNotFound), errors.Is(err, ErrCompanionNotFound):
+	case errors.Is(err, resourcetargets.ErrTargetNotFound), errors.Is(err, inventory.ErrInstanceNotFound), errors.Is(err, catalog.ErrItemNotFound), errors.Is(err, catalog.ErrVersionNotFound), errors.Is(err, ErrPlanNotFound), errors.Is(err, ErrCompanionNotFound):
 		return huma.Error404NotFound(err.Error())
 	case errors.Is(err, resourcetargets.ErrStaleRevision), errors.Is(err, resourcetargets.ErrUnavailable), errors.Is(err, resourcetargets.ErrConflict), errors.Is(err, ErrPlanConflict), errors.Is(err, scaffold.ErrTemplateDigestMismatch):
 		return huma.Error409Conflict(err.Error())

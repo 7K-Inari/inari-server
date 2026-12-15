@@ -5,6 +5,7 @@ package tenancy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -899,13 +900,19 @@ func (s *Service) UpdateTenantProfile(ctx context.Context, actor, slug, displayN
 		return nil, fmt.Errorf("tenancy: update keycloak organization: %w", err)
 	}
 	previous := org.DisplayName
+	payload, err := json.Marshal(map[string]any{
+		"displayName": map[string]string{"from": previous, "to": displayName},
+	})
+	if err != nil {
+		return nil, err
+	}
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.store.UpdateOrganizationDisplayName(ctx, tx, org.ID, displayName); err != nil {
 			return err
 		}
 		return s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: org.ID, Actor: actor, Action: "organization.updated", ObjectType: "organization", ObjectID: org.ID,
-			Payload: []byte(fmt.Sprintf(`{"displayName":{"from":%q,"to":%q}}`, previous, displayName)),
+			Payload: payload,
 		})
 	})
 	if err != nil {

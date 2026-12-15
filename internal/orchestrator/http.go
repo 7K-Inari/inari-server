@@ -288,10 +288,25 @@ func resourceTargetError(err error) error {
 	}
 }
 
+func invalidDeployInput(in *deployInput) bool {
+	for _, value := range []string{
+		in.Body.ItemID, in.Body.ClusterID, in.Body.Version, in.Body.Channel,
+		in.Body.Name, in.Body.Namespace, in.Body.OwnerTeam, in.Body.RepoID,
+	} {
+		if httpserver.InvalidText(value) {
+			return true
+		}
+	}
+	return httpserver.InvalidJSON(in.Body.Spec)
+}
+
 func (h *Handler) deploy(ctx context.Context, in *deployInput) (*deployOutput, error) {
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
+	}
+	if invalidDeployInput(in) {
+		return nil, huma.Error400BadRequest("deployment request contains invalid text")
 	}
 	if err := h.enforceRepoWrite(ctx, id, org.ID, in.Body.RepoID); err != nil {
 		return nil, err
@@ -655,6 +670,11 @@ func (h *Handler) setGitConfig(ctx context.Context, in *gitConfigInput) (*struct
 	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantSettingsWrite)
 	if err != nil {
 		return nil, err
+	}
+	for _, value := range []string{in.Body.Repo, in.Body.BaseBranch, in.Body.ScaffoldGitOrg, in.Body.UserTemplateFallback} {
+		if httpserver.InvalidText(value) {
+			return nil, huma.Error400BadRequest("git config contains invalid text")
+		}
 	}
 	if in.Body.ClearGitHubApp && in.Body.GitHubApp != nil {
 		return nil, huma.Error422UnprocessableEntity("clearGithubApp and githubApp are mutually exclusive")

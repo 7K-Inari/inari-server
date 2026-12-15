@@ -17,9 +17,19 @@ import (
 )
 
 var (
-	ErrClientNotFound  = errors.New("identity client not found")
-	ErrClientNameTaken = errors.New("client name already exists in tenant")
+	ErrClientNotFound     = errors.New("identity client not found")
+	ErrClientNameTaken    = errors.New("client name already exists in tenant")
+	ErrInvalidClientScope = errors.New("scope must not contain control characters or be empty")
 )
+
+func validateClientScopes(scopes []string) error {
+	for _, scope := range scopes {
+		if scope == "" || hasControlCharacter(scope) {
+			return ErrInvalidClientScope
+		}
+	}
+	return nil
+}
 
 // ClientManager abstracts the Keycloak Admin client CRUD the identity
 // section needs (implemented by KeycloakAdmin; faked in tests).
@@ -52,6 +62,9 @@ func (s *Service) CreateIdentityClient(ctx context.Context, actor, slug string, 
 	}
 	if in.Type != types.IdentityClientTypeService && in.Type != types.IdentityClientTypePublic {
 		return nil, "", fmt.Errorf("tenancy: invalid client type %q", in.Type)
+	}
+	if err := validateClientScopes(in.Scopes); err != nil {
+		return nil, "", err
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
@@ -120,6 +133,9 @@ func (s *Service) GetIdentityClient(ctx context.Context, slug, clientID string) 
 // UpdateIdentityClient applies a full spec update (name, audiences, scopes,
 // redirect URIs) to Keycloak and the DB projection.
 func (s *Service) UpdateIdentityClient(ctx context.Context, actor, slug string, client *types.IdentityClient) error {
+	if err := validateClientScopes(client.Scopes); err != nil {
+		return err
+	}
 	if s.clients == nil {
 		return errors.New("tenancy: identity client manager not configured")
 	}

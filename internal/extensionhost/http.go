@@ -408,6 +408,20 @@ func (h *Handler) registerUi(ctx context.Context, in *registerUiInput) (*uiExten
 	if err != nil {
 		return nil, err
 	}
+	invalid := false
+	for _, value := range []string{
+		in.Body.Name, in.Body.Version, in.Body.RemoteEntryURL, in.Body.RemoteEntry,
+		in.Body.RemoteEntryOci, in.Body.Checksum, in.Body.Title, in.Body.Description,
+		in.Body.RequiredPermission,
+	} {
+		invalid = invalid || httpserver.InvalidText(value)
+	}
+	for _, slot := range in.Body.Slots {
+		invalid = invalid || httpserver.InvalidText(slot.Kind) || httpserver.InvalidText(slot.Name)
+	}
+	if invalid {
+		return nil, huma.Error400BadRequest("UI extension contains invalid text")
+	}
 	remoteEntry := in.Body.RemoteEntry
 	if remoteEntry == "" {
 		remoteEntry = in.Body.RemoteEntryURL

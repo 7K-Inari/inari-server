@@ -167,7 +167,7 @@ func (h *Handler) createIdentityClient(ctx context.Context, in *createIdentityCl
 		RedirectURIs: in.Body.RedirectURIs,
 	})
 	switch {
-	case errors.Is(err, ErrInvalidClientScope):
+	case errors.Is(err, ErrInvalidClientScope), errors.Is(err, ErrInvalidClientAudience):
 		return nil, huma.Error400BadRequest(err.Error())
 	case errors.Is(err, ErrClientNameTaken):
 		return nil, huma.Error409Conflict("client name already exists in tenant")
@@ -234,7 +234,7 @@ func (h *Handler) updateIdentityClient(ctx context.Context, in *updateIdentityCl
 	}
 	id := identity(ctx)
 	if err := h.svc.UpdateIdentityClient(ctx, id.Subject, in.Org, client); err != nil {
-		if errors.Is(err, ErrInvalidClientScope) {
+		if errors.Is(err, ErrInvalidClientScope) || errors.Is(err, ErrInvalidClientAudience) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		if errors.Is(err, ErrClientNameTaken) {
@@ -287,7 +287,7 @@ func (h *Handler) putIdentityClientScopes(ctx context.Context, in *putClientScop
 	client.Scopes = in.Body.Scopes
 	id := identity(ctx)
 	if err := h.svc.UpdateIdentityClient(ctx, id.Subject, in.Org, client); err != nil {
-		if errors.Is(err, ErrInvalidClientScope) {
+		if errors.Is(err, ErrInvalidClientScope) || errors.Is(err, ErrInvalidClientAudience) {
 			return nil, huma.Error400BadRequest(err.Error())
 		}
 		return nil, err

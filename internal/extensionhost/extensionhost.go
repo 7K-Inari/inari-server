@@ -582,6 +582,10 @@ func (s *Service) RegisterUi(ctx context.Context, actor string, in RegisterUiInp
 	if e.OrgID != in.OrgID {
 		return nil, ErrNotFound
 	}
+	payload, err := json.Marshal(map[string]string{"name": in.Name, "version": in.Version})
+	if err != nil {
+		return nil, err
+	}
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if created {
 			if err := s.store.create(ctx, tx, e); err != nil {
@@ -605,7 +609,7 @@ func (s *Service) RegisterUi(ctx context.Context, actor string, in RegisterUiInp
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: in.OrgID, Actor: actor, Action: "extension.ui_registered",
 			ObjectType: "extension", ObjectID: e.ID,
-			Payload: json.RawMessage(fmt.Sprintf(`{"name":%q,"version":%q}`, in.Name, in.Version)),
+			Payload: payload,
 		}); err != nil {
 			return err
 		}

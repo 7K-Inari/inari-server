@@ -546,6 +546,9 @@ func (h *Handler) requestExemption(ctx context.Context, in *requestExemptionInpu
 	if err != nil {
 		return nil, err
 	}
+	if httpserver.InvalidText(in.Body.PolicyID) || httpserver.InvalidText(in.Body.Reason) || httpserver.InvalidJSON(in.Body.Scope) {
+		return nil, huma.Error400BadRequest("exemption contains invalid text")
+	}
 	e, err := h.svc.RequestExemption(ctx, id.Subject, org.ID, in.Body.PolicyID, in.Body.Scope, in.Body.Reason, in.Body.ExpiresAt)
 	if err != nil {
 		return nil, mapErr(err, ErrPolicyNotFound)

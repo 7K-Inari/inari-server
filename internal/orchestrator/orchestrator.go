@@ -1244,14 +1244,21 @@ type DiffPreview struct {
 // SetGitConfig configures the tenant's state repo (admin flow; the tenant
 // zone factory will own this later).
 func (s *Service) SetGitConfig(ctx context.Context, actor string, cfg *types.TenantGitConfig) error {
-	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+	payload, err := json.Marshal(map[string]any{
+		"repo": cfg.Repo, "commitPolicy": cfg.CommitPolicy, "byoGitApp": cfg.GitHubApp != nil,
+		"userTemplateFallback": cfg.UserTemplateFallback,
+	})
+	if err != nil {
+		return err
+	}
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.instances.UpsertGitConfig(ctx, tx, cfg); err != nil {
 			return err
 		}
 		return s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: cfg.OrgID, Actor: actor, Action: "git.config_set",
 			ObjectType: "tenant", ObjectID: cfg.OrgID,
-			Payload: json.RawMessage(fmt.Sprintf(`{"repo":%q,"commitPolicy":%q,"byoGitApp":%t,"userTemplateFallback":%q}`, cfg.Repo, cfg.CommitPolicy, cfg.GitHubApp != nil, cfg.UserTemplateFallback)),
+			Payload: payload,
 		})
 	})
 	if err != nil {

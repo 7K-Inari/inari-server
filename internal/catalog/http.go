@@ -232,6 +232,11 @@ func (h *Handler) listCatalog(ctx context.Context, in *listCatalogInput) (*listC
 	if err != nil {
 		return nil, err
 	}
+	for _, value := range []string{in.Cluster, in.Query, in.Source, in.SourceID, in.TrustTier, in.Category, in.Sort} {
+		if httpserver.InvalidText(value) {
+			return nil, huma.Error400BadRequest("catalog filters contain invalid text")
+		}
+	}
 	items, total, err := h.svc.ListVisible(ctx, org.ID, types.CatalogListOptions{
 		Query:     in.Query,
 		Source:    in.Source,

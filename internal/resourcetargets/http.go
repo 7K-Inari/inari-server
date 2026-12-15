@@ -149,6 +149,11 @@ func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) 
 	if err != nil {
 		return nil, err
 	}
+	for _, value := range []string{in.Capability, in.Action, in.ResourceKind, in.ResourceID} {
+		if httpserver.InvalidText(value) {
+			return nil, huma.Error400BadRequest("resource-target filters contain invalid text")
+		}
+	}
 	filter := ListFilter{Capability: in.Capability, Action: Action(in.Action), IncludeUnavailable: in.IncludeUnavailable}
 	if in.ResourceKind != "" || in.ResourceID != "" {
 		filter.ResourceRef = &TargetResourceRef{Kind: in.ResourceKind, ID: in.ResourceID}

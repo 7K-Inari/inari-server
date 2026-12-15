@@ -17,15 +17,25 @@ import (
 )
 
 var (
-	ErrClientNotFound     = errors.New("identity client not found")
-	ErrClientNameTaken    = errors.New("client name already exists in tenant")
-	ErrInvalidClientScope = errors.New("scope must not contain control characters or be empty")
+	ErrClientNotFound        = errors.New("identity client not found")
+	ErrClientNameTaken       = errors.New("client name already exists in tenant")
+	ErrInvalidClientScope    = errors.New("scope must not contain control characters or be empty")
+	ErrInvalidClientAudience = errors.New("audience must not contain control characters or be empty")
 )
 
 func validateClientScopes(scopes []string) error {
 	for _, scope := range scopes {
 		if scope == "" || hasControlCharacter(scope) {
 			return ErrInvalidClientScope
+		}
+	}
+	return nil
+}
+
+func validateClientAudiences(audiences []string) error {
+	for _, audience := range audiences {
+		if audience == "" || hasControlCharacter(audience) {
+			return ErrInvalidClientAudience
 		}
 	}
 	return nil
@@ -64,6 +74,9 @@ func (s *Service) CreateIdentityClient(ctx context.Context, actor, slug string, 
 		return nil, "", fmt.Errorf("tenancy: invalid client type %q", in.Type)
 	}
 	if err := validateClientScopes(in.Scopes); err != nil {
+		return nil, "", err
+	}
+	if err := validateClientAudiences(in.Audiences); err != nil {
 		return nil, "", err
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
@@ -134,6 +147,9 @@ func (s *Service) GetIdentityClient(ctx context.Context, slug, clientID string) 
 // redirect URIs) to Keycloak and the DB projection.
 func (s *Service) UpdateIdentityClient(ctx context.Context, actor, slug string, client *types.IdentityClient) error {
 	if err := validateClientScopes(client.Scopes); err != nil {
+		return err
+	}
+	if err := validateClientAudiences(client.Audiences); err != nil {
 		return err
 	}
 	if s.clients == nil {

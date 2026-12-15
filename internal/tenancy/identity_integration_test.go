@@ -555,6 +555,12 @@ func TestIdentityClientHTTPRoutes(t *testing.T) {
 		})
 	}
 
+	resp = do(http.MethodPost, "/api/v1/tenants/acme/identity/clients",
+		`{"name":"bad-audience","type":"service","audiences":["\u0085"]}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("control-character audience status = %d, want 400", resp.StatusCode)
+	}
+
 	// Delete disables.
 	resp = do(http.MethodDelete, "/api/v1/tenants/acme/identity/clients/org-acme-ci-bot", "")
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {

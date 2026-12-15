@@ -12,6 +12,7 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/cloudaccounts"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -109,6 +110,9 @@ func (h *Handler) requestZone(ctx context.Context, in *requestZoneInput) (*reque
 	})
 	if errors.Is(err, ErrSlugTaken) {
 		return nil, huma.Error409Conflict("zone slug already in use")
+	}
+	if errors.Is(err, cloudaccounts.ErrNotFound) {
+		return nil, huma.Error404NotFound("management cloud account not found")
 	}
 	if err != nil {
 		return nil, err

@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.1.7](https://github.com/7K-Inari/inari-server/compare/v4.1.6...v4.1.7) (2026-12-16)
+
+
+### Bug Fixes
+
+* drain HTTP traffic before shutdown ([59d2387](https://github.com/7K-Inari/inari-server/commit/59d2387ed8037a3513ba268406065967b849531c))
+* drain HTTP traffic before shutdown ([28a9c20](https://github.com/7K-Inari/inari-server/commit/28a9c20e894a941260e5f1b47fbddffafb0435fb))
+* drain HTTP traffic before shutdown ([#250](https://github.com/7K-Inari/inari-server/issues/250)) ([59d2387](https://github.com/7K-Inari/inari-server/commit/59d2387ed8037a3513ba268406065967b849531c))
+
 ## [4.1.6](https://github.com/7K-Inari/inari-server/compare/v4.1.5...v4.1.6) (2026-12-15)
 
 

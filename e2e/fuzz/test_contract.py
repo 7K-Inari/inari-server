@@ -1,13 +1,17 @@
 """Contract tests for the W8 nightly Schemathesis leg (stdlib only)."""
 
 from pathlib import Path
+import os
 import tomllib
 import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CONFIG_PATH = HERE / "schemathesis.toml"
-WORKFLOW_PATH = ROOT / "gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml"
+WORKFLOW_PATH = Path(os.environ.get(
+    "E2E_WORKFLOW_PATH",
+    str(ROOT / "inari-tests/gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml"),
+))
 
 
 class SchemathesisConfigContract(unittest.TestCase):

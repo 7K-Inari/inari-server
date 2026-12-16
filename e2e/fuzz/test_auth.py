@@ -22,7 +22,7 @@ class KeycloakAuthContract(unittest.TestCase):
             sys.modules,
             {"schemathesis": schemathesis, "fetch_token": fetch_token},
         ):
-            from scripts.e2e.fuzz import keycloak_auth
+            from e2e.fuzz import keycloak_auth
 
         self.assertEqual(registration["refresh_interval"], 240)
         self.assertEqual(registration["retry_on"], [401])

@@ -8,7 +8,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.parse import quote
 
-from scripts.e2e.fuzz import ensure_tenant
+from e2e.fuzz import ensure_tenant
 
 
 class FakeResponse:
@@ -36,7 +36,7 @@ def http_error(request, status: int) -> HTTPError:
     clear=True,
 )
 class EnsureTenantContract(unittest.TestCase):
-    @patch("scripts.e2e.fuzz.ensure_tenant.urlopen")
+    @patch("e2e.fuzz.ensure_tenant.urlopen")
     def test_missing_tenant_is_created_once(self, mocked) -> None:
         mocked.return_value = FakeResponse({"slug": "e2e-run-fuzz"})
         self.assertEqual(ensure_tenant.ensure_tenant("dummy-token"), "created")
@@ -50,7 +50,7 @@ class EnsureTenantContract(unittest.TestCase):
         self.assertEqual(create.headers["Content-type"], "application/json")
         self.assertEqual(create.headers["Authorization"], "Bearer dummy-token")
 
-    @patch("scripts.e2e.fuzz.ensure_tenant.urlopen")
+    @patch("e2e.fuzz.ensure_tenant.urlopen")
     def test_duplicate_create_falls_back_to_existing_lookup(self, mocked) -> None:
         requests = []
 
@@ -68,7 +68,7 @@ class EnsureTenantContract(unittest.TestCase):
             f"https://inari.example.test/api/v1/tenants/{quote('e2e-run-fuzz')}",
         )
 
-    @patch("scripts.e2e.fuzz.ensure_tenant.urlopen")
+    @patch("e2e.fuzz.ensure_tenant.urlopen")
     def test_create_error_without_existing_tenant_is_not_hidden(self, mocked) -> None:
         mocked.side_effect = lambda request, **_kwargs: (_ for _ in ()).throw(
             http_error(request, 500)

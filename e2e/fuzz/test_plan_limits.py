@@ -48,9 +48,9 @@ class EnsurePlanLimitsContract(unittest.TestCase):
             FakeResponse(),
         ]
 
-    @patch("scripts.e2e.fuzz.ensure_plan_limits.urlopen")
+    @patch("e2e.fuzz.ensure_plan_limits.urlopen")
     def test_missing_plan_adds_only_unlimited_attribute(self, mocked) -> None:
-        from scripts.e2e.fuzz import ensure_plan_limits
+        from e2e.fuzz import ensure_plan_limits
 
         mocked.side_effect = self.responses(
             {"id": "kc-1", "name": "e2e-run-fuzz", "attributes": {"unrelated": ["keep"]}}
@@ -73,9 +73,9 @@ class EnsurePlanLimitsContract(unittest.TestCase):
         self.assertEqual(put.headers["Authorization"], "Bearer admin-token")
         self.assertEqual(json.loads(requests[-1].data), "user-1")
 
-    @patch("scripts.e2e.fuzz.ensure_plan_limits.urlopen")
+    @patch("e2e.fuzz.ensure_plan_limits.urlopen")
     def test_existing_plan_is_authoritative(self, mocked) -> None:
-        from scripts.e2e.fuzz import ensure_plan_limits
+        from e2e.fuzz import ensure_plan_limits
 
         mocked.side_effect = self.responses(
             {"id": "kc-1", "attributes": {"inari.plan.limits.v1": ['{"maxClusters":0}']}}

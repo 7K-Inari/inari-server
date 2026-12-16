@@ -7,7 +7,7 @@ from unittest.mock import patch
 import unittest
 from urllib.parse import parse_qs
 
-from scripts.e2e.fuzz import fetch_token
+from e2e.fuzz import fetch_token
 
 
 class FakeResponse:
@@ -35,7 +35,7 @@ class FetchTokenContract(unittest.TestCase):
         },
         clear=True,
     )
-    @patch("scripts.e2e.fuzz.fetch_token.urlopen")
+    @patch("e2e.fuzz.fetch_token.urlopen")
     def test_password_grant_shape_and_token_extraction(self, mocked) -> None:
         mocked.return_value = FakeResponse({"access_token": "dummy-token"})
         self.assertEqual(fetch_token.fetch_token(), "dummy-token")
@@ -67,7 +67,7 @@ class FetchTokenContract(unittest.TestCase):
         },
         clear=True,
     )
-    @patch("scripts.e2e.fuzz.fetch_token.urlopen")
+    @patch("e2e.fuzz.fetch_token.urlopen")
     def test_missing_access_token_fails_closed(self, mocked) -> None:
         mocked.return_value = FakeResponse({"access_token": ""})
         with self.assertRaisesRegex(RuntimeError, "access_token"):

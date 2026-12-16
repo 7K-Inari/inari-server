@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -31,6 +33,25 @@ func (f *fakePlatformSink) ApplyStatus(_ context.Context, _ string, upd platform
 	f.calls++
 	f.got = upd
 	return true, nil
+}
+
+func TestShutdownWithDrainWaitsBeforeClosing(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	const delay = 25 * time.Millisecond
+	start := time.Now()
+	if err := shutdownWithDrain(context.Background(), ts.Config, time.Second, delay); err != nil {
+		t.Fatalf("shutdownWithDrain() error = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < delay {
+		t.Fatalf("shutdownWithDrain() returned after %s, want at least %s for endpoint removal to propagate", elapsed, delay)
+	}
+	if _, err := ts.Client().Get(ts.URL); err == nil {
+		t.Fatal("server still accepts requests after shutdown")
+	}
 }
 
 func TestStatusSinkRouterRouting(t *testing.T) {

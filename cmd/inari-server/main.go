@@ -1276,7 +1276,17 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	return shutdownWithDrain(context.Background(), srv, cfg.ShutdownTimeout, shutdownDrainDelay)
+}
+
+// shutdownDrainDelay lets endpoint controllers observe the Terminating pod and
+// stop routing before the listener closes. The distroless image has no shell
+// for a preStop sleep, so the binary owns this part of the rollout lifecycle.
+const shutdownDrainDelay = 5 * time.Second
+
+func shutdownWithDrain(ctx context.Context, srv *http.Server, timeout, delay time.Duration) error {
+	time.Sleep(delay)
+	shutdownCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
 }

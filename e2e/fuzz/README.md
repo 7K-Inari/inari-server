@@ -1,10 +1,10 @@
-# scripts/e2e/fuzz — Schemathesis API fuzz (W8)
+# e2e/fuzz — Schemathesis API fuzz (W8)
 
 Property-based API testing against the **deployed** inari-server, using the
-official Schemathesis 4.33.4 image. The workflow runs only in `mode=nightly`,
-after both Ginkgo and Playwright have finished (successfully or not), and never
-blocks a PR or release. It hunts HTTP 5xx responses and response-schema
-violations and reports them as JUnit failures in the run's S3 evidence.
+official Schemathesis 4.33.4 image. This is a manual, attach-only diagnostic:
+scheduled activation is deferred and it never blocks a PR or release. It hunts
+HTTP 5xx responses and response-schema violations and reports them as JUnit
+failures in the run's evidence.
 
 ## Spec source and run contract
 
@@ -110,7 +110,7 @@ With the report downloaded into `./report` and the live-env variables exported,
 replay one archived crash with the same pinned image:
 
 ```sh
-cd scripts/e2e/fuzz
+cd e2e/fuzz
 export E2E_FUZZ_ORG=e2e-replay-fuzz  # do not target a seeded org
 
 docker run --rm --network host \
@@ -129,15 +129,15 @@ needs more context.
 Run the stdlib contract tests (Python 3.11+) from the repository root:
 
 ```sh
-python3 -m unittest discover -s scripts/e2e/fuzz -p 'test_*.py' -v
-sh -n scripts/e2e/fuzz/run.sh
+python3 -m unittest discover -s e2e/fuzz -p 'test_*.py' -v
+sh -n e2e/fuzz/run.sh
 ```
 
 For a live run, use a unique slug and the same image. The temporary host
 directories are writable by the image's UID 1000:
 
 ```sh
-cd scripts/e2e/fuzz
+cd e2e/fuzz
 export E2E_BASE_DOMAIN=inari-e2e.7kgroup.org
 export E2E_KC_URL=https://auth-e2e.7kgroup.org
 export E2E_USER=dev-admin E2E_PASSWORD=…

@@ -1,11 +1,9 @@
 # k6 load suite (W7 — plan §10, taxonomy §1.3 `load`)
 
-Load scenarios running as k6-operator TestRuns on the persistent e2e
-environment, selected by the e2e-stack WorkflowTemplate's **weekly** mode
-(`gitops/e2e/argo-workflows/workflowtemplate-e2e-stack.yaml`, `k6-run`
-template). **Load tests NEVER run in PR or release gates** (hard rule 6);
-threshold violations fail the weekly run (k6 nonzero exit → leg failure →
-run Failed → retained JUnit signal) but never block a release.
+Attach-only k6 scenarios for the existing e2e environment. They run only when
+explicitly selected, never in normal PR or release gates; scheduled activation
+is deferred. Threshold violations fail the selected run and retain native JUnit
+evidence, but never block a release.
 
 ## Scenarios
 
@@ -31,7 +29,7 @@ require read-back within 30s. Only fresh 2xx creates add
 
 **kubeproxy/tunnel throughput is intentionally NOT covered** (W7 D4):
 kubeproxy is disabled on the e2e env (`kubeproxy.enabled: false`) and the
-tunnel chain stays docker-only (`scripts/e2e/kubectl/kubectl-tunnel.sh`).
+tunnel chain stays docker-only (`inari-tests/scripts/e2e/kubectl/kubectl-tunnel.sh`).
 
 **Login-storm safety:** the e2e realm must keep Keycloak brute-force
 detection OFF (the KC default — realm-inari.json carries no securityDefenses
@@ -88,7 +86,7 @@ an environment. Run the focused non-network create-contract test from the
 repository root:
 
 ```sh
-node --test scripts/e2e/load/provisioning-outbox.test.mjs
+node --test test/load/provisioning-outbox.test.mjs
 ```
 
 **Do not run provisioning-outbox locally against the shared env without a

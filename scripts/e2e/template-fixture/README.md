@@ -11,22 +11,14 @@ trusted-OCI-source contract. The source configuration marks them
 `environment: development`, `trustTier: experimental`, and
 `allowUnsigned: development-only`; these fixtures are not production content.
 
-## Publish
+## Publication status
 
-Dispatch `.github/workflows/e2e-template-fixture.yml` with all three identities:
-
-```sh
-gh workflow run e2e-template-fixture.yml \
-  --repo 7K-Inari/inari-release-bundle \
-  -f server_sha=0f476e774bbdca1b8fec9be99ce74fbcad3bcdd2 \
-  -f server_tag=v4.1.1 \
-  -f fixture_version=0.1.0-e2e.1
-```
-
-The workflow verifies that the stable tag points at the full commit, runs the
-server's real `TestSeedGoServiceRendersTenantContext`, decodes the generated
-index with the server's exact contract package, and uploads `fixture.json` and
-`templates.yaml` as evidence.
+Live fixture publication is deferred. This repository owns the publisher and
+its offline test, but no workflow currently publishes fixture artifacts. Any
+reactivation needs a separately reviewed server-owned workflow that verifies
+the stable tag, runs `TestSeedGoServiceRendersTenantContext`, decodes the index
+with the exact contract package, and records `fixture.json`/`templates.yaml`.
+Do not run `publish.sh` against a real registry without that approval.
 
 **Tags are immutable.** The publisher checks both tags before either push and
 refuses to reuse an existing version. Increment `e2e.N` when the source or
@@ -40,9 +32,9 @@ reports their visibility explicitly. Consumers must pin the emitted index
 
 ## Runtime consumers
 
-- `scripts/e2e/stack/testdata/trusted-sources-e2e.yaml` is the local/kind source
+- `inari-tests/scripts/e2e/stack/testdata/trusted-sources-e2e.yaml` is the local/kind source
   file. `installServer` turns it into a ConfigMap only for HA runs.
-- `gitops/e2e/env-extras/trusted-sources.yaml` carries the same data for Argo;
+- `inari-tests/gitops/e2e/env-extras/trusted-sources.yaml` carries the same data for Argo;
   `TestTrustedSourceConfigMapParity` prevents drift between the two.
 - Both paths mount the file at `/etc/inari/sources.yaml` and use the pinned
   distroless image's world-writable `/var/tmp` for a per-pod ephemeral cache.
@@ -57,7 +49,7 @@ Argo env-prep waits for that annotation so it cannot mount a stale ConfigMap.
 ## Local publisher test
 
 ```sh
-bash scripts/tests/e2e-template-fixture_test.sh
+bash scripts/e2e/template-fixture/publish_test.sh
 ```
 
 The test uses a fake ORAS binary. It checks the generated strict-index content,

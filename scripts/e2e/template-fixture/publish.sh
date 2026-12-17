@@ -169,7 +169,7 @@ cat > "$output_dir/fixture.json" <<EOF
   "templateRef": "$template_repo@$template_digest",
   "indexRef": "$index_repo@$index_digest",
   "publisher": {
-    "repository": "7K-Inari/inari-release-bundle",
+    "repository": "7K-Inari/inari-server",
     "workflow": "$publisher_workflow_path",
     "workflowSha": "$PUBLISHER_SHA",
     "runId": "$PUBLISHER_RUN_ID",

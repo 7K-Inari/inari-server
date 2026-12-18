@@ -215,7 +215,7 @@ func (p RenderParams) project() string {
 
 // appName computes the Application/ApplicationSet name. In applicationset
 // mode the ApplicationSet itself is inari-addonset-<id>; empty prefix
-// yields ID verbatim (orchestrator back-compat wrappers). The ID portion
+// yields ID verbatim for direct application builders. The ID portion
 // is lowercased: ULIDs are uppercase Crockford base32, which is not a
 // valid RFC 1123 name segment on a real apiserver; the status fold-back
 // parsing normalizes back to the canonical uppercase form.

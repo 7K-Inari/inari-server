@@ -54,6 +54,39 @@ func TestBuildApplicationGitSource(t *testing.T) {
 	}
 }
 
+func TestRenderSingleClusterApplicationGitPathContract(t *testing.T) {
+	p := RenderParams{
+		Name: "inari-my-db", ID: "inari-my-db", Project: "default",
+		RepoURL: "https://github.com/inari-dev/acme-inari-state",
+		Path:    "clusters/c1/curated:postgres-aws/inst-1", BaseBranch: "main",
+		Namespace: "apps", Prune: true,
+	}
+	doc := parseDoc(t, RenderSingleClusterApplication(p))
+	if doc["kind"] != "Application" {
+		t.Fatalf("kind = %v", doc["kind"])
+	}
+	meta := doc["metadata"].(map[string]any)
+	if meta["name"] != "inari-my-db" || meta["namespace"] != "argocd" {
+		t.Errorf("metadata = %v", meta)
+	}
+	spec := doc["spec"].(map[string]any)
+	if spec["project"] != "default" {
+		t.Errorf("project = %v", spec["project"])
+	}
+	src := spec["source"].(map[string]any)
+	if src["repoURL"] != p.RepoURL || src["path"] != p.Path || src["targetRevision"] != p.BaseBranch {
+		t.Errorf("source = %v", src)
+	}
+	dest := spec["destination"].(map[string]any)
+	if dest["server"] != localServer || dest["namespace"] != "apps" {
+		t.Errorf("destination = %v", dest)
+	}
+	auto := spec["syncPolicy"].(map[string]any)["automated"].(map[string]any)
+	if auto["selfHeal"] != true || auto["prune"] != true {
+		t.Errorf("automated sync policy = %v", auto)
+	}
+}
+
 func TestBuildApplicationPruneAndSyncOptions(t *testing.T) {
 	p := testParams()
 	p.Prune = true

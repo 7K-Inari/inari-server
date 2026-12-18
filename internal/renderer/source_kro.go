@@ -61,8 +61,9 @@ type rgdDocument struct {
 // apiVersion/kind come from the RGD's generated CRD (schema.group +
 // schema.apiVersion, defaulting to kro.run when the RGD omits the group —
 // KRO's own default; schema.kind), metadata from the request, spec from
-// the user form. Migrated from orchestrator.RenderInstanceManifest;
-// exported so the back-compat wrapper can delegate.
+// the user form. The KRO handler uses it for full source rendering;
+// orchestrator diff previews use it directly when only the instance manifest
+// is needed.
 func RenderKROInstance(rgdYAML []byte, name, namespace string, spec json.RawMessage) ([]byte, error) {
 	var rgd rgdDocument
 	if err := yaml.Unmarshal(rgdYAML, &rgd); err != nil {

@@ -224,7 +224,7 @@ func TestExtensionRegisterValidation(t *testing.T) {
 }
 
 // HTTP-level coverage for the UI registry routes (§5.8): the full router
-// stack (bearer middleware → authorizeOrg → handler) against a real service.
+// stack (bearer middleware → orgauth.Authorize → handler) against a real service.
 type itValidator struct{ id *authn.Identity }
 
 func (v itValidator) Validate(_ context.Context, token string) (*authn.Identity, error) {

@@ -1,6 +1,6 @@
 // HTTP handlers for the gitrepos module (Feature A, plan §4): the
 // team-filtered repo registry REST surface. Conventions mirror
-// internal/orchestrator/http.go (huma operations, authorizeOrg, typed
+// internal/orchestrator/http.go (huma operations, orgauth.Authorize, typed
 // error → status mapping).
 package gitrepos
 

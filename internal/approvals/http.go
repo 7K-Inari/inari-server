@@ -357,7 +357,7 @@ func (h *Handler) authorizePlatform(ctx context.Context) error {
 // authorizeOrgPermission is the last-resort decide authorization: a
 // DB-backed org permission check (the memberships→roles projection survives
 // the tenant-freeze FGA tuple sweep, unlike the OpenFGA org check in
-// authorizeOrg).
+// orgauth.Authorize).
 func (h *Handler) authorizeOrgPermission(ctx context.Context, orgID, permission string) error {
 	id := httpserver.IdentityFromContext(ctx)
 	if id == nil {

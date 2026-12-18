@@ -154,7 +154,7 @@ func TestPlatformResourcesHTTPEndToEnd(t *testing.T) {
 		t.Errorf("outsider: status = %d, want 403", code)
 	}
 	// Unknown org slug for a non-member: 403 (membership is checked first,
-	// same as the inventory authorizeOrg pattern).
+	// same as the inventory orgauth.Authorize pattern).
 	if code, _ := itGet(t, srv, "/api/v1/tenants/nope/platform-resources", "good"); code != http.StatusForbidden {
 		t.Errorf("non-member unknown org: status = %d, want 403", code)
 	}

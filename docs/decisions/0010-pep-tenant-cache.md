@@ -42,8 +42,9 @@ the outbox consumer would miss the reconcilers and the teardown.
   per-request PEP hot path; a stale membership set is more dangerous than a
   stale single check; the spike flags it as the slowest but least frequent
   operation. The generation-stamped key scheme makes it safe to add later.
-- **Tenant cache**: `tenancy.OrgCache` backs `Service.GetTenant` (the single
-  funnel every module's authorizeOrg calls) with JSON-encoded org rows,
+- **Tenant cache**: `tenancy.OrgCache` backs `Service.GetTenant`, the single
+  tenant-resolution funnel used by `orgauth.Authorize` and specialized module
+  authorization flows, with JSON-encoded org rows,
   `INARI_CACHE_TENANT_TTL` (default 10s). Only positive results are cached
   (org creation is immediately visible). Mutations invalidate: create
   (defensive), display-name update, status freeze/restore, and org-row

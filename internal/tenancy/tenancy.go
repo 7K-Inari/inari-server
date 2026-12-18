@@ -606,8 +606,8 @@ func (s *Service) WithDeleter(d *Deleter) *Service {
 }
 
 // WithOrgCache wires the slug→org cache (ADR-0010) consulted by GetTenant,
-// the funnel every module's authorizeOrg calls per request. Mutations
-// invalidate; all cache failures are fail-open.
+// the tenant-resolution funnel used by orgauth and specialized module flows.
+// Mutations invalidate; all cache failures are fail-open.
 func (s *Service) WithOrgCache(c *OrgCache) *Service {
 	s.orgCache = c
 	return s

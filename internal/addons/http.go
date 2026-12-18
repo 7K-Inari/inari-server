@@ -1,6 +1,6 @@
 // HTTP handlers for the addons module (Feature C, plan §6): the
 // discover/adopt/update REST surface. Conventions mirror
-// internal/gitrepos/http.go (huma operations, authorizeOrg, typed error →
+// internal/gitrepos/http.go (huma operations, orgauth.Authorize, typed error →
 // status mapping) and the orchestrator's repo-write enforcement
 // (decision 5b).
 package addons

@@ -51,7 +51,7 @@ func (d *DB) Close() { d.Pool.Close() }
 func (d *DB) Ping(ctx context.Context) error { return d.Pool.Ping(ctx) }
 
 // DefaultLockWaitTimeout bounds how long Migrate waits for the cross-replica
-// migration lock before failing fast (ADR 0010).
+// migration lock before failing fast (ADR 0019).
 const DefaultLockWaitTimeout = 60 * time.Second
 
 // lockProbePeriod is how often the goose session locker retries
@@ -94,7 +94,7 @@ func (l loggingSessionLocker) SessionUnlock(ctx context.Context, conn *sql.Conn)
 }
 
 // Migrate applies all pending goose migrations, serialized across replicas by
-// a PostgreSQL session-level advisory lock (ADR 0010): concurrent first boots
+// a PostgreSQL session-level advisory lock (ADR 0019): concurrent first boots
 // wait for the lock holder to finish instead of racing DDL. A replica that
 // cannot acquire the lock within the bounded wait fails fast.
 func (d *DB) Migrate(ctx context.Context, opts ...MigrateOption) error {

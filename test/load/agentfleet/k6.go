@@ -78,7 +78,14 @@ func RunK6(ctx context.Context, runner CommandRunner, templatePath, runID, scena
 	if err := os.WriteFile(filepath.Join(rawDir, runID+"-"+scenario+"-k6.log"), []byte(logs), 0o600); err != nil {
 		return nil, err
 	}
-	return ParseK6Summary([]byte(logs))
+	metrics, err := ParseK6Summary([]byte(logs))
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(logs, "<failure") {
+		return metrics, errors.New("agentfleet: native k6 threshold failure")
+	}
+	return metrics, nil
 }
 
 // ParseK6Summary accepts k6's summary-export JSON from logs and ignores the

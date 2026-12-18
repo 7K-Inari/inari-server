@@ -68,6 +68,9 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (CapturedShape
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	defer os.RemoveAll(workDir)
+	if err := applyNamespacedFile(ctx, "secret", "agentfleet-control", "token", opts.ControlTokenFile); err != nil {
+		return CapturedShape{}, ShapeSummary{}, err
+	}
 	secretValues := filepath.Join(workDir, "secret-values.yaml")
 	publicValues := filepath.Join(workDir, "values.yaml")
 	if err := os.WriteFile(secretValues, []byte("config:\n  registrationToken: "+strconv.Quote(record.Token)+"\n"), 0o600); err != nil {

@@ -19,6 +19,12 @@ func validCapturedShape() CapturedShape {
 			{Resource: ResourceRefSpec{Kind: "WebService", Name: "real-generic", Namespace: "apps"}, Health: "healthy", Sync: "synced"},
 		},
 		Addons: []AddonSpec{{CatalogItem: "platform:cert-manager", ReleaseName: "cert-manager", Namespace: "cert-manager", Chart: "cert-manager"}},
+		Samples: []EventSample{
+			{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
+			{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: time.Date(2026, 12, 18, 0, 5, 0, 0, time.UTC)},
+			{Type: "EVENT_TYPE_STATUS_UPDATE", At: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
+			{Type: "EVENT_TYPE_STATUS_UPDATE", At: time.Date(2026, 12, 18, 0, 1, 0, 0, time.UTC)},
+		},
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -59,12 +60,23 @@ type AgentSpec struct {
 }
 
 type Dataset struct {
-	SchemaVersion string      `json:"schemaVersion"`
-	RunID         string      `json:"runId"`
-	ShapeSHA256   string      `json:"shapeSha256"`
-	ShapeSource   string      `json:"shapeSource"`
-	CapturedAt    time.Time   `json:"capturedAt"`
-	Agents        []AgentSpec `json:"agents"`
+	SchemaVersion             string      `json:"schemaVersion"`
+	RunID                     string      `json:"runId"`
+	ShapeSHA256               string      `json:"shapeSha256"`
+	ShapeSource               string      `json:"shapeSource"`
+	CapturedAt                time.Time   `json:"capturedAt"`
+	CapabilityIntervalSeconds float64     `json:"capabilityIntervalSeconds"`
+	StatusIntervalSeconds     float64     `json:"statusIntervalSeconds"`
+	Agents                    []AgentSpec `json:"agents"`
+}
+
+type EventSample struct {
+	Type        string    `json:"type"`
+	At          time.Time `json:"at"`
+	Bytes       int       `json:"bytes"`
+	Items       int       `json:"items,omitempty"`
+	FullSync    bool      `json:"fullSync,omitempty"`
+	SchemaBytes int       `json:"schemaBytes,omitempty"`
 }
 
 type CapturedShape struct {
@@ -74,7 +86,7 @@ type CapturedShape struct {
 	Capabilities []CapabilitySpec `json:"capabilities"`
 	Statuses     []StatusSpec     `json:"statuses"`
 	Addons       []AddonSpec      `json:"addons"`
-	Samples      json.RawMessage  `json:"samples"`
+	Samples      []EventSample    `json:"samples"`
 }
 
 // FleetFixture contains both simulator JSON and real store entities.
@@ -100,9 +112,18 @@ func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, err
 		return nil, errors.New("agentfleet: invalid run ID or organization")
 	}
 
+	capabilityInterval, err := empiricalInterval(shape.Samples, "EVENT_TYPE_CAPABILITY_UPDATE")
+	if err != nil {
+		return nil, err
+	}
+	statusInterval, err := empiricalInterval(shape.Samples, "EVENT_TYPE_STATUS_UPDATE")
+	if err != nil {
+		return nil, err
+	}
 	fixture := &FleetFixture{Dataset: Dataset{
 		SchemaVersion: "v1", RunID: runID, ShapeSHA256: shape.SHA256,
 		ShapeSource: shape.Source, CapturedAt: shape.CapturedAt,
+		CapabilityIntervalSeconds: capabilityInterval, StatusIntervalSeconds: statusInterval,
 	}}
 	for i := 0; i < 100; i++ {
 		clusterID := fmt.Sprintf("%s-c%03d", runID, i)
@@ -172,4 +193,22 @@ func deterministicULID(seed string) string {
 	var id ulid.ULID
 	copy(id[:], digest[:16])
 	return id.String()
+}
+
+func empiricalInterval(samples []EventSample, eventType string) (float64, error) {
+	var timestamps []time.Time
+	for _, sample := range samples {
+		if sample.Type == eventType && !sample.At.IsZero() {
+			timestamps = append(timestamps, sample.At)
+		}
+	}
+	if len(timestamps) < 2 {
+		return 0, fmt.Errorf("agentfleet: representative shape lacks %s rate samples", eventType)
+	}
+	sort.Slice(timestamps, func(i, j int) bool { return timestamps[i].Before(timestamps[j]) })
+	seconds := timestamps[len(timestamps)-1].Sub(timestamps[0]).Seconds() / float64(len(timestamps)-1)
+	if seconds <= 0 {
+		return 0, fmt.Errorf("agentfleet: representative %s interval is zero", eventType)
+	}
+	return seconds, nil
 }

@@ -27,6 +27,7 @@ type ScenarioMetrics struct {
 	ResyncMS            []float64
 	StreamStartMS       []float64
 	TokenLatencyMS      []float64
+	FreshTokens         int
 	TokenAttempts       int
 	TokenFailures       int
 	OpenFGACheckP99MS   float64

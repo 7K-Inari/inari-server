@@ -1,0 +1,175 @@
+package agentfleet
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/oklog/ulid/v2"
+
+	"github.com/7K-Inari/inari-server/internal/types"
+)
+
+// Serializable protocol shapes mirror the agent harness's public fixture JSON.
+type CapabilitySpec struct {
+	Kind           string          `json:"kind"`
+	Group          string          `json:"group,omitempty"`
+	Name           string          `json:"name"`
+	Version        string          `json:"version,omitempty"`
+	Schema         json.RawMessage `json:"schema,omitempty"`
+	UIHints        json.RawMessage `json:"uiHints,omitempty"`
+	ManagementMode string          `json:"managementMode"`
+	Action         string          `json:"action,omitempty"`
+}
+
+type ResourceRefSpec struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	UID       string `json:"uid,omitempty"`
+}
+
+type StatusSpec struct {
+	Resource ResourceRefSpec `json:"resource"`
+	Health   string          `json:"health"`
+	Sync     string          `json:"sync,omitempty"`
+	Message  string          `json:"message,omitempty"`
+}
+
+type AddonSpec struct {
+	CatalogItem     string `json:"catalogItem"`
+	ReleaseName     string `json:"releaseName,omitempty"`
+	Namespace       string `json:"namespace,omitempty"`
+	DetectedVersion string `json:"detectedVersion,omitempty"`
+	Chart           string `json:"chart,omitempty"`
+	RepoURL         string `json:"repoUrl,omitempty"`
+}
+
+type AgentSpec struct {
+	TenantID     string           `json:"tenantId"`
+	ClusterID    string           `json:"clusterId"`
+	Capabilities []CapabilitySpec `json:"capabilities"`
+	Statuses     []StatusSpec     `json:"statuses"`
+	Addons       []AddonSpec      `json:"addons,omitempty"`
+}
+
+type Dataset struct {
+	SchemaVersion string      `json:"schemaVersion"`
+	RunID         string      `json:"runId"`
+	ShapeSHA256   string      `json:"shapeSha256"`
+	ShapeSource   string      `json:"shapeSource"`
+	CapturedAt    time.Time   `json:"capturedAt"`
+	Agents        []AgentSpec `json:"agents"`
+}
+
+type CapturedShape struct {
+	Source       string           `json:"source"`
+	CapturedAt   time.Time        `json:"capturedAt"`
+	SHA256       string           `json:"sha256"`
+	Capabilities []CapabilitySpec `json:"capabilities"`
+	Statuses     []StatusSpec     `json:"statuses"`
+	Addons       []AddonSpec      `json:"addons"`
+	Samples      json.RawMessage  `json:"samples"`
+}
+
+// FleetFixture contains both simulator JSON and real store entities.
+type FleetFixture struct {
+	Dataset   Dataset
+	Clusters  []types.Cluster
+	Instances []types.ResourceInstance
+	Extension types.Extension
+}
+
+func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, error) {
+	if shape.Source != "real-agent" {
+		return nil, errors.New("agentfleet: live dataset requires a real-agent shape")
+	}
+	rawDigest, err := hex.DecodeString(shape.SHA256)
+	if err != nil || len(rawDigest) != 32 || shape.CapturedAt.IsZero() {
+		return nil, errors.New("agentfleet: invalid real-agent shape provenance")
+	}
+	if len(shape.Capabilities) == 0 || len(shape.Statuses) == 0 {
+		return nil, errors.New("agentfleet: shape needs capability and status distributions")
+	}
+	if !strings.HasPrefix(runID, "e2e-") || !strings.Contains(runID, "-load") || orgID == "" {
+		return nil, errors.New("agentfleet: invalid run ID or organization")
+	}
+
+	fixture := &FleetFixture{Dataset: Dataset{
+		SchemaVersion: "v1", RunID: runID, ShapeSHA256: shape.SHA256,
+		ShapeSource: shape.Source, CapturedAt: shape.CapturedAt,
+	}}
+	for i := 0; i < 100; i++ {
+		clusterID := fmt.Sprintf("%s-c%03d", runID, i)
+		agent := AgentSpec{TenantID: orgID, ClusterID: clusterID, Addons: append([]AddonSpec(nil), shape.Addons...)}
+		for j, template := range shape.Capabilities {
+			capability := template
+			capability.Name = fmt.Sprintf("%s-cap-%03d", clusterID, j)
+			if capability.ManagementMode == "" {
+				capability.ManagementMode = "observe-only"
+			}
+			if capability.Action == "" {
+				capability.Action = "upsert"
+			}
+			agent.Capabilities = append(agent.Capabilities, capability)
+		}
+		fixture.Clusters = append(fixture.Clusters, types.Cluster{
+			ID: clusterID, OrgID: orgID, Name: clusterID, State: types.ClusterStateActive,
+			KeycloakClientID: "cluster-" + clusterID,
+			Labels:           map[string]string{"agentfleet/run-id": runID},
+		})
+		for j := 0; j < 50; j++ {
+			template := shape.Statuses[(i*50+j)%len(shape.Statuses)]
+			instanceID := deterministicULID(fmt.Sprintf("%s/%s/%02d", runID, clusterID, j))
+			instanceUID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(runID+"/"+instanceID)).String()
+			kind := template.Resource.Kind
+			if kind == "" {
+				kind = "WebService"
+			}
+			name := fmt.Sprintf("%s-instance-%03d-%02d", runID, i, j)
+			if kind == "Application" {
+				name = "inari-" + strings.ToLower(instanceID)
+			}
+			namespace := template.Resource.Namespace
+			health := template.Health
+			if health == "" {
+				health = "healthy"
+			}
+			syncState := template.Sync
+			if syncState == "" {
+				syncState = "synced"
+			}
+			agent.Statuses = append(agent.Statuses, StatusSpec{
+				Resource: ResourceRefSpec{Kind: kind, Name: name, Namespace: namespace, UID: instanceUID},
+				Health:   health, Sync: syncState, Message: template.Message,
+			})
+			fixture.Instances = append(fixture.Instances, types.ResourceInstance{
+				ID: instanceID, UID: instanceUID, OrgID: orgID, ClusterID: clusterID,
+				CatalogItemID: "platform:agentfleet", Version: "v1", Spec: json.RawMessage(`{}`),
+				ResourceRef: types.ResourceRef{Kind: kind, Name: name, Namespace: namespace},
+				Health:      health, SyncState: syncState, State: types.InstanceStateRunning,
+				ManagementMode: types.ManagementModeAdopt, Generation: 1,
+			})
+		}
+		fixture.Dataset.Agents = append(fixture.Dataset.Agents, agent)
+	}
+	extensionName := runID + "-command"
+	fixture.Extension = types.Extension{
+		ID: "extension:" + extensionName, OrgID: orgID, Name: extensionName,
+		Version: "v1", Kind: "backend", Manifest: json.RawMessage(`{}`),
+		State: types.ExtensionStateReady, ClientID: "ext-" + extensionName,
+	}
+	return fixture, nil
+}
+
+func deterministicULID(seed string) string {
+	digest := sha256.Sum256([]byte(seed))
+	var id ulid.ULID
+	copy(id[:], digest[:16])
+	return id.String()
+}

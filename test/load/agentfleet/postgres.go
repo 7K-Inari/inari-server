@@ -1,6 +1,13 @@
 package agentfleet
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/7K-Inari/inari-server/internal/db"
+)
 
 // QueryFamily maps normalized SQL to stable low-cardinality hot-path families;
 // raw SQL and parameter values never enter committed evidence.
@@ -30,4 +37,83 @@ func QueryFamily(query string) string {
 	default:
 		return "other"
 	}
+}
+
+// StatementStats contains aggregates only; SQL text is discarded after family
+// classification and is never included in sanitized evidence.
+type StatementStats struct {
+	Calls         int64   `json:"calls"`
+	TotalExecMS   float64 `json:"totalExecMs"`
+	Rows          int64   `json:"rows"`
+	BlocksRead    int64   `json:"blocksRead"`
+	BlocksWritten int64   `json:"blocksWritten"`
+}
+
+type PostgresSnapshot struct {
+	At                time.Time                 `json:"at"`
+	WALLSN            string                    `json:"walLsn"`
+	Statements        map[string]StatementStats `json:"statements"`
+	MaxConnections    int                       `json:"maxConnections"`
+	ActiveConnections int                       `json:"activeConnections"`
+}
+
+type PostgresDelta struct {
+	Seconds      float64                   `json:"seconds"`
+	WALBytes     float64                   `json:"walBytes"`
+	Statements   map[string]StatementStats `json:"statements"`
+	PoolPressure float64                   `json:"poolPressure"`
+}
+
+func CollectPostgresSnapshot(ctx context.Context, database *db.DB) (PostgresSnapshot, error) {
+	snapshot := PostgresSnapshot{At: time.Now().UTC(), Statements: map[string]StatementStats{}}
+	if err := database.Pool.QueryRow(ctx, `SELECT pg_current_wal_lsn()`).Scan(&snapshot.WALLSN); err != nil {
+		return PostgresSnapshot{}, err
+	}
+	if err := database.Pool.QueryRow(ctx, `SELECT current_setting('max_connections')::int,
+		(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')`).Scan(&snapshot.MaxConnections, &snapshot.ActiveConnections); err != nil {
+		return PostgresSnapshot{}, err
+	}
+	rows, err := database.Pool.Query(ctx, `SELECT query, calls, total_exec_time, rows, shared_blks_read, shared_blks_written FROM pg_stat_statements`)
+	if err != nil {
+		return PostgresSnapshot{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var query string
+		var stats StatementStats
+		if err := rows.Scan(&query, &stats.Calls, &stats.TotalExecMS, &stats.Rows, &stats.BlocksRead, &stats.BlocksWritten); err != nil {
+			return PostgresSnapshot{}, err
+		}
+		family := QueryFamily(query)
+		current := snapshot.Statements[family]
+		current.Calls += stats.Calls
+		current.TotalExecMS += stats.TotalExecMS
+		current.Rows += stats.Rows
+		current.BlocksRead += stats.BlocksRead
+		current.BlocksWritten += stats.BlocksWritten
+		snapshot.Statements[family] = current
+	}
+	return snapshot, rows.Err()
+}
+
+func DiffPostgres(ctx context.Context, database *db.DB, before, after PostgresSnapshot) (PostgresDelta, error) {
+	delta := PostgresDelta{Seconds: after.At.Sub(before.At).Seconds(), Statements: map[string]StatementStats{}}
+	if delta.Seconds <= 0 {
+		return PostgresDelta{}, fmt.Errorf("agentfleet: invalid PostgreSQL snapshot order")
+	}
+	if err := database.Pool.QueryRow(ctx, `SELECT pg_wal_lsn_diff($1, $2)`, after.WALLSN, before.WALLSN).Scan(&delta.WALBytes); err != nil {
+		return PostgresDelta{}, err
+	}
+	if after.MaxConnections > 0 {
+		delta.PoolPressure = float64(after.ActiveConnections) / float64(after.MaxConnections)
+	}
+	for family, end := range after.Statements {
+		start := before.Statements[family]
+		delta.Statements[family] = StatementStats{
+			Calls: end.Calls - start.Calls, TotalExecMS: end.TotalExecMS - start.TotalExecMS,
+			Rows: end.Rows - start.Rows, BlocksRead: end.BlocksRead - start.BlocksRead,
+			BlocksWritten: end.BlocksWritten - start.BlocksWritten,
+		}
+	}
+	return delta, nil
 }

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/oklog/ulid/v2"
 
 	"github.com/7K-Inari/inari-server/internal/db"
@@ -33,11 +32,6 @@ func scanTarget(row pgx.Row) (*Target, error) {
 	return &t, nil
 }
 
-func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
-}
-
 func (s *Store) Create(ctx context.Context, q db.Querier, target *Target) error {
 	if target.ID == "" {
 		target.ID = ulid.Make().String()
@@ -55,7 +49,7 @@ func (s *Store) Create(ctx context.Context, q db.Querier, target *Target) error 
 	err := q.QueryRow(ctx, sql, target.ID, target.OrgID, target.Name, target.ResourceRef.Kind, target.ResourceRef.ID,
 		target.Capability(), target.Config, target.Enabled, target.IsDefault, target.Revision, target.CreatedBy).
 		Scan(&target.CreatedAt, &target.UpdatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrConflict
 	}
 	return err
@@ -133,7 +127,7 @@ func (s *Store) Update(ctx context.Context, q db.Querier, target *Target, expect
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStaleRevision
 	}
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrConflict
 	}
 	return err

@@ -155,17 +155,6 @@ var ErrInstanceExists = fmt.Errorf("orchestrator: instance already exists")
 // (including an approval resume) and the artifact selected for execution.
 var ErrArtifactDigestMismatch = fmt.Errorf("orchestrator: admitted artifact digest does not match the reviewed pin")
 
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
-}
-
 // DeployRequest is one catalog deploy/update intent.
 type DeployRequest struct {
 	OrgID     string
@@ -675,7 +664,7 @@ func (s *Service) applyWithEvent(ctx context.Context, req DeployRequest, item *t
 				CommitSHA: gitResult.CommitSHA, PRURL: gitResult.PRURL, RepoID: target.repoID, Generation: 1,
 			}
 			if err := s.instances.Create(ctx, tx, inst); err != nil {
-				if isUniqueViolation(err) {
+				if db.IsUniqueViolation(err) {
 					return ErrInstanceExists
 				}
 				return err
@@ -1266,7 +1255,7 @@ func (s *Service) SetGitConfig(ctx context.Context, actor string, cfg *types.Ten
 			Payload: payload,
 		})
 	})
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrGitConfigRepoConflict
 	}
 	if err != nil {

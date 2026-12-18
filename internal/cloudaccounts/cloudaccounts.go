@@ -106,7 +106,7 @@ func (s *Store) CreateAccount(ctx context.Context, q db.Querier, a *types.CloudA
 	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ` + accountCols
 	out, err := scanAccount(q.QueryRow(ctx, sql, a.ID, a.OrgID, a.Provider, a.AccountID, a.RoleARN,
 		a.ExternalID, a.IssuerURL, a.RunContext, a.State, a.CreatedBy))
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrAlreadyRegistered
 	}
 	if err != nil {
@@ -346,17 +346,6 @@ func (s *Service) Deregister(ctx context.Context, actor, orgID, id string) error
 			OrgID: orgID, AccountID: id, AWSAcct: a.AccountID,
 		})
 	})
-}
-
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
 }
 
 func newUUID() string {

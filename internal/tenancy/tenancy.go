@@ -128,7 +128,7 @@ func NewStore() *Store { return &Store{} }
 func (s *Store) CreateOrganization(ctx context.Context, q db.Querier, org *types.Organization) error {
 	const sql = `INSERT INTO organizations (id, slug, display_name, keycloak_org_id) VALUES ($1,$2,$3,$4) RETURNING status, created_at`
 	err := q.QueryRow(ctx, sql, org.ID, org.Slug, org.DisplayName, org.KeycloakOrgID).Scan(&org.Status, &org.CreatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrSlugTaken
 	}
 	return err
@@ -198,7 +198,7 @@ func (s *Store) ListOrganizations(ctx context.Context, q db.Querier) ([]types.Or
 func (s *Store) CreateTeam(ctx context.Context, q db.Querier, team *types.Team) error {
 	const sql = `INSERT INTO teams (org_id, name, role_id, keycloak_group_path) VALUES ($1,$2,$3,$4) RETURNING id, created_at`
 	err := q.QueryRow(ctx, sql, team.OrgID, team.Name, team.RoleID, team.KeycloakGroupPath).Scan(&team.ID, &team.CreatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrTeamNameTaken
 	}
 	return err
@@ -1147,10 +1147,6 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 // survives the tenant-freeze FGA tuple sweep.
 func (s *Service) HasPermission(ctx context.Context, orgID, userID, permission string) (bool, error) {
 	return s.store.HasPermission(ctx, s.db.Pool, orgID, userID, permission)
-}
-
-func isUniqueViolation(err error) bool {
-	return isSQLState(err, "23505")
 }
 
 func isSQLState(err error, state string) bool {

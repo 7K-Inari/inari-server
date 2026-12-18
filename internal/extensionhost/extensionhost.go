@@ -291,7 +291,7 @@ func (s *Service) Register(ctx context.Context, actor string, in RegisterInput) 
 	}
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.store.create(ctx, tx, e); err != nil {
-			if isUniqueViolation(err) {
+			if db.IsUniqueViolation(err) {
 				return ErrConflict
 			}
 			return err
@@ -589,7 +589,7 @@ func (s *Service) RegisterUi(ctx context.Context, actor string, in RegisterUiInp
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if created {
 			if err := s.store.create(ctx, tx, e); err != nil {
-				if isUniqueViolation(err) {
+				if db.IsUniqueViolation(err) {
 					return ErrConflict
 				}
 				return err
@@ -705,15 +705,4 @@ func newUUID() string {
 	buf[6] = (buf[6] & 0x0f) | 0x40
 	buf[8] = (buf[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16])
-}
-
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
 }

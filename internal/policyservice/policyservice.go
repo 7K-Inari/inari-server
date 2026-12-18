@@ -46,11 +46,8 @@ import (
 )
 
 var (
-	ErrPolicyNotFound = errors.New("policy not found")
-	ErrPackNotFound   = errors.New("policy pack not found")
-	// ErrClusterSetNotFound is kept for API compatibility with pre-M4 callers;
-	// ClusterSets are owned by the Fleet Manager (fleetmanager.ErrNotFound).
-	ErrClusterSetNotFound  = fleetmanager.ErrNotFound
+	ErrPolicyNotFound      = errors.New("policy not found")
+	ErrPackNotFound        = errors.New("policy pack not found")
 	ErrExemptionNotFound   = errors.New("exemption not found")
 	ErrAssignmentNotFound  = errors.New("policy assignment not found")
 	ErrAssignmentExists    = errors.New("policy pack already assigned to target")
@@ -83,17 +80,6 @@ type Queue interface {
 	Enqueue(ctx context.Context, cmd *types.AgentCommand) error
 }
 
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
-}
-
 // Store is the PostgreSQL projection of policy service state.
 type Store struct{}
 
@@ -119,7 +105,7 @@ func (s *Store) CreatePolicy(ctx context.Context, q db.Querier, p *types.Policy)
 	const sql = `INSERT INTO policies (id, org_id, name, target, engine, source, enabled)
 	             VALUES ($1, NULLIF($2,''), $3, $4, $5, $6, $7) RETURNING ` + policyCols
 	out, err := scanPolicy(q.QueryRow(ctx, sql, p.ID, p.OrgID, p.Name, p.Target, p.Engine, p.Source, p.Enabled))
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrPolicyNameTaken
 	}
 	if err != nil {
@@ -172,7 +158,7 @@ func (s *Store) UpdatePolicy(ctx context.Context, q db.Querier, p *types.Policy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrPolicyNotFound
 	}
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrPolicyNameTaken
 	}
 	if err != nil {
@@ -286,7 +272,7 @@ func (s *Store) CreateAssignment(ctx context.Context, q db.Querier, a *types.Pol
 	             VALUES ($1,$2,$3,$4,'active') RETURNING ` + assignmentCols
 	err := q.QueryRow(ctx, sql, a.ID, a.PackID, a.TargetType, a.TargetID).
 		Scan(&a.ID, &a.PackID, &a.TargetType, &a.TargetID, &a.State, &a.CreatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrAssignmentExists
 	}
 	return err
@@ -626,7 +612,7 @@ func (s *Service) RenderCheck(ctx context.Context, orgID string, manifests ...[]
 	docs := make([]any, 0, len(manifests))
 	for i, raw := range manifests {
 		var doc any
-		// Rendered manifests are YAML (RenderInstanceManifest yaml.Marshals);
+		// Rendered manifests are YAML (renderer.RenderKROInstance marshals YAML);
 		// YAML is a JSON superset, so parse with a YAML decoder that yields
 		// the same JSON-compatible shape — block YAML must not 500 deploys
 		// (live finding: every deploy failed "must be valid JSON").

@@ -1,0 +1,7 @@
+[
+  {"id":"S1","durationSeconds":3600,"agents":100,"instances":5000,"apiRate":50,"apiReadP95Ms":500,"apiReadP99Ms":2000,"rotationReconnectSeconds":30},
+  {"id":"S2","durationSeconds":300,"agents":100,"instances":5000,"activeSyncs":50,"apiRate":50,"apiReadP95Ms":500,"apiReadP99Ms":2000,"ackP95Ms":2000,"ackP99Ms":5000,"syncTimeoutSeconds":120},
+  {"id":"S3","durationSeconds":900,"agents":100,"instances":5000,"churnAgents":10,"churnCycles":3,"apiRate":50,"apiReadP95Ms":500,"apiReadP99Ms":2000,"syncTimeoutSeconds":120},
+  {"id":"S4","durationSeconds":300,"agents":100,"instances":5000,"activeSyncs":100,"streamStartSeconds":120,"fleetResyncSeconds":300,"tokenP95Ms":2000,"tokenFailureRate":0.02},
+  {"id":"S5","durationSeconds":660,"agents":100,"instances":5000,"overlayOf":"S1","apiRate":50,"apiReadP95Ms":500,"apiReadP99Ms":2000,"tokenP95Ms":2000,"tokenFailureRate":0.02}
+]

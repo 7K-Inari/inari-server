@@ -47,7 +47,7 @@ type canaryRecord struct {
 
 // RunCanaryAndCapture proves the real released-agent registration path before
 // starting the observer. Cleanup always runs before this function returns.
-func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (CapturedShape, ShapeSummary, error) {
+func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedShape, summary ShapeSummary, err error) {
 	if opts.PersonaPassword == "" || opts.ControlTokenFile == "" || opts.ChartPath == "" {
 		return CapturedShape{}, ShapeSummary{}, errors.New("agentfleet: canary secret files/chart path are required")
 	}
@@ -59,9 +59,13 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (CapturedShape
 	if err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
+	namespace := opts.RunID + "-canary"
 	defer func() {
-		_ = exec.CommandContext(context.Background(), "helm", "uninstall", "agentfleet-canary", "--namespace", record.ClusterID).Run()
-		_ = decommissionCanaryCluster(context.Background(), client, opts, record.ClusterID)
+		helmErr := exec.CommandContext(context.Background(), "helm", "uninstall", "agentfleet-canary", "--namespace", namespace).Run()
+		decommissionErr := decommissionCanaryCluster(context.Background(), client, opts, record.ClusterID)
+		if cleanupErr := errors.Join(helmErr, decommissionErr); cleanupErr != nil && err == nil {
+			raw, summary, err = CapturedShape{}, ShapeSummary{}, cleanupErr
+		}
 	}()
 	workDir, err := os.MkdirTemp("", "agentfleet-canary-")
 	if err != nil {
@@ -76,28 +80,28 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (CapturedShape
 	if err := os.WriteFile(secretValues, []byte("config:\n  registrationToken: "+strconv.Quote(record.Token)+"\n"), 0o600); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	if err := os.WriteFile(publicValues, []byte(canaryValues(opts, record.ClusterID, opts.AgentRepository, opts.AgentTag, false)), 0o600); err != nil {
+	if err := os.WriteFile(publicValues, []byte(canaryValues(opts, namespace, record.ClusterID, opts.AgentRepository, opts.AgentTag, false)), 0o600); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	if err := helmUpgrade(ctx, opts.ChartPath, record.ClusterID, publicValues, secretValues); err != nil {
+	if err := helmUpgrade(ctx, opts.ChartPath, namespace, publicValues, secretValues); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	if err := awaitCanary(ctx, record.ClusterID); err != nil {
+	if err := awaitCanary(ctx, namespace); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	if err := replayRegistrationToken(ctx, client, opts, record.Token); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	if err := os.WriteFile(publicValues, []byte(canaryValues(opts, record.ClusterID, opts.ObserverRepository, opts.ObserverTag, true)), 0o600); err != nil {
+	if err := os.WriteFile(publicValues, []byte(canaryValues(opts, namespace, record.ClusterID, opts.ObserverRepository, opts.ObserverTag, true)), 0o600); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	if err := helmUpgrade(ctx, opts.ChartPath, record.ClusterID, publicValues, secretValues); err != nil {
+	if err := helmUpgrade(ctx, opts.ChartPath, namespace, publicValues, secretValues); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	if err := awaitCanary(ctx, record.ClusterID); err != nil {
+	if err := awaitCanary(ctx, namespace); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	return fetchCanaryShape(ctx, client, opts, record.ClusterID)
+	return fetchCanaryShape(ctx, client, opts, namespace)
 }
 
 func createCanaryCluster(ctx context.Context, client *http.Client, opts CanaryOptions) (canaryRecord, error) {
@@ -197,7 +201,7 @@ func decommissionCanaryCluster(ctx context.Context, client *http.Client, opts Ca
 	return nil
 }
 
-func canaryValues(opts CanaryOptions, clusterID, repository, tag string, observer bool) string {
+func canaryValues(opts CanaryOptions, namespace, clusterID, repository, tag string, observer bool) string {
 	extra := ""
 	if observer {
 		extra = `extraEnv:
@@ -232,7 +236,7 @@ oidcSecret:
   remotePath: inari/clusters/%s/oidc-client-secret
 kubectlTunnel:
   enabled: false
-%s`, clusterID, repository, tag, clusterID, opts.TenantID, "https://"+ExpectedIngress, clusterID, opts.ESOSecretStore, clusterID, extra)
+%s`, namespace, repository, tag, namespace, opts.TenantID, "https://"+ExpectedIngress, namespace, opts.ESOSecretStore, clusterID, extra)
 }
 
 func helmUpgrade(ctx context.Context, chartPath, namespace string, valueFiles ...string) error {

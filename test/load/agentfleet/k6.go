@@ -61,6 +61,9 @@ func RunK6(ctx context.Context, runner CommandRunner, templatePath, runID, scena
 	if output, err := applyConfig.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("agentfleet: apply k6 ConfigMap: %w (%s)", err, bytes.TrimSpace(output))
 	}
+	if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "label", "configmap", runID+"-"+scenario, "agentfleet/run-id="+runID, "--overwrite").Run(); err != nil {
+		return nil, err
+	}
 	apply := exec.CommandContext(ctx, "kubectl", "apply", "-f", manifestPath)
 	apply.Stdin = strings.NewReader(rendered)
 	if output, err := apply.CombinedOutput(); err != nil {

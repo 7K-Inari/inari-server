@@ -107,6 +107,31 @@ func LoadCapturedShape(path string) (CapturedShape, error) {
 	return shape, nil
 }
 
+func summarizeCapturedShape(shape CapturedShape) ShapeSummary {
+	summary := ShapeSummary{Source: shape.Source, SHA256: shape.SHA256, CapabilityCount: len(shape.Capabilities), StatusCount: len(shape.Statuses)}
+	for _, sample := range shape.Samples {
+		summary.Messages++
+		summary.Bytes += sample.Bytes
+		if sample.Type == "EVENT_TYPE_REPORT_ADDONS" {
+			summary.AddonReports++
+		}
+		if sample.FullSync {
+			summary.FullSyncChunks++
+			if sample.Items == 0 {
+				summary.EmptyFullSyncChunks++
+			}
+		}
+	}
+	if len(shape.Samples) > 1 {
+		summary.DurationSeconds = shape.Samples[len(shape.Samples)-1].At.Sub(shape.Samples[0].At).Seconds()
+	}
+	if summary.DurationSeconds > 0 {
+		summary.MessagesPerSecond = float64(summary.Messages) / summary.DurationSeconds
+		summary.BytesPerSecond = float64(summary.Bytes) / summary.DurationSeconds
+	}
+	return summary
+}
+
 func WritePrivateJSON(path string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {

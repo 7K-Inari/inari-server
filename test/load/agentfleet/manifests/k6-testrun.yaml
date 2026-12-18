@@ -1,0 +1,70 @@
+apiVersion: k6.io/v1alpha1
+kind: TestRun
+metadata:
+  name: ${TESTRUN_NAME}
+  namespace: inari-e2e
+  labels:
+    app.kubernetes.io/part-of: agentfleet
+    agentfleet/run-id: ${RUN_ID}
+    e2e.inari.io/scenario: ${SCENARIO}
+spec:
+  parallelism: 1
+  script:
+    configMap:
+      name: ${TESTRUN_NAME}
+      file: ${SCENARIO}.js
+  args:
+    - --tag
+    - runid=${RUN_ID}
+    - --tag
+    - scenario=${SCENARIO}
+  runner:
+    image: ghcr.io/grafana/k6-operator:runner-v1.7.0@sha256:438608609908bd244420f634634e771e6c180c9c34c3d45e4ae665294889008e
+    metadata:
+      labels:
+        agentfleet/run-id: ${RUN_ID}
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    env:
+      - name: E2E_BASE_DOMAIN
+        value: ${BASE_DOMAIN}
+      - name: E2E_KC_URL
+        value: ${KC_URL}
+      - name: E2E_TENANT_SLUG
+        value: ${TENANT_SLUG}
+      - name: E2E_RUN_ID
+        value: ${RUN_ID}
+      - name: E2E_SCENARIO
+        value: ${SCENARIO}
+      - name: LOAD_DURATION
+        value: "${LOAD_DURATION}"
+      - name: LOAD_RATE
+        value: "${LOAD_RATE}"
+      - name: LOAD_VUS
+        value: "${LOAD_VUS}"
+      - name: LOAD_PACE_SECONDS
+        value: "${LOAD_PACE_SECONDS}"
+      - name: LOAD_RAMP_UP
+        value: "${LOAD_RAMP_UP}"
+      - name: LOAD_RAMP_DOWN
+        value: "${LOAD_RAMP_DOWN}"
+      - name: E2E_PASSWORD
+        valueFrom:
+          secretKeyRef: { name: inari-e2e-personas, key: dev-admin-password }
+      - name: E2E_OPERATOR_PASSWORD
+        valueFrom:
+          secretKeyRef: { name: inari-e2e-personas, key: operator-password }
+      - name: E2E_EDITOR_PASSWORD
+        valueFrom:
+          secretKeyRef: { name: inari-e2e-personas, key: editor-password }
+      - name: E2E_VIEWER_PASSWORD
+        valueFrom:
+          secretKeyRef: { name: inari-e2e-personas, key: viewer-password }
+      - name: E2E_MEMBER_PASSWORD
+        valueFrom:
+          secretKeyRef: { name: inari-e2e-personas, key: member-password }

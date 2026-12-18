@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${RUN_ID}-shard-${SHARD_INDEX}
+  namespace: inari-e2e
+  labels:
+    app.kubernetes.io/part-of: agentfleet
+    agentfleet/run-id: ${RUN_ID}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ${RUN_ID}-shard-${SHARD_INDEX}
+  template:
+    metadata:
+      labels:
+        app: ${RUN_ID}-shard-${SHARD_INDEX}
+        agentfleet/run-id: ${RUN_ID}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agentfleet
+          image: ${SIMULATOR_IMAGE}
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - --dataset=/fixtures/dataset.json
+            - --identities=/run/secrets/identities.json
+            - --control-token-file=/run/secrets/control-token
+            - --scenario=${SCENARIO}
+            - --shard-index=${SHARD_INDEX}
+            - --shard-count=4
+            - --namespace=inari-e2e
+            - --ingress=inari-e2e.7kgroup.org
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          ports:
+            - name: control
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: control
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: control
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          volumeMounts:
+            - name: dataset
+              mountPath: /fixtures/dataset.json
+              subPath: dataset.json
+              readOnly: true
+            - name: identities
+              mountPath: /run/secrets/identities.json
+              subPath: identities.json
+              readOnly: true
+            - name: control-token
+              mountPath: /run/secrets/control-token
+              subPath: token
+              readOnly: true
+      volumes:
+        - name: dataset
+          configMap:
+            name: agentfleet-dataset
+        - name: identities
+          secret:
+            secretName: agentfleet-identities-${SHARD_INDEX}
+        - name: control-token
+          secret:
+            secretName: agentfleet-control
+---

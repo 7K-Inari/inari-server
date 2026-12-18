@@ -1,0 +1,55 @@
+# Agent fleet server fixtures and baseline runner
+
+This directory owns the schema-valid dataset, resource-ref assignments, real extension `InvokeAction` driver, SQL/Prometheus collection, S1–S5 assertions, live manifests, and sanitized evidence for the pre-cleanup baseline. The simulator and its real protocol lifecycle live in `inari-agent/test/load/agentfleet`.
+
+The 100 bulk identities are explicitly **not 100 independent tenant clusters** and are not registration-load measurements. One released-agent canary proves the real registration/ESO/Vault path and supplies the empirical payload/rate shape. S5 is the final 11-minute S1 overlay; S4 is the only restart. No candidate, HA/DR, headroom, or production-logic change belongs here.
+
+## Offline checks
+
+```sh
+go test ./test/load/agentfleet/...
+go test -race ./test/load/agentfleet/...
+go test -tags=integration ./test/load/agentfleet/...
+go build ./test/load/agentfleet/cmd/agentfleet-server
+node --test test/load/provisioning-outbox.test.mjs
+```
+
+`scenarios.json` pins the approved numeric contract. Missing samples, metrics, shape provenance, or cleanup evidence produce failures, never passes. `SanitizeArtifact` rejects credential fields, JWTs, raw payloads, and org/cluster/user/command labels inside Prometheus label objects.
+
+## Read-only preflight
+
+```sh
+test/load/agentfleet/preflight.sh \
+  --expected-context=<approved-disposable-context> \
+  --baseline-sha=<pre-cleanup-sha> --baseline-image-digest=sha256:<digest> \
+  --capacity-approved --pg-stat-statements --native-openfga-metrics \
+  --prometheus-cnpg --reset-owner-approved --backup-verified \
+  --janitor-owner-approved --no-competing-load --token-ttl-proven --brute-force-off
+```
+
+Every flag is an attestation that the named evidence was independently checked. Preflight verifies the current context, `inari-e2e` namespace, and `inari-e2e.7kgroup.org` HTTPRoute host using read-only commands. It cannot suspend reset, install fixtures, or restart anything.
+
+## Live baseline
+
+Set the following through an approved secret-bearing environment, never in command arguments or committed files:
+
+- `AGENTFLEET_DATABASE_URL`, `AGENTFLEET_KEYCLOAK_BASE_URL`, `AGENTFLEET_KEYCLOAK_ADMIN_CLIENT_ID`, `AGENTFLEET_KEYCLOAK_ADMIN_SECRET`.
+- `AGENTFLEET_OPENFGA_URL`, `AGENTFLEET_OPENFGA_STORE_ID`, `AGENTFLEET_OPENFGA_MODEL_ID` (existing store/model only).
+- `AGENTFLEET_PROMETHEUS_URL` and all `AGENTFLEET_*_APPROVED` / evidence variables used by `liveOptionsFromEnv`.
+- `AGENTFLEET_AGENT_SHA`, `AGENTFLEET_SERVER_SHA`, `AGENTFLEET_SIMULATOR_IMAGE`, `AGENTFLEET_AGENT_REPOSITORY`, `AGENTFLEET_AGENT_TAG`.
+- `AGENTFLEET_AGENT_CHART_PATH`, `AGENTFLEET_ESO_SECRET_STORE`, `AGENTFLEET_CONTROL_TOKEN_FILE`, and `E2E_PASSWORD` through the existing persona delivery.
+- Approved absolute paths for `AGENTFLEET_BACKUP_COMMAND`, `AGENTFLEET_SUSPEND_RESET_COMMAND`, `AGENTFLEET_RESUME_RESET_COMMAND`, and `AGENTFLEET_JANITOR_COMMAND`.
+
+Then run:
+
+```sh
+test/load/agentfleet/baseline.sh --run-id=e2e-<utc>-load --org-id=<org-id>
+```
+
+`baseline.sh` registers signal handling through the Go command, runs backup/reset maintenance, the real canary, a fixed 15-minute shape capture, setup/warm-up, S1 with the S5 overlay, S2, S3, S4, and cleanup/restoration. Failures remain in the manifest. Any safety or measurement blocker stops before the next mutation.
+
+Run `cleanup.sh` with the same environment and run ID after an interrupted run. It is idempotent and safe after partial setup. Final success requires zero residuals and restored reset/replica/node state.
+
+## Evidence
+
+Raw shape templates, identity files, SQL/Prometheus snapshots, and k6 logs stay under the access-controlled `AGENTFLEET_ARTIFACT_ROOT/raw`. The only publishable output is the small sanitized `evidence/v1/<run-id>/manifest.json` produced by the runner. Hand that manifest and its external raw-artifact references to the architecture child for canonical publication; this task does not edit `inari-docs` or `inari-tests`.

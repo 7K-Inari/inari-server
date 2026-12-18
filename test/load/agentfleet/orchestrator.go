@@ -82,6 +82,9 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if o.shape.Source == "" {
+		o.shape = summarizeCapturedShape(shape)
+	}
 	fixture, err := GenerateFleet(shape, o.opts.RunID, o.opts.OrgID)
 	if err != nil {
 		return err
@@ -773,6 +776,11 @@ func (o *Orchestrator) cleanup(ctx context.Context) CleanupEvidence {
 	for _, resource := range []string{"deployment", "testrun", "secret", "configmap"} {
 		_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", resource, "-l", "agentfleet/run-id="+o.opts.RunID, "--ignore-not-found").Run()
 	}
+	for shard := 0; shard < 4; shard++ {
+		_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", "secret", fmt.Sprintf("agentfleet-identities-%d", shard), "--ignore-not-found").Run()
+	}
+	_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", "secret", "agentfleet-control", "--ignore-not-found").Run()
+	_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", "configmap", "agentfleet-dataset", "--ignore-not-found").Run()
 	keycloak := NewKeycloakManager(o.opts.Keycloak)
 	evidence.IdentitiesDeleted = true
 	for _, cluster := range o.fixture.Clusters {

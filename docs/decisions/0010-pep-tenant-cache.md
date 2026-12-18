@@ -5,8 +5,8 @@ Accepted
 
 ## Context
 Every org-scoped request pays one Postgres slug→org lookup plus one OpenFGA
-Check, duplicated across ~13 module handlers via the `authorizeOrg` pattern
-(`internal/tenancy/http.go`). The worst endpoint,
+Check, previously duplicated across ~13 module handlers via the `authorizeOrg`
+pattern (`internal/tenancy/http.go`). The worst endpoint,
 `GET /api/v1/me/permissions`, costs 1 platform Check plus, per org in the
 token, 1 DB lookup and up to 4 sequential role-ladder Checks — and the
 console calls it on every load. The M1 spike

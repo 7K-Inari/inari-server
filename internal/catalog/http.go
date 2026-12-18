@@ -11,7 +11,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -156,32 +156,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.setSourceVisibility)
 }
 
-// authorizeOrg performs coarse PEP (org claim) + fine PEP (OpenFGA Check).
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 // authorizePlatform gates admin endpoints: any org the caller belongs to
 // where they hold platform_engineer. M2 simplification: the caller must be a
 // platform engineer of their first org (the platform org).
@@ -228,7 +202,7 @@ type listCatalogOutput struct {
 }
 
 func (h *Handler) listCatalog(ctx context.Context, in *listCatalogInput) (*listCatalogOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +244,7 @@ type itemOutput struct {
 }
 
 func (h *Handler) getItem(ctx context.Context, in *itemPathInput) (*itemOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +269,7 @@ type pinInput struct {
 }
 
 func (h *Handler) setPin(ctx context.Context, in *pinInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationCatalogManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationCatalogManage)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +280,7 @@ func (h *Handler) setPin(ctx context.Context, in *pinInput) (*struct{}, error) {
 }
 
 func (h *Handler) deletePin(ctx context.Context, in *itemPathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationCatalogManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationCatalogManage)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +298,7 @@ type listOrgVisibilityOutput struct {
 }
 
 func (h *Handler) listOrgVisibility(ctx context.Context, in *listOrgVisibilityInput) (*listOrgVisibilityOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +320,7 @@ type orgVisibilityInput struct {
 }
 
 func (h *Handler) setOrgVisibility(ctx context.Context, in *orgVisibilityInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantAdmin)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantAdmin)
 	if err != nil {
 		return nil, err
 	}

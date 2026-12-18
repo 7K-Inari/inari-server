@@ -22,7 +22,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	gitgithub "github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider/github"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -115,31 +115,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Summary:     "Orphan an addon: stop managing it (row removed; git files and the ArgoCD app keep running)",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.delete)
-}
-
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
 }
 
 // hasRelation is a fail-closed relation check (mirrors gitrepos).
@@ -266,7 +241,7 @@ type listAddonsOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *listAddonsInput) (*listAddonsOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +284,7 @@ type adoptOutput struct {
 }
 
 func (h *Handler) adopt(ctx context.Context, in *adoptInput) (*adoptOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +335,7 @@ type updateAddonInput struct {
 }
 
 func (h *Handler) update(ctx context.Context, in *updateAddonInput) (*adoptOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +364,7 @@ type deleteAddonInput struct {
 }
 
 func (h *Handler) delete(ctx context.Context, in *deleteAddonInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +383,7 @@ type enablePruneInput struct {
 }
 
 func (h *Handler) enablePrune(ctx context.Context, in *enablePruneInput) (*adoptOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}

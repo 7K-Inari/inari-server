@@ -20,8 +20,8 @@ import (
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	gitgithub "github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider/github"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/tenancy/gitkeys"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -147,31 +147,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Summary:     "Read the tenant state repo config",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.getGitConfig)
-}
-
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
 }
 
 // enforceRepoWrite implements the team-repo write check (Feature A,
@@ -301,7 +276,7 @@ func invalidDeployInput(in *deployInput) bool {
 }
 
 func (h *Handler) deploy(ctx context.Context, in *deployInput) (*deployOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +354,7 @@ type upgradeInput struct {
 }
 
 func (h *Handler) upgrade(ctx context.Context, in *upgradeInput) (*deployOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -488,7 +463,7 @@ type updateInstanceInput struct {
 }
 
 func (h *Handler) updateInstance(ctx context.Context, in *updateInstanceInput) (*deployOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -513,7 +488,7 @@ type deleteInstanceInput struct {
 }
 
 func (h *Handler) deleteInstance(ctx context.Context, in *deleteInstanceInput) (*deployOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -541,7 +516,7 @@ type rollbackInput struct {
 }
 
 func (h *Handler) rollback(ctx context.Context, in *rollbackInput) (*deployOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +545,7 @@ type diffOutput struct {
 }
 
 func (h *Handler) diff(ctx context.Context, in *diffInput) (*diffOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +642,7 @@ func (h *Handler) validateGitHubApp(app *types.GitHubAppConfig) error {
 }
 
 func (h *Handler) setGitConfig(ctx context.Context, in *gitConfigInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantSettingsWrite)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantSettingsWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -709,7 +684,7 @@ type gitConfigGetInput struct {
 }
 
 func (h *Handler) getGitConfig(ctx context.Context, in *gitConfigGetInput) (*gitConfigOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}

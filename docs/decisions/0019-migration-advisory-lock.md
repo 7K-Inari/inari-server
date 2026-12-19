@@ -1,4 +1,4 @@
-# ADR 0010: Cross-replica migration serialization via Postgres session advisory lock
+# ADR 0019: Cross-replica migration serialization via Postgres session advisory lock
 
 ## Status
 Accepted

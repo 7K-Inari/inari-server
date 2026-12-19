@@ -187,3 +187,30 @@ sequenceDiagram
 - Gateway traffic transits the hub: bandwidth and latency costs are
   accepted as the price of zero inbound connectivity; the NATS frame bus
   remains the documented escape hatch.
+
+## Addendum — scoped production HA (2026-12-18)
+
+This addendum records the availability boundary in
+[inari-docs ADR-0022](https://github.com/7K-Inari/inari-docs/blob/main/docs/adr/0022-production-dependency-baseline.md)
+without changing the dedicated-binary, tunnel, identity, impersonation or
+abuse-bound decisions above.
+
+- The production 99.9% availability and zero-failed-user-request target for
+  one pod/node loss applies to REST/API and agent control paths, not the
+  kubectl data plane.
+- `inari-kubeproxy` remains at **one replica** and relies on Kubernetes
+  self-healing. Kubectl requests may fail during restart or rescheduling;
+  that interruption and its actual RTO are measured separately.
+- During the scoped kubeproxy kill/restart drill, REST/API and agent control
+  paths must remain healthy. Kubeproxy recovery must not be counted as
+  kubectl HA coverage or hidden inside the control-plane claim.
+- The direct h2c tunnel remains the selected data plane. inari-docs
+  ADR-0020 removes NATS from the v1 internal event-delivery and recovery
+  dependencies; the historical NATS frame-bus alternative above is not a
+  reason to retain NATS in the v1 candidate.
+
+The required drill procedure and sanitized evidence manifest live in the
+[inari-docs v1 live E2E evidence runbook](https://github.com/7K-Inari/inari-docs/blob/main/docs/ops/v1-live-e2e-evidence.md).
+Current scoped-HA evidence is **NOT EXECUTED**, so production sign-off
+remains blocked. Tunnel-v1 cleanup is owned by the coordinated contract
+reset and is not changed by this addendum.

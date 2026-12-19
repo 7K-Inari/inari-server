@@ -326,7 +326,7 @@ func (s *Service) register(ctx context.Context, orgID string, in RegisterInput, 
 
 	write := func(q db.Querier) error {
 		if err := s.store.UpsertGitRepo(ctx, q, row); err != nil {
-			if isUniqueViolation(err) {
+			if db.IsUniqueViolation(err) {
 				return ErrRepoConflict
 			}
 			return err
@@ -339,7 +339,7 @@ func (s *Service) register(ctx context.Context, orgID string, in RegisterInput, 
 		if errors.Is(err, ErrRepoConflict) || errors.Is(err, inventory.ErrTeamNotInOrg) {
 			return nil, err
 		}
-		if isUniqueViolation(err) {
+		if db.IsUniqueViolation(err) {
 			return nil, ErrRepoConflict
 		}
 		return nil, err
@@ -535,7 +535,7 @@ func (s *Service) Update(ctx context.Context, orgID, id string, in PatchInput, a
 
 	err = s.inTx(ctx, func(q db.Querier) error {
 		if err := s.store.UpsertGitRepo(ctx, q, row); err != nil {
-			if isUniqueViolation(err) {
+			if db.IsUniqueViolation(err) {
 				return ErrRepoConflict
 			}
 			return err
@@ -715,15 +715,4 @@ func (s *Service) recordAudit(ctx context.Context, q db.Querier, orgID, actor, a
 		return err
 	}
 	return s.audit.Record(ctx, q, ev)
-}
-
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
 }

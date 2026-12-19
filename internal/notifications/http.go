@@ -8,10 +8,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -82,31 +81,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.test)
 }
 
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 func validationError(err error) error {
 	switch {
 	case errors.Is(err, ErrEndpointNotFound):
@@ -137,7 +111,7 @@ type endpointOutput struct {
 }
 
 func (h *Handler) create(ctx context.Context, in *createInput) (*endpointOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantNotificationsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantNotificationsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +138,7 @@ type listOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +157,7 @@ type getInput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *getInput) (*endpointOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +183,7 @@ type updateInput struct {
 }
 
 func (h *Handler) update(ctx context.Context, in *updateInput) (*endpointOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantNotificationsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantNotificationsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +209,7 @@ type deleteOutput struct {
 }
 
 func (h *Handler) delete(ctx context.Context, in *deleteInput) (*deleteOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantNotificationsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantNotificationsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +231,7 @@ type testOutput struct {
 }
 
 func (h *Handler) test(ctx context.Context, in *testInput) (*testOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantNotificationsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantNotificationsManage)
 	if err != nil {
 		return nil, err
 	}

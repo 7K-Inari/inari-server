@@ -487,7 +487,7 @@ func (s *Store) CreateIdentityClient(ctx context.Context, q db.Querier, c *types
 	err := q.QueryRow(ctx, sql, c.OrgID, c.ClientID, c.Name, c.Type,
 		nonEmptyJSON(c.Audiences), nonEmptyJSON(c.Scopes), nonEmptyJSON(c.RedirectURIs), c.Status).
 		Scan(&c.CreatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrClientNameTaken
 	}
 	return err
@@ -524,7 +524,7 @@ func (s *Store) UpdateIdentityClient(ctx context.Context, q db.Querier, c *types
 	             WHERE org_id=$1 AND client_id=$2`
 	_, err := q.Exec(ctx, sql, c.OrgID, c.ClientID, c.Name,
 		nonEmptyJSON(c.Audiences), nonEmptyJSON(c.Scopes), nonEmptyJSON(c.RedirectURIs))
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrClientNameTaken
 	}
 	return err

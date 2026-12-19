@@ -11,7 +11,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -82,33 +82,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.status)
 }
 
-// authorizeOrg gates org membership + relation, mirroring the other tenant
-// route handlers (gateway does coarse PEP, this is the fine PEP).
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 // isSuperuser reports whether the caller holds superuser on platform:inari.
 // Platform-scope writes are platform-team operations on top of org admin.
 func (h *Handler) isSuperuser(ctx context.Context, id *authn.Identity) bool {
@@ -127,7 +100,7 @@ type listOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +130,7 @@ type storeOutput struct {
 }
 
 func (h *Handler) create(ctx context.Context, in *createInput) (*storeOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationSecretStoresManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationSecretStoresManage)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +164,7 @@ type storePathInput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *storePathInput) (*storeOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +206,7 @@ type updateInput struct {
 }
 
 func (h *Handler) update(ctx context.Context, in *updateInput) (*storeOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationSecretStoresManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationSecretStoresManage)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +229,7 @@ func (h *Handler) update(ctx context.Context, in *updateInput) (*storeOutput, er
 }
 
 func (h *Handler) delete(ctx context.Context, in *storePathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationSecretStoresManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationSecretStoresManage)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +252,7 @@ type statusOutput struct {
 }
 
 func (h *Handler) status(ctx context.Context, in *storePathInput) (*statusOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}

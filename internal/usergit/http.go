@@ -14,9 +14,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -86,32 +86,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.disconnect)
 }
 
-// authorizeOrg performs coarse PEP (org claim) + fine PEP (OpenFGA Check).
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 type orgPathInput struct {
 	Org string `path:"org" doc:"Tenant slug"`
 }
@@ -134,7 +108,7 @@ func (h *Handler) list(ctx context.Context, in *orgPathInput) (*listConnectionsO
 	if h.svc == nil {
 		return nil, errDisabled
 	}
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +173,7 @@ func (h *Handler) beginAuthorize(ctx context.Context, orgSlug, provider, apiBase
 	if h.svc == nil {
 		return nil, errDisabled
 	}
-	org, id, err := h.authorizeOrg(ctx, orgSlug, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, orgSlug, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +281,7 @@ func (h *Handler) disconnect(ctx context.Context, in *disconnectInput) (*disconn
 	if h.svc == nil {
 		return nil, errDisabled
 	}
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}

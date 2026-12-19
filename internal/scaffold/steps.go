@@ -22,9 +22,9 @@ import (
 	agentv1 "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	gitgithub "github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider/github"
+	"github.com/7K-Inari/inari-server/internal/renderer"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -609,13 +609,15 @@ func stepCreatingPipeline(ctx context.Context, env *ExecEnv, rc *RunContext, ste
 	// The component deploys into its tenant-scoped namespace (plan §6) —
 	// same convention as the rendering step injects into the manifests.
 	destNamespace := componentNamespace(rc.Tenant.Slug, component)
-	manifest := orchestrator.RenderArgoCDApplication(orchestrator.ApplicationParams{
-		Name:           appName,
-		Project:        project,
-		RepoURL:        repo.RepoURL,
-		Path:           path,
-		TargetRevision: branch,
-		DestNamespace:  destNamespace,
+	manifest := renderer.RenderSingleClusterApplication(renderer.RenderParams{
+		Name:       appName,
+		ID:         appName, // empty AppPrefix keeps the computed name verbatim
+		Project:    project,
+		RepoURL:    repo.RepoURL,
+		Path:       path,
+		BaseBranch: branch,
+		Namespace:  destNamespace,
+		Prune:      true,
 	})
 	cmd := &agentv1.RegisterArgoCDApp{
 		CommandId: rc.Run.ID,

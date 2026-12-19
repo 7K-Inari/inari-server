@@ -29,7 +29,7 @@ func (s *latencyStore) ReadTuples(context.Context, string, string) ([]Tuple, err
 func (s *latencyStore) WriteTuples(context.Context, []Tuple) error  { return nil }
 func (s *latencyStore) DeleteTuples(context.Context, []Tuple) error { return nil }
 
-// BenchmarkPEPCheck compares a single authorizeOrg-style Check with and
+// BenchmarkPEPCheck compares a single orgauth-style Check with and
 // without the PEP cache.
 func BenchmarkPEPCheck(b *testing.B) {
 	const fgaLatency = 5 * time.Millisecond

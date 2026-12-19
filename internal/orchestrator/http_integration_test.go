@@ -311,7 +311,17 @@ func TestDeployToHealthVisible(t *testing.T) {
 		t.Errorf("diff versions: %+v", diffOut.Diff)
 	}
 	if diffOut.Diff.CurrentManifest == "" || diffOut.Diff.TargetManifest == "" {
-		t.Error("diff manifests empty")
+		t.Fatal("diff manifests empty")
+	}
+	if diffOut.Diff.CurrentManifest != diffOut.Diff.TargetManifest {
+		t.Errorf("same-version diff manifests diverge:\n%s\n---\n%s", diffOut.Diff.CurrentManifest, diffOut.Diff.TargetManifest)
+	}
+	for _, manifest := range []string{diffOut.Diff.CurrentManifest, diffOut.Diff.TargetManifest} {
+		for _, want := range []string{"kind: PostgresAWS", "name: my-db", "namespace: apps", `engineVersion: "16"`, "storageGB: 50"} {
+			if !strings.Contains(manifest, want) {
+				t.Errorf("diff manifest missing %q:\n%s", want, manifest)
+			}
+		}
 	}
 }
 

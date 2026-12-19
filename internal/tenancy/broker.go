@@ -304,7 +304,7 @@ func (s *Store) CreateIdPBroker(ctx context.Context, q db.Querier, b *types.Brok
 	             VALUES ($1,$2,$3,$4,$5,$6) RETURNING created_at`
 	err := q.QueryRow(ctx, sql, b.OrgID, b.Alias, b.IssuerURL, b.ClientID,
 		mustJSON(b.ClaimMapping), nonEmptyJSON(b.DomainHints)).Scan(&b.CreatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrBrokerExists
 	}
 	return err

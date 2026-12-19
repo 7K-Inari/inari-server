@@ -14,7 +14,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -100,31 +100,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.updateConfig)
 }
 
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 type listInput struct {
 	Org       string `path:"org"`
 	State     string `query:"state" doc:"Filter by state (pending|approved|rejected|cancelled|expired)"`
@@ -138,7 +113,7 @@ type listOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +219,7 @@ func (h *Handler) get(ctx context.Context, in *approvalPathInput) (*approvalOutp
 	if err != nil {
 		return nil, err
 	}
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +240,7 @@ func (h *Handler) cancel(ctx context.Context, in *approvalPathInput) (*approvalO
 	if err != nil {
 		return nil, err
 	}
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationApprovalsManage)
 	if err != nil {
 		org, id, err = h.authorizeOrgFallback(ctx, in.Org, authz.PermApprovalsManage, err)
 		if err != nil {
@@ -310,7 +285,7 @@ func configBody(out *configOutput, rec *types.ApprovalConfigRecord) {
 }
 
 func (h *Handler) getConfig(ctx context.Context, in *configPathInput) (*configOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +306,7 @@ type updateConfigInput struct {
 }
 
 func (h *Handler) updateConfig(ctx context.Context, in *updateConfigInput) (*configOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationApprovalsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +357,7 @@ func (h *Handler) authorizePlatform(ctx context.Context) error {
 // authorizeOrgPermission is the last-resort decide authorization: a
 // DB-backed org permission check (the memberships→roles projection survives
 // the tenant-freeze FGA tuple sweep, unlike the OpenFGA org check in
-// authorizeOrg).
+// orgauth.Authorize).
 func (h *Handler) authorizeOrgPermission(ctx context.Context, orgID, permission string) error {
 	id := httpserver.IdentityFromContext(ctx)
 	if id == nil {
@@ -433,7 +408,7 @@ func (h *Handler) decide(ctx context.Context, in *decideInput) (*decideOutput, e
 	if err != nil {
 		return nil, err
 	}
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationApprovalsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationApprovalsManage)
 	if err != nil {
 		org, id, err = h.authorizeOrgFallback(ctx, in.Org, authz.PermApprovalsManage, err)
 		if err != nil {

@@ -47,12 +47,24 @@ func (g *Gateway) Connect(ctx context.Context, stream agentv1connect.EventStream
 		return err
 	}
 	sctx, cancel := context.WithCancel(ctx)
-	h := g.registerSession(cluster.ID, cancel)
-	defer func() {
+	h, err := g.admitSession(sctx, cluster.ID, cancel)
+	if err != nil {
+		cancel()
+		return connect.Errorf(connect.CodeUnavailable, "acquire agent session: %v", err)
+	}
+	if !g.trackSession() {
 		g.unregisterSession(cluster.ID, h)
+		g.releaseSession(cluster.ID, h)
+		cancel()
+		return connect.Errorf(connect.CodeUnavailable, "gateway is draining")
+	}
+	defer func() {
+		g.sessionsWG.Done()
+		g.unregisterSession(cluster.ID, h)
+		g.releaseSession(cluster.ID, h)
 		cancel()
 	}()
-	return g.newSession(cluster).run(sctx, stream)
+	return g.newSessionWithHandle(cluster, h).run(sctx, stream)
 }
 
 // AuthorizeCluster gates stream admission on the claimed cluster identity: a
@@ -75,6 +87,7 @@ func (g *Gateway) AuthorizeCluster(ctx context.Context, clusterID string) (*type
 type session struct {
 	gw          *Gateway
 	cluster     *types.Cluster
+	handle      *sessionHandle
 	expectedSeq int64
 	resyncSent  bool
 	pingSeq     int64
@@ -93,7 +106,11 @@ type capabilityKey struct {
 }
 
 func (g *Gateway) newSession(c *types.Cluster) *session {
-	return &session{gw: g, cluster: c, lastBeat: time.Now()}
+	return g.newSessionWithHandle(c, nil)
+}
+
+func (g *Gateway) newSessionWithHandle(c *types.Cluster, h *sessionHandle) *session {
+	return &session{gw: g, cluster: c, handle: h, lastBeat: time.Now()}
 }
 
 // handleCapabilityUpdate ingests one capability-update event. Full syncs are
@@ -353,8 +370,12 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 			}
 			resync := hs.LastSeenStateChecksum != "" && s.cluster.CapabilityChecksum != "" &&
 				hs.LastSeenStateChecksum != s.cluster.CapabilityChecksum
+			sessionID := uuid.NewString()
+			if s.handle != nil {
+				sessionID = s.handle.id
+			}
 			resp, err := newEvent("inari.agent.handshake.v1", &agentv1.HandshakeResponse{
-				SessionId:              uuid.NewString(),
+				SessionId:              sessionID,
 				ServerContractVersions: "inari.agent.v1",
 				ResyncRequired:         resync,
 				DesiredAgentVersion:    s.gw.cfg.AgentRecommendedVersion,

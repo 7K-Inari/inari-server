@@ -55,7 +55,7 @@ func TestExtensionInvokeTunnel(t *testing.T) {
 		ClientID: "ext-argocd", State: types.ExtensionStateReady,
 	}
 	auth := &fakeExtAuth{byToken: map[string]*types.Extension{"ext-jwt": ext}}
-	r.gw.registerSession(cluster.ID, func() {})
+	mustAdmitSession(t, r.gw, cluster.ID)
 	path, handler := r.gw.ExtensionInvokeHandler(auth, 10*time.Second)
 	if handler == nil {
 		t.Fatal("handler nil with authenticator wired")
@@ -166,7 +166,7 @@ func TestExtensionInvokeGeneratedHTTPRoundTrip(t *testing.T) {
 	}
 	ext := &types.Extension{ID: "extension:1", OrgID: "org:1", Name: "argocd", ClientID: "ext-argocd", State: types.ExtensionStateReady}
 	auth := &fakeExtAuth{byToken: map[string]*types.Extension{"ext-jwt": ext}}
-	r.gw.registerSession(cluster.ID, func() {})
+	mustAdmitSession(t, r.gw, cluster.ID)
 	path, handler := r.gw.ExtensionInvokeHandler(auth, 10*time.Second)
 	if path != extensionsv1connect.AgentGatewayInvokeActionProcedure {
 		t.Fatalf("path = %q", path)
@@ -264,7 +264,7 @@ func TestExtensionInvokeDisconnectDuringWait(t *testing.T) {
 	header.Set(MetadataCluster, cluster.ID)
 	header.Set(MetadataTenant, "org:1")
 	header.Set("Authorization", "Bearer ext-jwt")
-	session := r.gw.registerSession(cluster.ID, func() {})
+	session := mustAdmitSession(t, r.gw, cluster.ID)
 
 	done := make(chan error, 1)
 	go func() {
@@ -287,6 +287,7 @@ func TestExtensionInvokeDisconnectDuringWait(t *testing.T) {
 		t.Fatal("invoke did not enqueue while connected")
 	}
 	r.gw.unregisterSession(cluster.ID, session)
+	r.gw.releaseSession(cluster.ID, session)
 	if err := <-done; connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("disconnect during wait err = %v, want UNAVAILABLE", err)
 	}
@@ -308,7 +309,7 @@ func TestExtensionInvokeUserCredentialRef(t *testing.T) {
 		ClientID: "ext-argocd", State: types.ExtensionStateReady,
 	}
 	auth := &fakeExtAuth{byToken: map[string]*types.Extension{"ext-jwt": ext}}
-	r.gw.registerSession(cluster.ID, func() {})
+	mustAdmitSession(t, r.gw, cluster.ID)
 
 	mkReq := func(ref string) (*agentv1.InvokeAction, http.Header) {
 		header := http.Header{}

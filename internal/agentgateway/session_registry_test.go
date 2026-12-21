@@ -95,6 +95,41 @@ func TestUnregisterStaleHandleKeepsCurrent(t *testing.T) {
 	}
 }
 
+type recordingRenewStore struct {
+	sessionStore
+	calls   int
+	ids     []string
+	renewed []agentSession
+}
+
+func (s *recordingRenewStore) RenewOwned(_ context.Context, _ string, ids []string, _ time.Duration) ([]agentSession, error) {
+	s.calls++
+	s.ids = append([]string(nil), ids...)
+	return s.renewed, nil
+}
+
+func TestRenewSessionsUsesOneSetBasedCallAndDrainsLostGeneration(t *testing.T) {
+	store := &recordingRenewStore{}
+	gw := &Gateway{sessionStore: store, cfg: Config{InstanceID: "pod-a", SessionTTL: time.Minute}}
+	h1 := gw.registerSession("cluster:a", func() {})
+	h2 := gw.registerSession("cluster:b", func() {})
+	store.renewed = []agentSession{{SessionID: h2.id}}
+	gw.renewSessions(context.Background())
+	if store.calls != 1 || len(store.ids) != 2 {
+		t.Fatalf("renewal calls/IDs = %d/%d, want one call for two sessions", store.calls, len(store.ids))
+	}
+	select {
+	case <-h1.done:
+	default:
+		t.Fatal("generation omitted from RETURNING was not drained")
+	}
+	select {
+	case <-h2.done:
+		t.Fatal("renewed generation was drained")
+	default:
+	}
+}
+
 // blockingStream is a streamConn whose Receive blocks until closed.
 type blockingStream struct{ closed chan struct{} }
 

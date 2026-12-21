@@ -8,12 +8,14 @@ package agentgateway
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"connectrpc.com/connect/v2"
 	agentv1 "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1"
+	"github.com/google/uuid"
 
 	"github.com/7K-Inari/inari-server/internal/addons"
 	"github.com/7K-Inari/inari-server/internal/audit"
@@ -27,9 +29,14 @@ import (
 
 // Config tunes the gateway runtime behavior.
 type Config struct {
-	PingInterval        time.Duration
-	CommandPollInterval time.Duration
-	CommandRetryAfter   time.Duration
+	PingInterval         time.Duration
+	CommandPollInterval  time.Duration
+	CommandRetryAfter    time.Duration
+	InstanceID           string
+	SessionTTL           time.Duration
+	SessionRenewInterval time.Duration
+	SessionRenewJitter   time.Duration
+	ListenerReconnectMax time.Duration
 	// OIDCIssuerURL is advertised to agents at registration.
 	OIDCIssuerURL string
 	// CurrentAgentVersion is the control plane's supported agent version
@@ -65,6 +72,28 @@ func (c *Config) withDefaults() Config {
 	}
 	if out.CommandRetryAfter <= 0 {
 		out.CommandRetryAfter = 30 * time.Second
+	}
+	if out.InstanceID == "" {
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "inari-server"
+		}
+		out.InstanceID = host + "/" + uuid.NewString()
+	}
+	if out.SessionTTL <= 0 {
+		out.SessionTTL = 30 * time.Second
+	}
+	if out.SessionRenewInterval <= 0 {
+		out.SessionRenewInterval = 10 * time.Second
+	}
+	if out.SessionRenewJitter < 0 {
+		out.SessionRenewJitter = 0
+	}
+	if out.ListenerReconnectMax <= 0 {
+		out.ListenerReconnectMax = 5 * time.Second
+	}
+	if maxRenew := out.SessionRenewInterval + out.SessionRenewJitter; out.SessionTTL <= maxRenew {
+		out.SessionTTL = 3 * maxRenew
 	}
 	if out.ESOSecretName == "" {
 		out.ESOSecretName = "inari-agent-oidc-client"
@@ -140,8 +169,20 @@ type Gateway struct {
 	flags FlagEvaluator
 	// sessions fences duplicate agent streams: at most one live session per
 	// cluster identity (last-writer-wins eviction, see session_registry.go).
-	sessionsMu sync.Mutex
-	sessions   map[string]*sessionHandle
+	sessionsMu     sync.Mutex
+	sessions       map[string]*sessionHandle
+	admissionLocks sync.Map
+	sessionStore   sessionStore
+	metrics        Metrics
+
+	lifecycleMu   sync.RWMutex
+	accepting     bool
+	shuttingDown  bool
+	runOnce       sync.Once
+	runCancel     context.CancelFunc
+	runWG         sync.WaitGroup
+	sessionsWG    sync.WaitGroup
+	listenerReady chan struct{}
 	// vault mints/redeems per-user credential refs for InvokeAction (W3);
 	// nil means raw user tokens on the extension hop fail closed.
 	vault *CredentialVault
@@ -224,13 +265,16 @@ func NewGateway(d *db.DB, registry *clusterregistry.Service, clients clusterregi
 	caps *capabilities.Service, auditStore *audit.Store, cfg Config) *Gateway {
 	c := cfg.withDefaults()
 	return &Gateway{
-		registry: registry,
-		clients:  clients,
-		caps:     caps,
-		queue:    NewQueue(d, c.CommandRetryAfter),
-		audit:    auditStore,
-		db:       d,
-		cfg:      c,
+		registry:      registry,
+		clients:       clients,
+		caps:          caps,
+		queue:         NewQueue(d, c.CommandRetryAfter),
+		audit:         auditStore,
+		db:            d,
+		cfg:           c,
+		sessionStore:  newPostgresSessionStore(d),
+		accepting:     true,
+		listenerReady: make(chan struct{}),
 	}
 }
 

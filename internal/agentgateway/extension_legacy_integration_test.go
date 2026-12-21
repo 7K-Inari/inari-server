@@ -52,7 +52,7 @@ func TestExtensionInvokeLegacyProtoJSONGRPCCompatibility(t *testing.T) {
 	}
 	ext := &types.Extension{ID: "extension:1", OrgID: "org:1", Name: "argocd", ClientID: "ext-argocd", State: types.ExtensionStateReady}
 	auth := &fakeExtAuth{byToken: map[string]*types.Extension{"ext-jwt": ext}}
-	r.gw.registerSession(cluster.ID, func() {})
+	mustAdmitSession(t, r.gw, cluster.ID)
 	_, handler := r.gw.ExtensionInvokeHandler(auth, 10*time.Second)
 	ts := httptest.NewUnstartedServer(handler)
 	protocols := new(http.Protocols)

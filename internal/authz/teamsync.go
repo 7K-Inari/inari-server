@@ -102,12 +102,19 @@ func (s *OrgTeamSync) reconcileTeamGroup(ctx context.Context, g TeamGroupRef) er
 	if err != nil {
 		return err
 	}
-	ids := make([]string, 0, len(users))
-	for _, u := range users {
-		ids = append(ids, u.ID)
+	desired := make([]Tuple, 0, len(users))
+	for _, user := range users {
+		if user == nil {
+			return fmt.Errorf("authz: nil Keycloak user in group %s", g.GroupPath)
+		}
+		tuple, err := MembershipTuple(user.ID, g.TeamID)
+		if err != nil {
+			return err
+		}
+		desired = append(desired, tuple)
 	}
 	var errs []error
-	if err := reconcileMembers(ctx, s.store, ids, TeamObject(g.TeamID), RelationMember); err != nil {
+	if err := reconcileDesiredTuples(ctx, s.store, desired, TeamObject(g.TeamID), RelationMember); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.projection.SyncTeamMembers(ctx, g, users); err != nil {

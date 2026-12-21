@@ -7,26 +7,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// permissionTuples flattens (team, permissions) into one org tuple per
-// permission slug. Unknown slugs are skipped defensively (the FGA model is
-// static; an outbox row written against a retired slug must not stall the
-// dispatcher — the OrgRoleSync reconciler converges the difference).
-func permissionTuples(orgID, teamID string, permissions []string) []Tuple {
-	tuples := make([]Tuple, 0, len(permissions))
-	for _, p := range permissions {
-		rel, ok := PermissionRelation(p)
-		if !ok {
-			continue
-		}
-		tuples = append(tuples, Tuple{
-			User:     TeamMemberUserset(teamID),
-			Relation: rel,
-			Object:   OrgObject(orgID),
-		})
-	}
-	return tuples
-}
-
 // TupleWriter consumes outbox events and syncs OpenFGA tuples.
 type TupleWriter struct {
 	store Store
@@ -45,9 +25,12 @@ func (w *TupleWriter) EventTypes() []string {
 		types.EventMembershipRemoved,
 		types.EventClusterCreated,
 		types.EventClusterRevoked,
+		types.EventClusterDeleted,
+		types.EventClusterDecommissioned,
 		types.EventCatalogItemUpserted,
 		types.EventDeployRequested,
 		types.EventInstanceCreated,
+		types.EventInstanceDeleted,
 		types.EventCloudAccountRegistered,
 		types.EventCloudAccountDeregistered,
 		types.EventClusterSetCreated,
@@ -75,7 +58,7 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		return w.writeOrgRoleTuples(ctx, p.OrgID, p.Teams, false)
+		return w.writeOrgRoleTuples(ctx, p.OrgID, p.Teams)
 	case types.EventTenantDeleting:
 		// Defensive sweep (ADR-0006): the Deleter retracts these tuples
 		// synchronously; this catches any drift between the snapshot and
@@ -112,57 +95,60 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		return w.store.WriteTuples(ctx, permissionTuples(p.OrgID, p.TeamID, p.Permissions))
+		tuples, err := RolePermissionTuples(p.OrgID, p.TeamID, p.Permissions)
+		if err != nil {
+			return err
+		}
+		return w.store.WriteTuples(ctx, tuples)
 	case types.EventTeamDeleted:
 		var p types.TeamCreatedPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		// Removes the team#member → permission org tuples and exact target
-		// grants captured before the DB cascade. Per-member team:<id>#member
-		// tuples dangle harmlessly once the team object is gone.
-		tuples := permissionTuples(p.OrgID, p.TeamID, p.Permissions)
+		tuples, err := RolePermissionTuples(p.OrgID, p.TeamID, p.Permissions)
+		if err != nil {
+			return err
+		}
 		grants, err := resourceTargetGrantTuples(p.TargetGrants)
 		if err != nil {
 			return err
 		}
 		tuples = append(tuples, grants...)
+		members, err := w.store.ReadTuples(ctx, TeamObject(p.TeamID), RelationMember)
+		if err != nil {
+			return err
+		}
+		tuples = append(tuples, members...)
 		if len(tuples) == 0 {
 			return nil
 		}
 		return w.store.DeleteTuples(ctx, tuples)
-	case types.EventMembershipAdded:
+	case types.EventMembershipAdded, types.EventMembershipRemoved:
 		var p types.MembershipPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		return w.store.WriteTuples(ctx, []Tuple{{
-			User: UserObject(p.UserID), Relation: RelationMember, Object: TeamObject(p.TeamID),
-		}})
-	case types.EventMembershipRemoved:
-		var p types.MembershipPayload
-		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+		tuple, err := MembershipTuple(p.UserID, p.TeamID)
+		if err != nil {
 			return err
 		}
-		return w.store.DeleteTuples(ctx, []Tuple{{
-			User: UserObject(p.UserID), Relation: RelationMember, Object: TeamObject(p.TeamID),
-		}})
-	case types.EventClusterCreated:
+		if ev.EventType == types.EventMembershipAdded {
+			return w.store.WriteTuples(ctx, []Tuple{tuple})
+		}
+		return w.store.DeleteTuples(ctx, []Tuple{tuple})
+	case types.EventClusterCreated, types.EventClusterRevoked, types.EventClusterDeleted, types.EventClusterDecommissioned:
 		var p types.ClusterPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		return w.store.WriteTuples(ctx, []Tuple{{
-			User: OrgObject(p.OrgID), Relation: RelationParent, Object: ClusterObject(p.ClusterID),
-		}})
-	case types.EventClusterRevoked:
-		var p types.ClusterPayload
-		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+		tuple, err := ParentTuple(TypeCluster, p.ClusterID, OrgObject(p.OrgID))
+		if err != nil {
 			return err
 		}
-		return w.store.DeleteTuples(ctx, []Tuple{{
-			User: OrgObject(p.OrgID), Relation: RelationParent, Object: ClusterObject(p.ClusterID),
-		}})
+		if ev.EventType == types.EventClusterCreated {
+			return w.store.WriteTuples(ctx, []Tuple{tuple})
+		}
+		return w.store.DeleteTuples(ctx, []Tuple{tuple})
 	case types.EventCatalogItemUpserted:
 		var p types.CatalogItemPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -179,9 +165,21 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		return w.store.WriteTuples(ctx, []Tuple{{
-			User: ClusterObject(p.ClusterID), Relation: RelationParent, Object: ResourceInstanceObject(p.InstanceID),
-		}})
+		tuple, err := ParentTuple(TypeResourceInstance, p.InstanceID, ClusterObject(p.ClusterID))
+		if err != nil {
+			return err
+		}
+		return w.store.WriteTuples(ctx, []Tuple{tuple})
+	case types.EventInstanceDeleted:
+		var p types.InstancePayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return err
+		}
+		tuple, err := ParentTuple(TypeResourceInstance, p.InstanceID, ClusterObject(p.ClusterID))
+		if err != nil {
+			return err
+		}
+		return w.store.DeleteTuples(ctx, []Tuple{tuple})
 	case types.EventCloudAccountRegistered:
 		var p types.CloudAccountPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -242,20 +240,25 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		return w.store.WriteTuples(ctx, []Tuple{{
-			User: OrgObject(p.OrgID), Relation: RelationParent, Object: PolicyPackObject(p.PackID),
-		}})
-	case types.EventPolicyPackUnassigned, types.EventPolicyPackDeleted:
-		// Retract the pack's parent tuple (mirrors EventClusterSetDeleted).
-		// policy_pack.unassigned is only emitted by the force-delete cascade,
-		// where the pack row is deleted in the same TX, so retraction is safe.
+		tuple, err := ParentTuple(TypePolicyPack, p.PackID, OrgObject(p.OrgID))
+		if err != nil {
+			return err
+		}
+		return w.store.WriteTuples(ctx, []Tuple{tuple})
+	case types.EventPolicyPackUnassigned:
+		// The pack still exists and may have other assignments. Only pack
+		// deletion retracts its parent edge.
+		return nil
+	case types.EventPolicyPackDeleted:
 		var p types.PolicyPackAssignedPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return err
 		}
-		return w.store.DeleteTuples(ctx, []Tuple{{
-			User: OrgObject(p.OrgID), Relation: RelationParent, Object: PolicyPackObject(p.PackID),
-		}})
+		tuple, err := ParentTuple(TypePolicyPack, p.PackID, OrgObject(p.OrgID))
+		if err != nil {
+			return err
+		}
+		return w.store.DeleteTuples(ctx, []Tuple{tuple})
 	case types.EventExtensionRegistered:
 		var p types.ExtensionPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -301,8 +304,16 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		}
 		var del, add []Tuple
 		for _, c := range p.Changes {
-			del = append(del, permissionTuples(p.OrgID, c.TeamID, c.OldPermissions)...)
-			add = append(add, permissionTuples(p.OrgID, c.TeamID, c.NewPermissions)...)
+			oldTuples, err := RolePermissionTuples(p.OrgID, c.TeamID, c.OldPermissions)
+			if err != nil {
+				return err
+			}
+			newTuples, err := RolePermissionTuples(p.OrgID, c.TeamID, c.NewPermissions)
+			if err != nil {
+				return err
+			}
+			del = append(del, oldTuples...)
+			add = append(add, newTuples...)
 		}
 		if len(del) > 0 {
 			if err := w.store.DeleteTuples(ctx, del); err != nil {
@@ -325,8 +336,16 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		}
 		var del, add []Tuple
 		for _, teamID := range p.TeamIDs {
-			del = append(del, permissionTuples(p.OrgID, teamID, p.OldPermissions)...)
-			add = append(add, permissionTuples(p.OrgID, teamID, p.NewPermissions)...)
+			oldTuples, err := RolePermissionTuples(p.OrgID, teamID, p.OldPermissions)
+			if err != nil {
+				return err
+			}
+			newTuples, err := RolePermissionTuples(p.OrgID, teamID, p.NewPermissions)
+			if err != nil {
+				return err
+			}
+			del = append(del, oldTuples...)
+			add = append(add, newTuples...)
 		}
 		if len(del) > 0 {
 			if err := w.store.DeleteTuples(ctx, del); err != nil {
@@ -345,7 +364,11 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		}
 		var del []Tuple
 		for _, teamID := range p.TeamIDs {
-			del = append(del, permissionTuples(p.OrgID, teamID, p.OldPermissions)...)
+			oldTuples, err := RolePermissionTuples(p.OrgID, teamID, p.OldPermissions)
+			if err != nil {
+				return err
+			}
+			del = append(del, oldTuples...)
 		}
 		if len(del) > 0 {
 			return w.store.DeleteTuples(ctx, del)
@@ -356,16 +379,17 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 
 // writeOrgRoleTuples seeds org permission tuples: each team grants one
 // tuple per permission in its role's bundle.
-func (w *TupleWriter) writeOrgRoleTuples(ctx context.Context, orgID string, teams []types.TeamSeed, del bool) error {
+func (w *TupleWriter) writeOrgRoleTuples(ctx context.Context, orgID string, teams []types.TeamSeed) error {
 	var tuples []Tuple
-	for _, t := range teams {
-		tuples = append(tuples, permissionTuples(orgID, t.TeamID, t.Permissions)...)
+	for _, team := range teams {
+		teamTuples, err := RolePermissionTuples(orgID, team.TeamID, team.Permissions)
+		if err != nil {
+			return err
+		}
+		tuples = append(tuples, teamTuples...)
 	}
 	if len(tuples) == 0 {
 		return nil
-	}
-	if del {
-		return w.store.DeleteTuples(ctx, tuples)
 	}
 	return w.store.WriteTuples(ctx, tuples)
 }

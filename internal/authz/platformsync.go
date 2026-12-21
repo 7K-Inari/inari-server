@@ -41,34 +41,37 @@ func reconcileGroup(ctx context.Context, store Store, members GroupMemberLister,
 	if err != nil {
 		return err
 	}
-	return reconcileMembers(ctx, store, ids, object, relation)
+	desired, err := PlatformAdminTuples(ids)
+	if err != nil {
+		return err
+	}
+	return reconcileDesiredTuples(ctx, store, desired, object, relation)
 }
 
-// reconcileMembers is the reconcileGroup diff core over a pre-fetched
-// Keycloak member id set (OrgTeamSync fetches full member profiles once and
-// converges tuples and the DB projection from the same read).
-func reconcileMembers(ctx context.Context, store Store, ids []string, object, relation string) error {
-	desired := map[string]bool{}
-	for _, id := range ids {
-		desired[UserObject(id)] = true
-	}
+// reconcileDesiredTuples converges one object/relation to the pure builder's
+// desired set. It is shared by platform and team membership reconciliation.
+func reconcileDesiredTuples(ctx context.Context, store Store, desired []Tuple, object, relation string) error {
 	existing, err := store.ReadTuples(ctx, object, relation)
 	if err != nil {
 		return err
 	}
+	want := make(map[string]bool, len(desired))
+	for _, tuple := range desired {
+		want[tuple.User] = true
+	}
 	actual := map[string]bool{}
-	for _, t := range existing {
-		actual[t.User] = true
+	for _, tuple := range existing {
+		actual[tuple.User] = true
 	}
 	var writes, deletes []Tuple
-	for user := range desired {
-		if !actual[user] {
-			writes = append(writes, Tuple{User: user, Relation: relation, Object: object})
+	for _, tuple := range desired {
+		if !actual[tuple.User] {
+			writes = append(writes, tuple)
 		}
 	}
-	for user := range actual {
-		if !desired[user] {
-			deletes = append(deletes, Tuple{User: user, Relation: relation, Object: object})
+	for _, tuple := range existing {
+		if !want[tuple.User] {
+			deletes = append(deletes, tuple)
 		}
 	}
 	if len(writes) > 0 {

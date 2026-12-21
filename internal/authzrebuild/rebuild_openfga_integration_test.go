@@ -258,6 +258,52 @@ func TestEmptyStoreRebuildAllowDenyEquivalence(t *testing.T) {
 	t.Logf("allow/deny equivalence checks = %d, desired tuples = %d", checks, report.Desired)
 }
 
+type rejectingKeycloakReader struct {
+	calls int
+}
+
+func (r *rejectingKeycloakReader) ListGroupMemberUsers(_ context.Context, path string) ([]*types.User, error) {
+	r.calls++
+	return nil, fmt.Errorf("unexpected team membership lookup for %q", path)
+}
+
+func (r *rejectingKeycloakReader) ListGroupMembers(_ context.Context, path string) ([]string, error) {
+	r.calls++
+	return nil, fmt.Errorf("unexpected platform membership lookup for %q", path)
+}
+
+func TestEmptyGroupPathRebuildRejectsSourceBeforeRevocation(t *testing.T) {
+	database := integrationDatabase(t)
+	seedCompleteProjection(t, database)
+	if _, err := database.Pool.Exec(context.Background(), `UPDATE teams SET keycloak_group_path='' WHERE id='22222222-2222-2222-2222-222222222222'`); err != nil {
+		t.Fatal(err)
+	}
+	store := newUniqueFGAStore(t, openFGAEndpoint(t), "authz-empty-group-path")
+	stale := authz.Tuple{
+		User: authz.UserObject("u1"), Relation: authz.RelationMember,
+		Object: authz.TeamObject("22222222-2222-2222-2222-222222222222"),
+	}
+	if err := store.WriteTuples(context.Background(), []authz.Tuple{stale}); err != nil {
+		t.Fatal(err)
+	}
+	keycloak := &rejectingKeycloakReader{}
+	source := NewSource(NewPostgresSourceFromDB(database), keycloak, "platform-admins")
+	report, err := NewRebuilder(source, store).RebuildAndVerify(context.Background())
+	if err == nil || report.Verified || !strings.Contains(err.Error(), "no Keycloak group path") {
+		t.Fatalf("empty group path was not rejected cleanly: report=%+v err=%v", report, err)
+	}
+	if keycloak.calls != 0 {
+		t.Fatalf("Keycloak calls = %d, want no membership lookup for invalid source", keycloak.calls)
+	}
+	actual, err := store.ReadTuples(context.Background(), stale.Object, stale.Relation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(actual, []authz.Tuple{stale}) {
+		t.Fatalf("membership changed after rejected source: %+v", actual)
+	}
+}
+
 func TestDirtyStoreRebuildRetractsDeletedState(t *testing.T) {
 	database := integrationDatabase(t)
 	seedAuthorizationMatrix(t, database)

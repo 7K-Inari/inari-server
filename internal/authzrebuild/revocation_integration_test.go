@@ -107,6 +107,51 @@ func TestTwoInstanceTupleDeletionRevokesCachedAllowWithin5s(t *testing.T) {
 	t.Logf("cross-instance tuple-deletion denial = %s", elapsed)
 }
 
+func TestTeamDeletedLargeBatchRetractsAllTuples(t *testing.T) {
+	store := newUniqueFGAStore(t, openFGAEndpoint(t), "authz-large-team-delete")
+	const teamID = "team-large-delete"
+	tuples := []authz.Tuple{{
+		User: authz.TeamMemberUserset(teamID), Relation: authz.RelationTenantRead, Object: authz.OrgObject("org:large-delete"),
+	}}
+	for i := 0; i < 101; i++ {
+		tuples = append(tuples, authz.Tuple{
+			User: authz.UserObject(fmt.Sprintf("u-large-%03d", i)), Relation: authz.RelationMember, Object: authz.TeamObject(teamID),
+		})
+	}
+	for start := 0; start < len(tuples); start += 100 {
+		end := start + 100
+		if end > len(tuples) {
+			end = len(tuples)
+		}
+		if err := store.WriteTuples(context.Background(), tuples[start:end]); err != nil {
+			t.Fatalf("seed tuples %d-%d: %v", start, end, err)
+		}
+	}
+	payload, err := json.Marshal(types.TeamCreatedPayload{
+		OrgID: "org:large-delete", TeamID: teamID, Permissions: []string{authz.PermTenantRead},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := authz.NewTupleWriter(store)
+	if err := writer.Handle(context.Background(), &types.OutboxEvent{EventType: types.EventTeamDeleted, Payload: payload}); err != nil {
+		t.Fatalf("delete 102 role/member tuples: %v", err)
+	}
+	for _, relation := range []string{authz.RelationMember, authz.RelationTenantRead} {
+		object := authz.TeamObject(teamID)
+		if relation == authz.RelationTenantRead {
+			object = authz.OrgObject("org:large-delete")
+		}
+		actual, err := store.ReadTuples(context.Background(), object, relation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(actual) != 0 {
+			t.Errorf("%s tuples remain after large team deletion: %+v", relation, actual)
+		}
+	}
+}
+
 type controlledKeycloak struct {
 	mu    sync.Mutex
 	users map[string][]*types.User

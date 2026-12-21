@@ -72,8 +72,52 @@ func WithLockWaitTimeout(d time.Duration) MigrateOption {
 	return func(c *migrateConfig) { c.lockWaitTimeout = d }
 }
 
-// loggingSessionLocker wraps the goose session locker with structured logging
-// and a fail-fast error that names the lock and the bounded wait.
+// ErrUnsafeMigrationState identifies an existing database that is not an empty
+// v1 baseline. Migrate never rewrites this state automatically.
+var ErrUnsafeMigrationState = errors.New("db: unsafe migration state")
+
+func unsafeMigrationStateError(reason string) error {
+	return fmt.Errorf("%w: %s; recreate the environment manually before starting this server (no data was changed)", ErrUnsafeMigrationState, reason)
+}
+
+// validateMigrationState runs after the migration advisory lock is acquired
+// and before goose can create its version table or apply DDL. Only an empty
+// database or a database already at the applied v1 baseline is accepted.
+func validateMigrationState(ctx context.Context, conn *sql.Conn) error {
+	var hasGooseTable bool
+	if err := conn.QueryRowContext(ctx, "SELECT to_regclass('public.goose_db_version') IS NOT NULL").Scan(&hasGooseTable); err != nil {
+		return fmt.Errorf("db: inspect migration state: %w", err)
+	}
+	var hasUserTables bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_catalog.pg_tables
+		WHERE schemaname = 'public' AND tablename <> 'goose_db_version')`).Scan(&hasUserTables); err != nil {
+		return fmt.Errorf("db: inspect migration state: %w", err)
+	}
+	if !hasGooseTable {
+		if hasUserTables {
+			return unsafeMigrationStateError("an existing unversioned schema was detected")
+		}
+		return nil
+	}
+
+	var maxVersion, appliedV1 int64
+	if err := conn.QueryRowContext(ctx, `SELECT COALESCE(max(version_id), 0),
+		COALESCE(count(*) FILTER (WHERE version_id = 1 AND is_applied), 0)
+		FROM goose_db_version`).Scan(&maxVersion, &appliedV1); err != nil {
+		return unsafeMigrationStateError("the existing goose state is unrecognized")
+	}
+	if maxVersion == 0 && appliedV1 == 0 && !hasUserTables {
+		return nil
+	}
+	if maxVersion != 1 || appliedV1 != 1 {
+		return unsafeMigrationStateError(fmt.Sprintf("goose version %d is not the applied v1 baseline", maxVersion))
+	}
+	return nil
+}
+
+// loggingSessionLocker wraps the goose session locker with structured logging,
+// a fail-fast lock error, and read-only validation of the locked database.
 type loggingSessionLocker struct {
 	inner   lock.SessionLocker
 	maxWait time.Duration
@@ -84,6 +128,9 @@ func (l loggingSessionLocker) SessionLock(ctx context.Context, conn *sql.Conn) e
 	start := time.Now()
 	if err := l.inner.SessionLock(ctx, conn); err != nil {
 		return fmt.Errorf("migration lock not acquired within %s: %w", l.maxWait, err)
+	}
+	if err := validateMigrationState(ctx, conn); err != nil {
+		return err
 	}
 	slog.Info("db: migration lock acquired", "lock_id", lock.DefaultLockID, "waited", time.Since(start).Round(time.Millisecond))
 	return nil
@@ -119,12 +166,28 @@ func (d *DB) Migrate(ctx context.Context, opts ...MigrateOption) error {
 		goose.DialectPostgres,
 		sqlDB,
 		sub,
-		goose.WithSessionLocker(loggingSessionLocker{inner: locker, maxWait: time.Duration(threshold) * lockProbePeriod}),
 		goose.WithSlog(slog.Default()),
 	)
 	if err != nil {
 		return fmt.Errorf("db: goose provider: %w", err)
 	}
+
+	// Provider.Up checks pending migrations before invoking goose's session
+	// locker. Hold the lock explicitly so validation always precedes every
+	// provider call, including version-table creation and pending detection.
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("db: migration connection: %w", err)
+	}
+	sessionLocker := loggingSessionLocker{inner: locker, maxWait: time.Duration(threshold) * lockProbePeriod}
+	if err := sessionLocker.SessionLock(ctx, conn); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer func() {
+		_ = sessionLocker.SessionUnlock(context.WithoutCancel(ctx), conn)
+		_ = conn.Close()
+	}()
 	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("db: migrate: %w", err)
 	}

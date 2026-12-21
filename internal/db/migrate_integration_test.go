@@ -65,6 +65,121 @@ func latestMigrationVersion(t *testing.T) int64 {
 	return max
 }
 
+// TestMigrateFreshBaseline proves that the v1 baseline is complete on an empty
+// database and that a second boot is an idempotent no-op.
+func TestMigrateFreshBaseline(t *testing.T) {
+	dsn := startPostgres(t)
+	name := fmt.Sprintf("fresh_v1_%d", time.Now().UnixNano())
+	createDatabase(t, dsn("inari"), name)
+	ctx := context.Background()
+	database, err := Connect(ctx, dsn(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("fresh migrate: %v", err)
+	}
+
+	var version int64
+	if err := database.Pool.QueryRow(ctx, "SELECT max(version_id) FROM goose_db_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 1 {
+		t.Fatalf("fresh schema version = %d, want single v1 baseline", version)
+	}
+	for _, table := range []string{"outbox_deliveries", "agent_sessions"} {
+		var present bool
+		if err := database.Pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", "public."+table).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		if !present {
+			t.Errorf("required v1 table public.%s is absent", table)
+		}
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("idempotent second migrate: %v", err)
+	}
+	var applied int
+	if err := database.Pool.QueryRow(ctx, "SELECT count(*) FROM goose_db_version WHERE version_id = 1 AND is_applied").Scan(&applied); err != nil {
+		t.Fatal(err)
+	}
+	if applied != 1 {
+		t.Fatalf("applied v1 rows = %d after second boot, want 1", applied)
+	}
+}
+
+// TestMigrateRejectsLegacyDatabase proves that an existing legacy,
+// unversioned, or newer database is rejected before goose mutates it.
+func TestMigrateRejectsLegacyDatabase(t *testing.T) {
+	dsn := startPostgres(t)
+	for _, tc := range []struct {
+		name         string
+		gooseVersion int64
+	}{
+		{name: "unversioned"},
+		{name: "legacy_goose", gooseVersion: 46},
+		{name: "newer_goose", gooseVersion: 999},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("reject_%s_%d", tc.name, time.Now().UnixNano())
+			createDatabase(t, dsn("inari"), name)
+			ctx := context.Background()
+			database, err := Connect(ctx, dsn(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			if tc.gooseVersion > 0 {
+				_, err = database.Pool.Exec(ctx, `CREATE TABLE goose_db_version (
+					id serial PRIMARY KEY, version_id bigint NOT NULL, is_applied boolean NOT NULL,
+					tstamp timestamp NOT NULL DEFAULT now())`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = database.Pool.Exec(ctx, "INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1, true)", tc.gooseVersion); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = database.Pool.Exec(ctx, "CREATE TABLE legacy_sentinel (id int PRIMARY KEY, note text NOT NULL)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = database.Pool.Exec(ctx, "INSERT INTO legacy_sentinel VALUES (1, 'preserve me')"); err != nil {
+				t.Fatal(err)
+			}
+
+			err = database.Migrate(ctx)
+			if err == nil || !strings.Contains(err.Error(), "recreate the environment") {
+				t.Fatalf("legacy migrate error = %v, want recreate-the-environment rejection", err)
+			}
+			var note string
+			if queryErr := database.Pool.QueryRow(ctx, "SELECT note FROM legacy_sentinel WHERE id = 1").Scan(&note); queryErr != nil {
+				t.Fatalf("sentinel was changed or removed: %v", queryErr)
+			}
+			if note != "preserve me" {
+				t.Fatalf("sentinel note = %q, want unchanged data", note)
+			}
+			var deliveredTable bool
+			if queryErr := database.Pool.QueryRow(ctx, "SELECT to_regclass('public.outbox_deliveries') IS NOT NULL").Scan(&deliveredTable); queryErr != nil {
+				t.Fatal(queryErr)
+			}
+			if deliveredTable {
+				t.Fatal("rejected database acquired v1 schema objects")
+			}
+			if tc.gooseVersion == 0 {
+				var gooseTable bool
+				if queryErr := database.Pool.QueryRow(ctx, "SELECT to_regclass('public.goose_db_version') IS NOT NULL").Scan(&gooseTable); queryErr != nil {
+					t.Fatal(queryErr)
+				}
+				if gooseTable {
+					t.Fatal("rejected unversioned database acquired goose state")
+				}
+			}
+		})
+	}
+}
+
 // TestMigrateConcurrentFreshBoot simulates two replicas first-booting against
 // the same fresh database at the same time: both must serialize on the
 // migration lock and converge on the latest schema version. Before the

@@ -92,6 +92,31 @@ func clusterEvent(t *testing.T, eventType, clusterID, name string) *types.Outbox
 	return outboxEvent(t, "org:1", eventType, types.ClusterPayload{OrgID: "org:1", ClusterID: clusterID, Name: name})
 }
 
+func TestDexPRReplayDoesNotDuplicateAudit(t *testing.T) {
+	f := newIT(t)
+	ctx := context.Background()
+	if _, err := f.svc.db.Pool.Exec(ctx, `UPDATE tenant_git_repos SET commit_policy='pull_request' WHERE id='repo-1'`); err != nil {
+		t.Fatal(err)
+	}
+	event := clusterEvent(t, types.EventClusterRegistered, "c1", "prod-eu")
+	if err := f.reconciler.Handle(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reconciler.Handle(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.git.PRs) != 1 {
+		t.Fatalf("PRs = %d, want one reused PR", len(f.git.PRs))
+	}
+	var audits int
+	if err := f.svc.db.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action='clusterdex.rendered'`).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 {
+		t.Fatalf("render audits = %d, want 1 after replay", audits)
+	}
+}
+
 func TestDexFanoutEndToEnd(t *testing.T) {
 	f := newIT(t)
 	ctx := context.Background()

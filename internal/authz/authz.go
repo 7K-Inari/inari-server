@@ -71,6 +71,14 @@ type Store interface {
 	DeleteTuples(ctx context.Context, tuples []Tuple) error
 }
 
+// TupleSnapshotStore is implemented by stores that also support an unfiltered
+// paginated read for complete rebuilds. It is separate from Store so existing
+// incremental consumers and test fakes keep their narrow contract.
+type TupleSnapshotStore interface {
+	Store
+	ReadAllTuples(ctx context.Context) ([]Tuple, error)
+}
+
 // Authorizer is the module-facing fine-PEP interface.
 type Authorizer interface {
 	Check(ctx context.Context, user, relation, object string) (bool, error)
@@ -174,6 +182,30 @@ func (s *OpenFGAStore) ReadTuples(ctx context.Context, object, relation string) 
 		}).Options(opts).Execute()
 		if err != nil {
 			return nil, fmt.Errorf("authz: read tuples: %w", err)
+		}
+		for _, t := range resp.Tuples {
+			out = append(out, Tuple{User: t.Key.User, Relation: t.Key.Relation, Object: t.Key.Object})
+		}
+		if resp.ContinuationToken == "" {
+			return out, nil
+		}
+		token = &resp.ContinuationToken
+	}
+}
+
+// ReadAllTuples returns every tuple in the selected store using an unfiltered
+// paginated read. It is used only by full rebuild/verify operations.
+func (s *OpenFGAStore) ReadAllTuples(ctx context.Context) ([]Tuple, error) {
+	var out []Tuple
+	var token *string
+	for {
+		opts := client.ClientReadOptions{PageSize: openfga.PtrInt32(100)}
+		if token != nil {
+			opts.ContinuationToken = token
+		}
+		resp, err := s.client.Read(ctx).Body(client.ClientReadRequest{}).Options(opts).Execute()
+		if err != nil {
+			return nil, fmt.Errorf("authz: read all tuples: %w", err)
 		}
 		for _, t := range resp.Tuples {
 			out = append(out, Tuple{User: t.Key.User, Relation: t.Key.Relation, Object: t.Key.Object})

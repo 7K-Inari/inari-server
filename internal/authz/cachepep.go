@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -144,6 +145,15 @@ func (s *InvalidatingStore) ListObjects(ctx context.Context, user, relation, obj
 
 func (s *InvalidatingStore) ReadTuples(ctx context.Context, object, relation string) ([]Tuple, error) {
 	return s.inner.ReadTuples(ctx, object, relation)
+}
+
+func (s *InvalidatingStore) ReadAllTuples(ctx context.Context) ([]Tuple, error) {
+	if snapshot, ok := s.inner.(interface {
+		ReadAllTuples(context.Context) ([]Tuple, error)
+	}); ok {
+		return snapshot.ReadAllTuples(ctx)
+	}
+	return nil, fmt.Errorf("authz: full tuple snapshot is not supported by %T", s.inner)
 }
 
 func (s *InvalidatingStore) WriteTuples(ctx context.Context, tuples []Tuple) error {

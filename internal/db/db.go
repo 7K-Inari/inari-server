@@ -130,6 +130,9 @@ func (l loggingSessionLocker) SessionLock(ctx context.Context, conn *sql.Conn) e
 		return fmt.Errorf("migration lock not acquired within %s: %w", l.maxWait, err)
 	}
 	if err := validateMigrationState(ctx, conn); err != nil {
+		if unlockErr := l.inner.SessionUnlock(context.WithoutCancel(ctx), conn); unlockErr != nil {
+			return errors.Join(err, fmt.Errorf("db: release migration lock after validation failure: %w", unlockErr))
+		}
 		return err
 	}
 	slog.Info("db: migration lock acquired", "lock_id", lock.DefaultLockID, "waited", time.Since(start).Round(time.Millisecond))

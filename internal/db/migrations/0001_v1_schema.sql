@@ -67,7 +67,8 @@ CREATE TABLE audit_events (
     object_type   TEXT NOT NULL,
     object_id     TEXT NOT NULL,
     payload       JSONB,
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (id, org_id)
 );
 
 CREATE INDEX audit_events_org_created_id_idx ON audit_events (org_id, created_at DESC, id);
@@ -1313,9 +1314,11 @@ CREATE TABLE audit_ingestions (
     event_id        TEXT NOT NULL,
     org_id          TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     request_hash    TEXT NOT NULL,
-    audit_event_id  UUID NOT NULL REFERENCES audit_events(id) ON DELETE CASCADE,
+    audit_event_id  UUID NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (client_id, event_id)
+    PRIMARY KEY (client_id, event_id),
+    CONSTRAINT audit_ingestions_event_org_fkey FOREIGN KEY (audit_event_id, org_id)
+        REFERENCES audit_events(id, org_id) ON DELETE CASCADE
 );
 
 CREATE INDEX audit_ingestions_org_idx ON audit_ingestions (org_id, created_at DESC);

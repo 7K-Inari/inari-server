@@ -136,6 +136,11 @@ func TestTenantIsolationConstraints(t *testing.T) {
 			VALUES ('run-bad','key-bad','org:a','instance-b','` + fixture.instanceBUID + `','rev','sha256:a','sha256:b','stage','{}','trigger','pending',1,1)`},
 		{"notification cross-tenant outbox", `INSERT INTO notification_deliveries (endpoint_id,org_id,event_type,payload,outbox_event_id)
 			SELECT 'endpoint-a','org:a','test.b','{}',id FROM outbox WHERE org_id='org:b'`},
+		{"audit ingestion cross-tenant event", `INSERT INTO audit_events
+			(id,org_id,actor,action,object_type,object_id)
+			VALUES ('00000000-0000-0000-0000-0000000000c1','org:b','actor','test','object','object-b');
+			INSERT INTO audit_ingestions (client_id,event_id,org_id,request_hash,audit_event_id)
+			VALUES ('client-a','event-a','org:a','hash','00000000-0000-0000-0000-0000000000c1')`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,6 +149,13 @@ func TestTenantIsolationConstraints(t *testing.T) {
 		})
 	}
 
+	if _, err := fixture.db.Pool.Exec(ctx, `INSERT INTO audit_events
+		(id,org_id,actor,action,object_type,object_id)
+		VALUES ('00000000-0000-0000-0000-0000000000c2','org:a','actor','test','object','object-a');
+		INSERT INTO audit_ingestions (client_id,event_id,org_id,request_hash,audit_event_id)
+		VALUES ('client-a','event-a','org:a','hash','00000000-0000-0000-0000-0000000000c2')`); err != nil {
+		t.Fatalf("valid same-org audit ingestion rejected: %v", err)
+	}
 	if _, err := fixture.db.Pool.Exec(ctx, `INSERT INTO memberships (user_id,org_id,team_id,role_id)
 		VALUES ('user:c','org:a','`+schemaTeamA+`','`+schemaRoleA+`')`); err != nil {
 		t.Fatalf("valid same-org membership rejected: %v", err)

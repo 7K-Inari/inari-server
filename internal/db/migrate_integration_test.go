@@ -4,6 +4,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -150,7 +151,7 @@ func TestMigrateRejectsLegacyDatabase(t *testing.T) {
 			}
 
 			err = database.Migrate(ctx)
-			if err == nil || !strings.Contains(err.Error(), "recreate the environment") {
+			if !errors.Is(err, ErrUnsafeMigrationState) || !strings.Contains(err.Error(), "recreate the environment") {
 				t.Fatalf("legacy migrate error = %v, want recreate-the-environment rejection", err)
 			}
 			var note string
@@ -175,6 +176,19 @@ func TestMigrateRejectsLegacyDatabase(t *testing.T) {
 				if gooseTable {
 					t.Fatal("rejected unversioned database acquired goose state")
 				}
+			}
+
+			// Validation failures happen after the session advisory lock is
+			// acquired. A separate pool must still reach validation rather than
+			// timing out on a lock leaked by the rejected boot.
+			retry, err := Connect(ctx, dsn(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer retry.Close()
+			err = retry.Migrate(ctx, WithLockWaitTimeout(6*time.Second))
+			if !errors.Is(err, ErrUnsafeMigrationState) {
+				t.Fatalf("second rejected migrate = %v, want unsafe-state rejection rather than lock timeout", err)
 			}
 		})
 	}

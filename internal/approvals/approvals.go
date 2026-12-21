@@ -81,7 +81,7 @@ type Store struct {
 
 func NewStore(d *db.DB) *Store { return &Store{db: d} }
 
-const approvalCols = `id, org_id, COALESCE(item_id, ''), version, cluster_id, spec, requester, approver, state, reason,
+const approvalCols = `id, org_id, COALESCE(item_id, ''), version, COALESCE(cluster_id, ''), spec, requester, approver, state, reason,
 	name, namespace, owner_team, channel, instance_id, action, repo_id, artifact_digest, deployment_plan_id, created_at, decided_at, expires_at, cancelled_by`
 
 func scanApproval(row interface{ Scan(...any) error }) (*types.ApprovalRequest, error) {
@@ -107,7 +107,7 @@ func (s *Store) create(ctx context.Context, q db.Querier, req *types.ApprovalReq
 	}
 	const sql = `INSERT INTO approval_requests (org_id, item_id, version, cluster_id, spec, requester,
 	             name, namespace, owner_team, channel, instance_id, action, repo_id, artifact_digest, deployment_plan_id, expires_at)
-	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id, state, created_at`
+	             VALUES ($1,$2,$3,NULLIF($4, ''),$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id, state, created_at`
 	return q.QueryRow(ctx, sql, req.OrgID, req.ItemID, req.Version, req.ClusterID, req.Spec, req.Requester,
 		req.Name, req.Namespace, req.OwnerTeam, req.Channel, req.InstanceID, req.Action, repoID, req.ArtifactDigest, req.DeploymentPlanID, req.ExpiresAt).
 		Scan(&req.ID, &req.State, &req.CreatedAt)
@@ -117,7 +117,7 @@ func (s *Store) create(ctx context.Context, q db.Querier, req *types.ApprovalReq
 func (s *Store) createLifecycle(ctx context.Context, q db.Querier, req *types.ApprovalRequest) error {
 	const sql = `INSERT INTO approval_requests (org_id, item_id, version, cluster_id, spec, requester,
 	             action, expires_at)
-	             VALUES ($1,NULL,'','',$2,$3,$4,$5) RETURNING id, state, created_at`
+	             VALUES ($1,NULL,'',NULL,$2,$3,$4,$5) RETURNING id, state, created_at`
 	return q.QueryRow(ctx, sql, req.OrgID, req.Spec, req.Requester, req.Action, req.ExpiresAt).
 		Scan(&req.ID, &req.State, &req.CreatedAt)
 }

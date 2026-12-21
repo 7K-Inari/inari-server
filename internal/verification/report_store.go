@@ -47,9 +47,9 @@ type reportMutation struct {
 
 func (s *Store) recordReportReceipt(ctx context.Context, q db.Querier, clusterID string, run *Run, report *agentv1.VerificationReport, payloadDigest string) (bool, error) {
 	tag, err := q.Exec(ctx, `INSERT INTO verification_report_receipts
-		(cluster_id, workflow_uid, resource_version, run_id, attempt, payload_digest)
-		VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-		clusterID, report.Workflow.Uid, report.ResourceVersion, run.ID, report.Attempt, payloadDigest)
+		(cluster_id, org_id, workflow_uid, resource_version, run_id, attempt, payload_digest)
+		VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+		clusterID, run.OrgID, report.Workflow.Uid, report.ResourceVersion, run.ID, report.Attempt, payloadDigest)
 	if err != nil {
 		return false, err
 	}
@@ -83,9 +83,9 @@ func (s *Store) applyReport(ctx context.Context, q db.Querier, run *Run, report 
 		return false, err
 	}
 	tag, err := q.Exec(ctx, `INSERT INTO verification_run_attempts
-		(run_id, attempt, workflow_name, workflow_namespace, workflow_uid, cluster_id, render_fingerprint,
+		(run_id, org_id, attempt, workflow_name, workflow_namespace, workflow_uid, cluster_id, render_fingerprint,
 		 outcome_digest, outcome, state, message, started_at, finished_at, observed_at, expires_at, links_expire_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 		ON CONFLICT(run_id,attempt) DO UPDATE SET workflow_name=EXCLUDED.workflow_name,
 		workflow_namespace=EXCLUDED.workflow_namespace, workflow_uid=EXCLUDED.workflow_uid, cluster_id=EXCLUDED.cluster_id,
 		render_fingerprint=EXCLUDED.render_fingerprint, outcome_digest=EXCLUDED.outcome_digest, outcome=EXCLUDED.outcome,
@@ -96,7 +96,7 @@ func (s *Store) applyReport(ctx context.Context, q db.Querier, run *Run, report 
 		   verification_run_attempts.workflow_name = EXCLUDED.workflow_name AND
 		   verification_run_attempts.workflow_namespace = EXCLUDED.workflow_namespace AND
 		   verification_run_attempts.cluster_id = EXCLUDED.cluster_id)`,
-		run.ID, report.Attempt, report.Workflow.Name, report.Workflow.Namespace, report.Workflow.Uid, mutation.clusterID,
+		run.ID, run.OrgID, report.Attempt, report.Workflow.Name, report.Workflow.Namespace, report.Workflow.Uid, mutation.clusterID,
 		report.RenderFingerprint, mutation.outcomeDigest, outcome, mutation.status, mutation.message,
 		mutation.startedAt, mutation.finishedAt, mutation.observedAt, mutation.expiresAt, mutation.linksExpireAt)
 	if err != nil {

@@ -433,7 +433,7 @@ func (s *Service) List(ctx context.Context, orgID, clusterID string, teamIDs []s
 	items := map[string]bool{}
 	var filtered []*types.ClusterAddon
 	for _, a := range rows {
-		if a.ClusterID == "*" && !matchSelector(a.ClusterSelector, clusterLabels) {
+		if a.IsFleet() && !matchSelector(a.ClusterSelector, clusterLabels) {
 			continue // fleet addon not targeting this cluster
 		}
 		ok, err := visible(a)

@@ -162,7 +162,7 @@ func (s *Service) applyAddonAppStatus(ctx context.Context, orgID, clusterID, add
 	if err != nil {
 		return false, nil
 	}
-	if addon.ClusterID != "*" && addon.ClusterID != clusterID {
+	if !addon.IsFleet() && addon.ClusterID != clusterID {
 		return false, nil
 	}
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {

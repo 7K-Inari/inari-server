@@ -918,14 +918,24 @@ type KustomizeSource struct {
 	Overlays []string `json:"overlays,omitempty"`
 }
 
-// ClusterAddon is one addon on one cluster (or a fleet-wide row with
-// ClusterID="*" for ApplicationSet deploy mode). Discovered rows come from
-// the agent's addon scanner; adopted/managed rows are rendered into RepoID
-// and synced by ArgoCD.
+// AddonScope identifies whether an addon row targets one cluster or a fleet.
+type AddonScope string
+
+const (
+	AddonScopeFleet   AddonScope = "fleet"
+	AddonScopeCluster AddonScope = "cluster"
+)
+
+// ClusterAddon is one addon on one cluster or an explicit fleet-wide row.
+// ClusterID="*" remains the domain/API projection for fleet rows; PostgreSQL
+// stores scope=fleet and cluster_id=NULL instead of the sentinel. Discovered
+// rows come from the agent's addon scanner; adopted/managed rows are rendered
+// into RepoID and synced by ArgoCD.
 type ClusterAddon struct {
 	ID          string           `json:"id"`
 	OrgID       string           `json:"orgId"`
-	ClusterID   string           `json:"clusterId"` // '*' for fleet rows
+	Scope       AddonScope       `json:"scope"`
+	ClusterID   string           `json:"clusterId"` // '*' for fleet rows at the domain/API boundary
 	CatalogItem string           `json:"catalogItem"`
 	State       AddonState       `json:"state"`
 	DeployMode  AddonDeployMode  `json:"deployMode"`
@@ -957,6 +967,12 @@ type ClusterAddon struct {
 	DiscoveredMeta json.RawMessage `json:"discoveredMeta,omitempty"`
 	CreatedAt      time.Time       `json:"createdAt"`
 	UpdatedAt      time.Time       `json:"updatedAt"`
+}
+
+// IsFleet reports whether the row has fleet semantics, including legacy
+// in-memory fixtures that predate the explicit Scope field.
+func (a *ClusterAddon) IsFleet() bool {
+	return a != nil && (a.Scope == AddonScopeFleet || (a.Scope == "" && a.ClusterID == "*"))
 }
 
 // GitProviderStatus reports the health of a tenant's git provider auth.

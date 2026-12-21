@@ -151,8 +151,8 @@ func (s *Store) ClearDefault(ctx context.Context, q db.Querier, orgID, capabilit
 }
 
 func (s *Store) SetGrant(ctx context.Context, q db.Querier, grant *Grant) error {
-	const sql = `INSERT INTO resource_target_grants (target_id, team_id, relation, created_by)
-		VALUES ($1,$2,$3,$4)
+	const sql = `INSERT INTO resource_target_grants (target_id, org_id, team_id, relation, created_by)
+		SELECT id, org_id, $2, $3, $4 FROM resource_targets WHERE id = $1
 		ON CONFLICT (target_id, team_id) DO UPDATE SET relation=EXCLUDED.relation, updated_at=now()
 		RETURNING created_at, updated_at`
 	return q.QueryRow(ctx, sql, grant.TargetID, grant.TeamID, grant.Relation, grant.CreatedBy).

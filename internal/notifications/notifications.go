@@ -198,8 +198,10 @@ func scanDelivery(row interface{ Scan(...any) error }) (*types.NotificationDeliv
 
 // InsertDelivery records a delivery attempt (attempts is incremented).
 func (s *Store) InsertDelivery(ctx context.Context, q db.Querier, d *types.NotificationDelivery) error {
-	const sql = `INSERT INTO notification_deliveries (endpoint_id, event_type, payload, status, attempts, last_error, delivered_at, outbox_event_id)
-	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING ` + deliveryCols
+	const sql = `INSERT INTO notification_deliveries (endpoint_id, org_id, event_type, payload, status, attempts, last_error, delivered_at, outbox_event_id)
+	             SELECT e.id, e.org_id, $2, $3, $4, $5, $6, $7, $8
+	             FROM notification_endpoints e WHERE e.id = $1
+	             ON CONFLICT DO NOTHING RETURNING ` + deliveryCols
 	out, err := scanDelivery(q.QueryRow(ctx, sql, d.EndpointID, d.EventType, d.Payload, d.Status, d.Attempts, d.LastError, d.DeliveredAt, d.OutboxEventID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // exact outbox replay already has this endpoint delivery.

@@ -104,7 +104,7 @@ func itSeedRequest(t *testing.T, database *db.DB, orgID, itemID, action, request
 	var id string
 	err := database.Pool.QueryRow(context.Background(),
 		`INSERT INTO approval_requests (org_id, item_id, version, cluster_id, spec, requester, action, name, expires_at)
-		 VALUES ($1, NULLIF($2, ''), '', '', '{}', $3, $4, 'req', $5) RETURNING id`,
+		 VALUES ($1, NULLIF($2, ''), '', NULL, '{}', $3, $4, 'req', $5) RETURNING id`,
 		orgID, itemID, requester, action, time.Now().Add(time.Hour)).Scan(&id)
 	if err != nil {
 		t.Fatal(err)

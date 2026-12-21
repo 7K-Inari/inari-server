@@ -65,16 +65,32 @@ func (itItems) GetItemByID(context.Context, string) (*types.CatalogItem, error) 
 
 type itWiring struct {
 	wired, unwired int
+	database       *db.DB
 }
 
-func (w *itWiring) WireZone(_ context.Context, z *types.TenantZone, roleARN string) (*WiringResult, error) {
+func (w *itWiring) WireZone(ctx context.Context, z *types.TenantZone, roleARN string) (*WiringResult, error) {
 	w.wired++
 	if roleARN == "" {
 		return nil, errors.New("role ARN must come from trust bootstrap")
 	}
+	orgID := "org:" + z.Slug
+	clusterID := "cluster:" + z.Slug
+	accountID := "ca:" + z.Slug
+	if _, err := w.database.Pool.Exec(ctx, `INSERT INTO organizations (id,slug,display_name,keycloak_org_id)
+		VALUES ($1,$1,$1,$2) ON CONFLICT (id) DO NOTHING`, orgID, "kc-"+z.Slug); err != nil {
+		return nil, err
+	}
+	if _, err := w.database.Pool.Exec(ctx, `INSERT INTO cloud_accounts (id,org_id,account_id,role_arn)
+		VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING`, accountID, orgID, z.AWSAccountID, roleARN); err != nil {
+		return nil, err
+	}
+	if _, err := w.database.Pool.Exec(ctx, `INSERT INTO clusters (id,org_id,name)
+		VALUES ($1,$2,'kind') ON CONFLICT (id) DO NOTHING`, clusterID, orgID); err != nil {
+		return nil, err
+	}
 	return &WiringResult{
-		OrgID: "org:" + z.Slug, KeycloakOrgID: "kc-" + z.Slug,
-		ClusterID: "cluster:" + z.Slug, CloudAccountID: "ca:" + z.Slug,
+		OrgID: orgID, KeycloakOrgID: "kc-" + z.Slug,
+		ClusterID: clusterID, CloudAccountID: accountID,
 		GitRepo: z.Slug + "-inari-state",
 	}, nil
 }
@@ -119,7 +135,7 @@ func newITFixture(t *testing.T, approvalRequired bool) *itFixture {
 	auditStore := audit.NewStore()
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, itRoles{}, itItems{})
 	aws := NewFakeOrganizations()
-	wiring := &itWiring{}
+	wiring := &itWiring{database: database}
 	clusters := &itClusters{}
 	env := &Env{
 		AWS: aws, Bootstrap: NewFakeTrustBootstrap(), Prov: NewFakeProvisioner(),

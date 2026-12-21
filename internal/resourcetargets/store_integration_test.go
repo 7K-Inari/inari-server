@@ -28,6 +28,10 @@ func setupStore(t *testing.T) (*db.DB, context.Context, string, string) {
 		VALUES ('org:store', 'store', 'Store', 'kc-store'), ('org:other', 'other', 'Other', 'kc-other')`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO clusters (id, org_id, name)
+		VALUES ('cluster:store', 'org:store', 'store')`); err != nil {
+		t.Fatal(err)
+	}
 	var roleID, teamID string
 	if err := database.Pool.QueryRow(ctx, `INSERT INTO roles (org_id, name, display_name, permissions)
 		VALUES ('org:store', 'custom', 'Custom', '["tenant.read","deployments.create"]') RETURNING id`).Scan(&roleID); err != nil {
@@ -151,6 +155,10 @@ func TestStoreListAllQualifiesColumnsAndFiltersDeletingOrganizations(t *testing.
 	}
 	other := testTarget("target-other")
 	other.OrgID = "org:other"
+	other.ResourceRef.ID = "cluster:other"
+	if _, err := database.Pool.Exec(ctx, "INSERT INTO clusters (id, org_id, name) VALUES ('cluster:other', 'org:other', 'other')"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Create(ctx, database.Pool, other); err != nil {
 		t.Fatal(err)
 	}

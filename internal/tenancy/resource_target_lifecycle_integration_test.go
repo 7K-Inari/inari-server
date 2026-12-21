@@ -34,13 +34,17 @@ func TestTeamDeletionSnapshotsExactTargetGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO clusters (id, org_id, name)
+		VALUES ('cluster:1', $1, 'kind')`, org.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.Pool.Exec(ctx, `INSERT INTO resource_targets
 		(id, org_id, name, resource_kind, resource_id, capability) VALUES
 		('rt-team-delete', $1, 'shared', 'cluster', 'cluster:1', 'deployment.cluster')`, org.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `INSERT INTO resource_target_grants (target_id, team_id, relation)
-		VALUES ('rt-team-delete', $1, 'view')`, team.ID); err != nil {
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO resource_target_grants (target_id, org_id, team_id, relation)
+		VALUES ('rt-team-delete', $1, $2, 'view')`, org.ID, team.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", "temporary"); err != nil {
@@ -73,13 +77,17 @@ func TestTenantDeletionSnapshotIncludesExactTargetGrant(t *testing.T) {
 	if err != nil || len(teams) == 0 {
 		t.Fatalf("teams = %v, %v", teams, err)
 	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO clusters (id, org_id, name)
+		VALUES ('cluster:1', $1, 'kind')`, org.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.Pool.Exec(ctx, `INSERT INTO resource_targets
 		(id, org_id, name, resource_kind, resource_id, capability) VALUES
 		('rt-tenant-delete', $1, 'shared', 'cluster', 'cluster:1', 'monitoring.grafana')`, org.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `INSERT INTO resource_target_grants (target_id, team_id, relation)
-		VALUES ('rt-tenant-delete', $1, 'provision')`, teams[0].ID); err != nil {
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO resource_target_grants (target_id, org_id, team_id, relation)
+		VALUES ('rt-tenant-delete', $1, $2, 'provision')`, org.ID, teams[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.DeleteTenant(ctx, "user-1", "acme", false, ""); err != nil {

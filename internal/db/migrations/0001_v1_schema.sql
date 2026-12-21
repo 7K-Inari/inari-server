@@ -695,9 +695,7 @@ CREATE TABLE rollout_targets (
     CONSTRAINT rollout_targets_rollout_org_fkey FOREIGN KEY (rollout_id, org_id)
         REFERENCES rollouts(id, org_id) ON DELETE CASCADE,
     CONSTRAINT rollout_targets_cluster_org_fkey FOREIGN KEY (cluster_id, org_id)
-        REFERENCES clusters(id, org_id) ON DELETE CASCADE,
-    CONSTRAINT rollout_targets_command_cluster_fkey FOREIGN KEY (command_id, cluster_id)
-        REFERENCES agent_commands(id, cluster_id) ON DELETE SET NULL (command_id)
+        REFERENCES clusters(id, org_id) ON DELETE CASCADE
 );
 
 CREATE INDEX rollout_targets_rollout_idx ON rollout_targets (rollout_id, stage);

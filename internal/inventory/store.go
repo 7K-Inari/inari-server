@@ -928,7 +928,7 @@ func (s *Store) ListGitRepoInstances(ctx context.Context, q db.Querier, orgID, r
 
 // ListGitRepoAddons returns the addons referencing the repo directly.
 func (s *Store) ListGitRepoAddons(ctx context.Context, q db.Querier, orgID, repoID string) ([]GitRepoAddonRef, error) {
-	rows, err := q.Query(ctx, `SELECT id, cluster_id, repo_path, argocd_app, deploy_mode
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(cluster_id, '*'), repo_path, argocd_app, deploy_mode
 		FROM cluster_addons WHERE org_id = $1 AND repo_id = $2 ORDER BY id`, orgID, repoID)
 	if err != nil {
 		return nil, err
@@ -948,19 +948,70 @@ func (s *Store) ListGitRepoAddons(ctx context.Context, q db.Querier, orgID, repo
 // ---------------------------------------------------------------------------
 // Cluster addons (Feature C schema)
 
-const clusterAddonCols = `id, org_id, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
+// normalizeClusterAddon applies the current scope/deploy defaults and returns
+// the nullable cluster reference persisted in PostgreSQL. The public '*' fleet
+// projection never reaches storage.
+func normalizeClusterAddon(a *types.ClusterAddon) (*string, error) {
+	scope := a.Scope
+	if scope == "" {
+		if a.ClusterID == "*" || a.DeployMode == types.AddonDeployModeApplicationSet {
+			scope = types.AddonScopeFleet
+		} else {
+			scope = types.AddonScopeCluster
+		}
+	}
+	if a.DeployMode == "" {
+		if scope == types.AddonScopeFleet {
+			a.DeployMode = types.AddonDeployModeApplicationSet
+		} else {
+			a.DeployMode = types.AddonDeployModeApplication
+		}
+	}
+	switch scope {
+	case types.AddonScopeFleet:
+		if (a.ClusterID != "" && a.ClusterID != "*") || a.DeployMode != types.AddonDeployModeApplicationSet {
+			return nil, fmt.Errorf("inventory: fleet addon requires applicationset mode and no cluster")
+		}
+		a.Scope = scope
+		a.ClusterID = "*"
+		return nil, nil
+	case types.AddonScopeCluster:
+		if a.ClusterID == "" || a.ClusterID == "*" || a.DeployMode != types.AddonDeployModeApplication {
+			return nil, fmt.Errorf("inventory: cluster addon requires application mode and a cluster")
+		}
+		a.Scope = scope
+		clusterID := a.ClusterID
+		return &clusterID, nil
+	default:
+		return nil, fmt.Errorf("inventory: unsupported addon scope %q", scope)
+	}
+}
+
+func addonConflictTarget(scope types.AddonScope) string {
+	if scope == types.AddonScopeFleet {
+		return "(org_id, catalog_item) WHERE scope = 'fleet'"
+	}
+	return "(org_id, cluster_id, catalog_item) WHERE scope = 'cluster'"
+}
+
+const clusterAddonCols = `id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
 	source, chart_version, values, argocd_app, health, sync, discovered_meta,
 	commit_sha, pr_url, prune_enabled, namespace, cluster_selector, created_at, updated_at`
 
 func scanClusterAddon(row pgx.Row) (*types.ClusterAddon, error) {
 	var a types.ClusterAddon
-	var repoID *string
+	var clusterID, repoID *string
 	var source, selector []byte
-	err := row.Scan(&a.ID, &a.OrgID, &a.ClusterID, &a.CatalogItem, &a.State, &a.DeployMode,
+	err := row.Scan(&a.ID, &a.OrgID, &a.Scope, &clusterID, &a.CatalogItem, &a.State, &a.DeployMode,
 		&repoID, &a.RepoPath, &source, &a.ChartVersion, &a.Values, &a.ArgoCDApp, &a.Health, &a.Sync,
 		&a.DiscoveredMeta, &a.CommitSHA, &a.PRURL, &a.PruneEnabled, &a.Namespace, &selector, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if a.IsFleet() {
+		a.ClusterID = "*"
+	} else if clusterID != nil {
+		a.ClusterID = *clusterID
 	}
 	if repoID != nil {
 		a.RepoID = *repoID
@@ -985,7 +1036,7 @@ func (s *Store) ListClusterAddons(ctx context.Context, q db.Querier, orgID, clus
 	args := []any{orgID}
 	if clusterID != "" {
 		args = append(args, clusterID)
-		sql += fmt.Sprintf(` AND (cluster_id = $%d OR cluster_id = '*')`, len(args))
+		sql += fmt.Sprintf(` AND (cluster_id = $%d OR scope = 'fleet')`, len(args))
 	}
 	sql += ` ORDER BY created_at`
 	rows, err := q.Query(ctx, sql, args...)
@@ -1052,10 +1103,17 @@ func (s *Store) ListClusterBaselineRepos(ctx context.Context, q db.Querier, orgI
 	return out, nil
 }
 
-// GetClusterAddon returns one addon by (cluster, catalog item).
+// GetClusterAddon returns one addon by scope, cluster, and catalog item. The
+// legacy in-memory "*" cluster ID selects the fleet scope only.
 func (s *Store) GetClusterAddon(ctx context.Context, q db.Querier, orgID, clusterID, catalogItem string) (*types.ClusterAddon, error) {
+	predicate := "cluster_id = $2 AND catalog_item = $3"
+	args := []any{orgID, clusterID, catalogItem}
+	if clusterID == "*" {
+		predicate = "scope = 'fleet' AND catalog_item = $2"
+		args = []any{orgID, catalogItem}
+	}
 	a, err := scanClusterAddon(q.QueryRow(ctx, `SELECT `+clusterAddonCols+`
-		FROM cluster_addons WHERE org_id = $1 AND cluster_id = $2 AND catalog_item = $3`, orgID, clusterID, catalogItem))
+		FROM cluster_addons WHERE org_id = $1 AND `+predicate, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAddonNotFound
 	}
@@ -1072,8 +1130,9 @@ func (s *Store) UpsertClusterAddon(ctx context.Context, q db.Querier, a *types.C
 	if a.State == "" {
 		a.State = types.AddonStateDiscovered
 	}
-	if a.DeployMode == "" {
-		a.DeployMode = types.AddonDeployModeApplication
+	clusterID, err := normalizeClusterAddon(a)
+	if err != nil {
+		return err
 	}
 	source, err := json.Marshal(a.Source)
 	if err != nil {
@@ -1093,12 +1152,12 @@ func (s *Store) UpsertClusterAddon(ctx context.Context, q db.Querier, a *types.C
 			return err
 		}
 	}
-	const sql = `INSERT INTO cluster_addons
-		(id, org_id, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
+	const sqlFmt = `INSERT INTO cluster_addons
+		(id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
 		 source, chart_version, values, argocd_app, health, sync, discovered_meta,
 		 commit_sha, pr_url, prune_enabled, namespace, cluster_selector)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-		ON CONFLICT (cluster_id, catalog_item) DO UPDATE SET
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+		ON CONFLICT %s DO UPDATE SET
 		  state = CASE WHEN cluster_addons.state = 'managed' THEN cluster_addons.state ELSE EXCLUDED.state END,
 		  deploy_mode = EXCLUDED.deploy_mode,
 		  repo_id = COALESCE(EXCLUDED.repo_id, cluster_addons.repo_id),
@@ -1116,7 +1175,8 @@ func (s *Store) UpsertClusterAddon(ctx context.Context, q db.Querier, a *types.C
 		  namespace = CASE WHEN EXCLUDED.namespace = '' THEN cluster_addons.namespace ELSE EXCLUDED.namespace END,
 		  cluster_selector = COALESCE(EXCLUDED.cluster_selector, cluster_addons.cluster_selector),
 		  updated_at = now()`
-	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.ClusterID, a.CatalogItem, a.State, a.DeployMode,
+	sql := fmt.Sprintf(sqlFmt, addonConflictTarget(a.Scope))
+	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.Scope, clusterID, a.CatalogItem, a.State, a.DeployMode,
 		repoID, a.RepoPath, source, a.ChartVersion, values, a.ArgoCDApp, a.Health, a.Sync, a.DiscoveredMeta,
 		a.CommitSHA, a.PRURL, a.PruneEnabled, a.Namespace, selector)
 	return err
@@ -1141,19 +1201,24 @@ func (s *Store) UpsertDiscoveredAddon(ctx context.Context, q db.Querier, a *type
 	if a.ID == "" {
 		a.ID = newULID()
 	}
+	clusterID, err := normalizeClusterAddon(a)
+	if err != nil {
+		return err
+	}
 	source, err := json.Marshal(a.Source)
 	if err != nil {
 		return err
 	}
-	const sql = `INSERT INTO cluster_addons
-		(id, org_id, cluster_id, catalog_item, state, deploy_mode, source, chart_version, discovered_meta)
-		VALUES ($1,$2,$3,$4,'discovered','application',$5,$6,$7)
-		ON CONFLICT (cluster_id, catalog_item) DO UPDATE SET
+	const sqlFmt = `INSERT INTO cluster_addons
+		(id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, source, chart_version, discovered_meta)
+		VALUES ($1,$2,$3,$4,$5,'discovered','application',$6,$7,$8)
+		ON CONFLICT %s DO UPDATE SET
 		  discovered_meta = EXCLUDED.discovered_meta,
 		  chart_version = CASE WHEN EXCLUDED.chart_version = '' THEN cluster_addons.chart_version ELSE EXCLUDED.chart_version END,
 		  updated_at = now()
 		WHERE cluster_addons.state = 'discovered'`
-	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.ClusterID, a.CatalogItem, source, a.ChartVersion, a.DiscoveredMeta)
+	sql := fmt.Sprintf(sqlFmt, addonConflictTarget(a.Scope))
+	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.Scope, clusterID, a.CatalogItem, source, a.ChartVersion, a.DiscoveredMeta)
 	return err
 }
 
@@ -1209,7 +1274,7 @@ func (s *Store) BaselineRepoSelector(ctx context.Context, q db.Querier, orgID, c
 // flow can merge the scan evidence into the fleet row.
 func (s *Store) AbsorbDiscoveredAddons(ctx context.Context, q db.Querier, orgID, catalogItem string) ([]json.RawMessage, error) {
 	rows, err := q.Query(ctx, `DELETE FROM cluster_addons
-		WHERE org_id = $1 AND catalog_item = $2 AND state = 'discovered' AND cluster_id <> '*'
+		WHERE org_id = $1 AND catalog_item = $2 AND state = 'discovered' AND scope = 'cluster'
 		RETURNING discovered_meta`, orgID, catalogItem)
 	if err != nil {
 		return nil, err
@@ -1241,17 +1306,22 @@ func (s *Store) AbsorbDiscoveredAddons(ctx context.Context, q db.Querier, orgID,
 //
 // inserted tells the release path whether the row pre-existed.
 func (s *Store) ClaimClusterAddonForAdoption(ctx context.Context, q db.Querier, a *types.ClusterAddon) (id string, meta json.RawMessage, inserted, ok bool, err error) {
+	clusterID, err := normalizeClusterAddon(a)
+	if err != nil {
+		return "", nil, false, false, err
+	}
 	source, err := json.Marshal(a.Source)
 	if err != nil {
 		return "", nil, false, false, err
 	}
-	const sql = `INSERT INTO cluster_addons (id, org_id, cluster_id, catalog_item, state, deploy_mode, source)
-		VALUES ($1,$2,$3,$4,'adopting',$5,$6)
-		ON CONFLICT (cluster_id, catalog_item) DO UPDATE SET state = 'adopting', updated_at = now()
+	const sqlFmt = `INSERT INTO cluster_addons (id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, source)
+		VALUES ($1,$2,$3,$4,$5,'adopting',$6,$7)
+		ON CONFLICT %s DO UPDATE SET state = 'adopting', updated_at = now()
 		WHERE cluster_addons.state = 'discovered'
 		   OR (cluster_addons.state = 'adopting' AND cluster_addons.updated_at < now() - interval '10 minutes')
 		RETURNING id, discovered_meta, (xmax = 0)`
-	err = q.QueryRow(ctx, sql, a.ID, a.OrgID, a.ClusterID, a.CatalogItem, a.DeployMode, source).
+	sql := fmt.Sprintf(sqlFmt, addonConflictTarget(a.Scope))
+	err = q.QueryRow(ctx, sql, a.ID, a.OrgID, a.Scope, clusterID, a.CatalogItem, a.DeployMode, source).
 		Scan(&id, &meta, &inserted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, false, false, nil

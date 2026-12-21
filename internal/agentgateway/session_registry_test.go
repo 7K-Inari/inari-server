@@ -8,7 +8,9 @@ import (
 	"time"
 
 	agentv1 "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -92,6 +94,75 @@ func TestUnregisterStaleHandleKeepsCurrent(t *testing.T) {
 	gw.sessionsMu.Unlock()
 	if current != h2 {
 		t.Fatal("stale unregister must not remove the current session")
+	}
+}
+
+type recordingRenewStore struct {
+	sessionStore
+	calls   int
+	ids     []string
+	renewed []agentSession
+}
+
+func (s *recordingRenewStore) RenewOwned(_ context.Context, _ string, ids []string, _ time.Duration) ([]agentSession, error) {
+	s.calls++
+	s.ids = append([]string(nil), ids...)
+	return s.renewed, nil
+}
+
+func TestRenewSessionsUsesOneSetBasedCallAndDrainsLostGeneration(t *testing.T) {
+	store := &recordingRenewStore{}
+	gw := &Gateway{sessionStore: store, cfg: Config{InstanceID: "pod-a", SessionTTL: time.Minute}}
+	h1 := gw.registerSession("cluster:a", func() {})
+	h2 := gw.registerSession("cluster:b", func() {})
+	store.renewed = []agentSession{{SessionID: h2.id}}
+	gw.renewSessions(context.Background())
+	if store.calls != 1 || len(store.ids) != 2 {
+		t.Fatalf("renewal calls/IDs = %d/%d, want one call for two sessions", store.calls, len(store.ids))
+	}
+	select {
+	case <-h1.done:
+	default:
+		t.Fatal("generation omitted from RETURNING was not drained")
+	}
+	select {
+	case <-h2.done:
+		t.Fatal("renewed generation was drained")
+	default:
+	}
+}
+
+type lateRunStore struct{ sessionStore }
+
+func (lateRunStore) ReleaseOwnedBatch(context.Context, string, []string) error { return nil }
+
+func TestRunAfterCompletedShutdownDoesNotRestartGateway(t *testing.T) {
+	// pgxpool.New is lazy: the loopback-only pool lets the broken path start
+	// its listener without Docker, while the fixed path never starts anything.
+	pool, err := pgxpool.New(context.Background(), "postgres://127.0.0.1:1/postgres?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	gw := &Gateway{
+		db:            &db.DB{Pool: pool},
+		sessionStore:  lateRunStore{},
+		cfg:           (&Config{}).withDefaults(),
+		accepting:     true,
+		listenerReady: make(chan struct{}),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := gw.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gw.Run(context.Background())
+	if gw.runCancel != nil {
+		gw.runCancel()
+		if err := waitForWG(ctx, &gw.runWG); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("Run restarted gateway listener/renewal after Shutdown completed")
 	}
 }
 

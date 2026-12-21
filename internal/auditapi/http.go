@@ -65,9 +65,19 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		OperationID: "listAuditEvents",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/tenants/{org}/audit-events",
-		Summary:     "List org audit events, newest first (filterable by action and actor)",
+		Summary:     "List org audit events, newest first (filterable by actor, action, objectType, and time)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.list)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "exportAuditEvents",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/tenants/{org}/audit-events/export",
+		Summary:     "Org audit events as CSV (same filters as the canonical list)",
+		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+	}, h.exportCSV)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listAuditLog",
@@ -192,10 +202,13 @@ func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*typ
 }
 
 type listEventsInput struct {
-	Org    string `path:"org"`
-	Action string `query:"action" doc:"Exact action filter, e.g. cluster.created"`
-	Actor  string `query:"actor" doc:"Exact actor (subject) filter"`
-	Limit  int    `query:"limit" doc:"Max events to return (default 100, max 500)"`
+	Org        string `path:"org"`
+	Action     string `query:"action" doc:"Exact action filter, e.g. cluster.created"`
+	Actor      string `query:"actor" doc:"Exact actor (subject) filter"`
+	ObjectType string `query:"objectType" doc:"Exact object type filter"`
+	From       string `query:"from" doc:"Inclusive RFC3339 created-at lower bound"`
+	To         string `query:"to" doc:"Inclusive RFC3339 created-at upper bound"`
+	Limit      int    `query:"limit" doc:"Max events to return (default 100, max 500)"`
 }
 
 type listEventsOutput struct {
@@ -205,12 +218,15 @@ type listEventsOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *listEventsInput) (*listEventsOutput, error) {
+	if err := normalizeAuditTimestamps(&in.From, &in.To); err != nil {
+		return nil, err
+	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
 	events, err := h.store.ListFiltered(ctx, h.db.Pool, org.ID, audit.EventFilter{
-		Action: in.Action, Actor: in.Actor, Limit: in.Limit,
+		Action: in.Action, Actor: in.Actor, ObjectType: in.ObjectType, From: in.From, To: in.To, Limit: in.Limit,
 	})
 	if err != nil {
 		return nil, err
@@ -254,13 +270,13 @@ var rfc3339Syntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-
 // normalizeAuditTimestamps validates the bounds and converts them to UTC so
 // PostgreSQL accepts every RFC3339 offset. PostgreSQL has no year zero, so
 // non-positive astronomical years use the equivalent BC notation.
-func normalizeAuditTimestamps(in *listAuditUIInput) error {
+func normalizeAuditTimestamps(from, to *string) error {
 	for _, filter := range []struct {
 		name  string
 		value *string
 	}{
-		{name: "from", value: &in.From},
-		{name: "to", value: &in.To},
+		{name: "from", value: from},
+		{name: "to", value: to},
 	} {
 		if *filter.value == "" {
 			continue
@@ -307,7 +323,7 @@ func toUIEvents(slug string, events []types.AuditEvent) []uiAuditEvent {
 }
 
 func (h *Handler) listUI(ctx context.Context, in *listAuditUIInput) (*listAuditUIOutput, error) {
-	if err := normalizeAuditTimestamps(in); err != nil {
+	if err := normalizeAuditTimestamps(&in.From, &in.To); err != nil {
 		return nil, err
 	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
@@ -326,11 +342,11 @@ func (h *Handler) listUI(ctx context.Context, in *listAuditUIInput) (*listAuditU
 }
 
 // exportCSV returns the same events as a text/csv download (raw body).
-func (h *Handler) exportCSV(ctx context.Context, in *listAuditUIInput) (*struct {
+func (h *Handler) exportCSV(ctx context.Context, in *listEventsInput) (*struct {
 	ContentType string `header:"Content-Type"`
 	Body        []byte
 }, error) {
-	if err := normalizeAuditTimestamps(in); err != nil {
+	if err := normalizeAuditTimestamps(&in.From, &in.To); err != nil {
 		return nil, err
 	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)

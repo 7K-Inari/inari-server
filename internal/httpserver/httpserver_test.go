@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ func (s stubReady) Ping(context.Context) error { return s.err }
 
 func newTestServer(t *testing.T, v authn.Validator, ready ReadinessChecker) *httptest.Server {
 	t.Helper()
-	router, api := NewRouter(slog.New(slog.NewTextHandler(nil, nil)), v, ready)
+	router, api := NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), v, ready)
 	huma.Register(api, huma.Operation{
 		OperationID: "whoami",
 		Method:      http.MethodGet,

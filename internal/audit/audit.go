@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -37,19 +38,46 @@ func (s *Store) List(ctx context.Context, q db.Querier, orgID string, limit int)
 	return s.ListFiltered(ctx, q, orgID, EventFilter{Limit: limit})
 }
 
+// EventCursor identifies the last row returned by a newest-first audit page.
+// UUID ascending breaks ties within one created_at timestamp.
+type EventCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// EventPage is one bounded audit page. Next is nil when no further row exists.
+type EventPage struct {
+	Events []types.AuditEvent
+	Next   *EventCursor
+}
+
 // EventFilter narrows an audit listing; empty fields match everything.
-// From/To are RFC3339 bounds on created_at (inclusive).
+// From/To are RFC3339 bounds on created_at (inclusive). CursorCreatedAt and
+// CursorID continue strictly after the supplied row in created_at DESC, id ASC
+// order. The API validates and binds cursors before constructing this filter.
 type EventFilter struct {
-	Action     string
-	Actor      string
-	ObjectType string
-	From       string
-	To         string
-	Limit      int
+	Action          string
+	Actor           string
+	ObjectType      string
+	From            string
+	To              string
+	Limit           int
+	CursorCreatedAt string
+	CursorID        string
 }
 
 // ListFiltered returns audit events for an org matching f, newest first.
 func (s *Store) ListFiltered(ctx context.Context, q db.Querier, orgID string, f EventFilter) ([]types.AuditEvent, error) {
+	page, err := s.ListFilteredPage(ctx, q, orgID, f)
+	if err != nil {
+		return nil, err
+	}
+	return page.Events, nil
+}
+
+// ListFilteredPage returns one deterministic audit page and a continuation when
+// another row exists. The limit+1 probe avoids empty trailing pages.
+func (s *Store) ListFilteredPage(ctx context.Context, q db.Querier, orgID string, f EventFilter) (EventPage, error) {
 	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 100
@@ -62,21 +90,32 @@ func (s *Store) ListFiltered(ctx context.Context, q db.Querier, orgID string, f 
 	               AND ($4 = '' OR object_type = $4)
 	               AND ($5 = '' OR created_at >= $5::timestamptz)
 	               AND ($6 = '' OR created_at <= $6::timestamptz)
-	             ORDER BY created_at DESC LIMIT $7`
-	rows, err := q.Query(ctx, sql, orgID, f.Action, f.Actor, f.ObjectType, f.From, f.To, limit)
+	               AND ($7 = '' OR created_at < NULLIF($7, '')::timestamptz
+	                    OR (created_at = NULLIF($7, '')::timestamptz AND id > NULLIF($8, '')::uuid))
+	             ORDER BY created_at DESC, id ASC LIMIT $9`
+	rows, err := q.Query(ctx, sql, orgID, f.Action, f.Actor, f.ObjectType, f.From, f.To, f.CursorCreatedAt, f.CursorID, limit+1)
 	if err != nil {
-		return nil, fmt.Errorf("audit: list: %w", err)
+		return EventPage{}, fmt.Errorf("audit: list: %w", err)
 	}
 	defer rows.Close()
-	var out []types.AuditEvent
+	out := make([]types.AuditEvent, 0, limit+1)
 	for rows.Next() {
 		var ev types.AuditEvent
 		if err := rows.Scan(&ev.ID, &ev.OrgID, &ev.Actor, &ev.Impersonator, &ev.Action, &ev.ObjectType, &ev.ObjectID, &ev.Payload, &ev.CreatedAt); err != nil {
-			return nil, err
+			return EventPage{}, err
 		}
 		out = append(out, ev)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return EventPage{}, err
+	}
+	page := EventPage{Events: out}
+	if len(out) > limit {
+		page.Events = out[:limit]
+		last := page.Events[len(page.Events)-1]
+		page.Next = &EventCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+	}
+	return page, nil
 }
 
 // AppendOutbox writes an outbox row inside the same TX as the mutation.

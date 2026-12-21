@@ -355,12 +355,12 @@ func TestBindClusterBaseline(t *testing.T) {
 	}
 }
 
-func TestGitConfigBackCompatProxy(t *testing.T) {
+func TestGitConfigUsesDefaultRegistryRow(t *testing.T) {
 	database, ctx := setupStoreTest(t)
 	seedOrg(t, database, ctx, "org:1", "acme")
 	s := NewStore()
 
-	// Legacy write creates the default repo row.
+	// Config write creates the default registry row.
 	cfg := &types.TenantGitConfig{
 		OrgID: "org:1", Repo: "acme/acme-inari-state",
 		CommitPolicy: types.CommitPolicyDirect, BaseBranch: "main",
@@ -376,7 +376,7 @@ func TestGitConfigBackCompatProxy(t *testing.T) {
 		t.Errorf("unexpected default: %+v", def)
 	}
 
-	// Legacy write updates the default row.
+	// Subsequent config writes update the same default row.
 	cfg.Repo = "acme/acme-state-v2"
 	if err := s.UpsertGitConfig(ctx, database.Pool, cfg); err != nil {
 		t.Fatal(err)
@@ -386,11 +386,7 @@ func TestGitConfigBackCompatProxy(t *testing.T) {
 		t.Errorf("proxy update failed: %+v", def)
 	}
 
-	// Read path: GitConfig.Repo proxies the default repo even if the legacy
-	// column diverges.
-	if _, err := database.Pool.Exec(ctx, `UPDATE tenant_git_configs SET repo = 'acme/stale' WHERE org_id = 'org:1'`); err != nil {
-		t.Fatal(err)
-	}
+	// The effective view always reads repository state from the default row.
 	got, err := s.GitConfig(ctx, database.Pool, "org:1")
 	if err != nil {
 		t.Fatal(err)
@@ -399,8 +395,7 @@ func TestGitConfigBackCompatProxy(t *testing.T) {
 		t.Errorf("read proxy = %q, want default repo", got.Repo)
 	}
 
-	// Policy/branch proxy too: a PATCH on the git-repos API (which updates
-	// only the registry row) must not leave the legacy view stale.
+	// Policy/branch changes on the registry row are visible immediately.
 	if _, err := database.Pool.Exec(ctx, `UPDATE tenant_git_repos SET commit_policy = 'pull_request', base_branch = 'trunk'
 		WHERE org_id = 'org:1' AND is_default`); err != nil {
 		t.Fatal(err)
@@ -414,14 +409,7 @@ func TestGitConfigBackCompatProxy(t *testing.T) {
 	}
 }
 
-func TestMigrationBackfill(t *testing.T) {
-	// A database migrated from scratch runs 0033's backfill over any
-	// pre-existing tenant_git_configs rows. Seed via the legacy table before
-	// the registry exists is impossible on a fresh DB (migrations run to
-	// latest), so instead verify the backfill INSERT shape: a legacy write
-	// through UpsertGitConfig plus a manual replay of the backfill statement
-	// must not conflict (idempotent path is the store's, tested above).
-	// Here we assert the schema invariants directly.
+func TestDefaultRepoIndex(t *testing.T) {
 	database, ctx := setupStoreTest(t)
 	seedOrg(t, database, ctx, "org:1", "acme")
 
@@ -556,7 +544,7 @@ func TestGitRepoRefCounts(t *testing.T) {
 	// An instance on the bound cluster attributes to the repo.
 	inst := &types.ResourceInstance{
 		ID: "inst-1", OrgID: "org:1", ClusterID: clusterID, CatalogItemID: "platform:cert-manager",
-		Version: "v1", Spec: json.RawMessage(`{}`), State: "running", ManagementMode: "adopt",
+		Version: "v1", Spec: json.RawMessage(`{}`), State: "running", ManagementMode: "adopt", RepoID: repo.ID,
 	}
 	if err := s.Create(ctx, database.Pool, inst); err != nil {
 		t.Fatal(err)

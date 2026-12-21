@@ -18,7 +18,7 @@ A real stage/prod binding requires all of:
 4. Current deployment target `use` entitlement and target/environment revision.
 5. Signed evidence with `evidenceScope=application`, `appEvidenceEligible=true`, `fixtureOnly=false`, and the requested profile in `executableProfiles`.
 
-`fixtureOnly=true`, fixture scope, explicit application ineligibility, partial eligibility, and missing eligibility fail closed. Legacy v1.0.0 metadata is never interpreted as eligible. The only legacy exception is an exact signed, artifact-bound digest with an exact signed app Runtime binding and explicit platform development/CI policy; it is non-production/non-evidence, produces `legacy_eligibility_exception` preview/audit records, and cannot satisfy observability readiness or promotion.
+`fixtureOnly=true`, fixture scope, explicit application ineligibility, partial eligibility, and missing eligibility fail closed in development, staging, and production. Legacy v1.0.0 metadata is never interpreted as eligible, and no development exception, warning, persistence field, or bypass remains. Only complete signed application-eligible evidence can authorize a real-environment run.
 
 ## Platform guardrails
 

@@ -105,8 +105,7 @@ func TestQANilKeyRef(t *testing.T) {
 	}
 }
 
-// QA: same nil-KeyRef probe against the legacy config path (pre-existing
-// pattern, but the new syncDefaultRepoFromConfig doubles the exposure).
+// QA: nil-KeyRef rejection through the effective config/default-repo write.
 func TestQANilKeyRefConfig(t *testing.T) {
 	database, ctx := setupStoreTest(t)
 	seedOrg(t, database, ctx, "org:1", "acme")
@@ -292,55 +291,42 @@ func TestQADeleteRepoNullsRefs(t *testing.T) {
 	}
 }
 
-// QA: replay migration 0033's backfill statement against a synthetic
-// pre-migration state (legacy config rows present, registry empty) and
-// verify the resulting default rows — including the BYO app carry-over.
-func TestQABackfillReplay(t *testing.T) {
+// QA: the effective config writes and reads one registry row, including its
+// BYO credential reference, with no legacy mirror or backfill.
+func TestQAGitConfigCarriesBYOApp(t *testing.T) {
 	database, ctx := setupStoreTest(t)
 	seedOrg(t, database, ctx, "org:1", "acme")
 	seedOrg(t, database, ctx, "org:2", "empty")
-
-	// Legacy rows: org:1 has a config with a BYO app; org:2 has none.
-	if _, err := database.Pool.Exec(ctx, `INSERT INTO tenant_git_configs
-		(org_id, repo, commit_policy, base_branch, github_app_id, github_app_installation_id,
-		 github_app_key_secret, github_app_key_key)
-		VALUES ('org:1', 'acme/acme-inari-state', 'pull_request', 'main', 11, 22, 'eso/key', 'private-key.pem')`); err != nil {
+	s := NewStore()
+	cfg := &types.TenantGitConfig{
+		OrgID: "org:1", Repo: "acme/acme-inari-state",
+		CommitPolicy: types.CommitPolicyPullRequest, BaseBranch: "main",
+		GitHubApp: &types.GitHubAppConfig{
+			AppID: 11, InstallationID: 22,
+			KeyRef: &types.GitHubAppSecretRef{Namespace: "eso", SecretName: "key", Key: "private-key.pem"},
+		},
+	}
+	if err := s.UpsertGitConfig(ctx, database.Pool, cfg); err != nil {
 		t.Fatal(err)
 	}
-
-	// Exact backfill statement from 0033_tenant_git_repos.sql.
-	if _, err := database.Pool.Exec(ctx, `INSERT INTO tenant_git_repos (id, org_id, name, repo, provider, scope, commit_policy, base_branch, is_default,
-		github_app_id, github_app_installation_id, github_app_key_secret, github_app_key_key, github_app_api_base)
-		SELECT lower(substr(md5(random()::text || clock_timestamp()::text), 1, 26)),
-		       org_id, 'baseline', repo, 'github', 'platform', commit_policy, base_branch, TRUE,
-		       github_app_id, github_app_installation_id, github_app_key_secret,
-		       github_app_key_key, github_app_api_base
-		FROM tenant_git_configs`); err != nil {
-		t.Fatalf("backfill replay: %v", err)
-	}
-
-	s := NewStore()
 	def, err := s.GetDefaultGitRepo(ctx, database.Pool, "org:1")
 	if err != nil {
-		t.Fatalf("backfilled default: %v", err)
+		t.Fatal(err)
 	}
 	if def.Name != "baseline" || def.Scope != types.GitRepoScopePlatform ||
 		def.CommitPolicy != types.CommitPolicyPullRequest || !def.IsDefault {
-		t.Errorf("bad backfill: %+v", def)
+		t.Errorf("bad default: %+v", def)
 	}
 	if def.GitHubApp == nil || def.GitHubApp.AppID != 11 || def.GitHubApp.InstallationID != 22 ||
 		def.GitHubApp.KeyRef == nil || def.GitHubApp.KeyRef.Namespace != "eso" ||
 		def.GitHubApp.KeyRef.SecretName != "key" || def.GitHubApp.KeyRef.Key != "private-key.pem" {
-		t.Errorf("BYO app not carried over: %+v", def.GitHubApp)
+		t.Errorf("BYO app not persisted: %+v", def.GitHubApp)
 	}
 	if _, err := s.GetDefaultGitRepo(ctx, database.Pool, "org:2"); !errors.Is(err, ErrRepoNotFound) {
 		t.Errorf("org without config must have no default, got %v", err)
 	}
-
-	// 0034 backfill: a pre-existing cluster binds to the org default.
 	clusterID := seedCluster(t, database, ctx, "org:1", "prod")
-	if _, err := database.Pool.Exec(ctx, `UPDATE clusters c SET baseline_repo_id = r.id
-		FROM tenant_git_repos r WHERE r.org_id = c.org_id AND r.is_default`); err != nil {
+	if err := s.BindClusterBaselineToDefault(ctx, database.Pool, clusterID); err != nil {
 		t.Fatal(err)
 	}
 	var bound string

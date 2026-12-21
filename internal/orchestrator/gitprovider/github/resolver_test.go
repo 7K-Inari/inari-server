@@ -68,7 +68,7 @@ func (f *fakeGitHub) handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(items[start:end])
 			return
 		}
-		// single installation lookup (legacy seed)
+		// Single installation lookup (revocation/invalidation tests).
 		for _, inst := range f.installations {
 			id := inst["id"].(int64)
 			if r.URL.Path == fmt.Sprintf("/app/installations/%d", id) {
@@ -265,42 +265,6 @@ func TestResolverNotInstalledTypedError(t *testing.T) {
 	_, _, _ = r.ForTenant(ctx, gitCfg("org:9", "missing/missing-inari-state"))
 	if n := gh.listCalls.Load(); n != 1 {
 		t.Errorf("list calls = %d, want 1 (negative cache)", n)
-	}
-}
-
-func TestResolverLegacyInstallationSeed(t *testing.T) {
-	gh := &fakeGitHub{installations: []map[string]any{inst(2, "acme")}}
-	r, _ := newTestResolver(t, gh, func(c *ResolverConfig) { c.LegacyInstallationID = 2 })
-	ctx := context.Background()
-	_, info, err := r.ForTenant(ctx, gitCfg("org:1", "acme/acme-inari-state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.InstallationID != 2 {
-		t.Errorf("installation = %d", info.InstallationID)
-	}
-	if n := gh.listCalls.Load(); n != 0 {
-		t.Errorf("list calls = %d, want 0 (legacy seed)", n)
-	}
-}
-
-func TestResolverLegacySeedRetriesAfterFailure(t *testing.T) {
-	gh := &fakeGitHub{installations: []map[string]any{inst(2, "acme")}}
-	r, _ := newTestResolver(t, gh, func(c *ResolverConfig) { c.LegacyInstallationID = 2 })
-	// First attempt with an already-cancelled ctx: the seed GET fails and
-	// must NOT latch — the next request retries.
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, _, _ = r.ForTenant(cancelled, gitCfg("org:1", "acme/acme-inari-state"))
-	_, info, err := r.ForTenant(context.Background(), gitCfg("org:1", "acme/acme-inari-state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.InstallationID != 2 {
-		t.Errorf("installation = %d, want 2 (legacy seed retried)", info.InstallationID)
-	}
-	if n := gh.listCalls.Load(); n != 0 {
-		t.Errorf("list calls = %d, want 0 (legacy seed)", n)
 	}
 }
 

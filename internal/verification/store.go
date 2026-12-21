@@ -51,8 +51,8 @@ func (s *Store) InsertRun(ctx context.Context, q db.Querier, run *Run) (bool, er
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	_, err = q.Exec(ctx, `INSERT INTO verification_run_attempts (run_id, attempt, state, message) VALUES ($1,$2,$3,$4)`,
-		run.ID, run.LatestAttempt, run.Status, run.Message)
+	_, err = q.Exec(ctx, `INSERT INTO verification_run_attempts (run_id, org_id, attempt, state, message) VALUES ($1,$2,$3,$4,$5)`,
+		run.ID, run.OrgID, run.LatestAttempt, run.Status, run.Message)
 	if err != nil {
 		return false, fmt.Errorf("insert run attempt: %w", err)
 	}

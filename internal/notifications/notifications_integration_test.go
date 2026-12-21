@@ -31,7 +31,9 @@ func itDB(t *testing.T) *db.DB {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx,
-		`INSERT INTO organizations (id, slug, display_name, keycloak_org_id) VALUES ('org:1','acme','Acme','kc-1')`); err != nil {
+		`INSERT INTO organizations (id, slug, display_name, keycloak_org_id) VALUES ('org:1','acme','Acme','kc-1');
+		INSERT INTO outbox (id, org_id, event_type, payload) VALUES
+		(1,'org:1','approval.requested','{}'),(2,'org:1','approval.requested','{}')`); err != nil {
 		t.Fatal(err)
 	}
 	return database

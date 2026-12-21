@@ -74,7 +74,7 @@ func (s *Service) CreateSuiteRelease(ctx context.Context, actor string, input Su
 		}
 		return s.record(ctx, tx, release.OrgID, actor, "verification.suite_admitted", "verification_suite", release.ID, map[string]any{
 			"orgId": release.OrgID, "suiteDigest": release.SuiteDigest, "contentDigest": release.ContentDigest,
-			"sourceId": release.SourceID, "legacyException": release.LegacyException,
+			"sourceId": release.SourceID,
 		})
 	})
 	return release, err
@@ -254,7 +254,6 @@ func (s *Service) PutGrant(ctx context.Context, actor string, grant *SuiteGrant)
 	preview, err := s.PreviewSuite(ctx, SuiteAdmissionInput{
 		OrgID: grant.OrgID, SourceID: release.SourceID, Descriptor: release.Descriptor,
 		Environment: environment.Environment, Profile: grant.Profile,
-		LegacyNonProductionException: grant.LegacyNonProductionException,
 	})
 	if err != nil {
 		return nil, err
@@ -295,7 +294,7 @@ func (s *Service) PutGrant(ctx context.Context, actor string, grant *SuiteGrant)
 		}
 		return s.record(ctx, tx, grant.OrgID, actor, "verification.grant_updated", "verification_grant", grant.ID, map[string]any{
 			"orgId": grant.OrgID, "suiteDigest": grant.SuiteDigest, "profile": grant.Profile,
-			"grantRevision": grant.Revision, "legacyException": grant.LegacyNonProductionException,
+			"grantRevision":           grant.Revision,
 			"serviceAccountNamespace": grant.ServiceAccountNamespace, "serviceAccountName": grant.ServiceAccountName,
 		})
 	})
@@ -431,7 +430,6 @@ func (s *Service) PreviewPolicy(ctx context.Context, orgID, subject string, poli
 	suitePreview, err := s.PreviewSuite(ctx, SuiteAdmissionInput{
 		OrgID: orgID, SourceID: release.SourceID, Descriptor: release.Descriptor,
 		Environment: environment.Environment, Profile: policy.Binding.Profile,
-		LegacyNonProductionException: grant.LegacyNonProductionException,
 	})
 	if err != nil {
 		return nil, err
@@ -460,9 +458,6 @@ func (s *Service) PreviewPolicy(ctx context.Context, orgID, subject string, poli
 	preview := &PolicyPreview{
 		VerificationPolicy: policy, Environment: environment, Grant: grant, Suite: suitePreview.Release,
 		Gate: s.GateStatus(), WouldCreate: wouldCreate, SideEffectsPerformed: 0,
-	}
-	if grant.LegacyNonProductionException {
-		preview.Warnings = append(preview.Warnings, "legacy_eligibility_exception: non-production/non-evidence only")
 	}
 	return preview, nil
 }

@@ -65,8 +65,8 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 		INSERT INTO memberships (user_id, org_id, role_id) SELECT 'user-1','org:1',id FROM roles WHERE org_id='org:1' AND name='editor';
 		INSERT INTO memberships (user_id, org_id, role_id) SELECT 'user-2','org:1',id FROM roles WHERE org_id='org:1' AND name='operator';
 		INSERT INTO clusters (id, org_id, name, state) VALUES ('cluster-1','org:1','kind-dev','active');
-		INSERT INTO tenant_git_configs (org_id, repo, commit_policy, base_branch)
-		  VALUES ('org:1','inari-dev/acme-inari-state','direct','main');`
+		INSERT INTO tenant_git_repos (id, org_id, name, repo, scope, commit_policy, base_branch, is_default)
+		  VALUES ('baseline-1','org:1','baseline','inari-dev/acme-inari-state','platform','direct','main',true);`
 	if _, err := database.Pool.Exec(ctx, seed); err != nil {
 		t.Fatal(err)
 	}
@@ -79,12 +79,17 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 		t.Fatalf("catalog sync: %v", err)
 	}
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, tenancySvc, catalogSvc)
-	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc)
+	invStore := inventory.NewStore()
+	inventorySvc := inventory.NewService(database, invStore, auditStore, catalogSvc)
 	fake := gitprovider.NewFake()
+	if _, err := fake.EnsureRepo(ctx, "inari-dev/acme-inari-state"); err != nil {
+		t.Fatal(err)
+	}
 	git := gitprovider.StaticResolver{P: fake}
 	queue := &itQueue{}
-	orchSvc := orchestrator.NewService(database, inventory.NewStore(), catalogSvc, itClusters{},
-		approvalsSvc, queue, git, auditStore).WithResourceTargets(targets)
+	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, git)
+	orchSvc := orchestrator.NewService(database, invStore, catalogSvc, itClusters{},
+		approvalsSvc, queue, git, auditStore).WithResourceTargets(targets).WithRepoResolver(repoResolver)
 	resumePermissions := authz.Authorizer(itAuthorizer{allow: true})
 	if len(resumeAuthz) > 0 {
 		resumePermissions = resumeAuthz[0]

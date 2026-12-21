@@ -35,15 +35,6 @@ func (f *fakeTenancy) ListRoles(context.Context, string) ([]types.Role, error) {
 	return f.roles, nil
 }
 
-type fakeGitConfigs struct {
-	cfg *types.TenantGitConfig
-	err error
-}
-
-func (f *fakeGitConfigs) GitConfig(context.Context, string) (*types.TenantGitConfig, error) {
-	return f.cfg, f.err
-}
-
 func event(t *testing.T, evType string, payload any) *types.OutboxEvent {
 	t.Helper()
 	raw, err := json.Marshal(payload)
@@ -54,7 +45,7 @@ func event(t *testing.T, evType string, payload any) *types.OutboxEvent {
 }
 
 func TestHandlerEventTypes(t *testing.T) {
-	h := NewHandler(&fakeTenancy{}, &fakeGitConfigs{}, gitprovider.NewFake(), nil)
+	h := NewHandler(&fakeTenancy{}, gitprovider.NewFake(), nil)
 	got := h.EventTypes()
 	want := map[string]bool{
 		types.EventRBACMappingsUpdated: true,
@@ -82,7 +73,7 @@ func TestHandlerCommitsRenderedRBAC(t *testing.T) {
 		teams: []types.Team{
 			{Name: "admins", RoleID: "r-admin", RoleName: "admin", KeycloakGroupPath: "tenant-acme/admins"},
 		},
-	}, &fakeGitConfigs{}, git, nil)
+	}, git, nil)
 
 	err := h.Handle(context.Background(), event(t, types.EventRBACMappingsUpdated,
 		types.RBACMappingsPayload{OrgID: "org:1"}))
@@ -114,7 +105,7 @@ func TestHandlerRespectsExistingRootApp(t *testing.T) {
 	}
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{}, git, nil)
+	}, git, nil)
 	if err := h.Handle(context.Background(), event(t, types.EventTenantCreated,
 		types.TenantCreatedPayload{OrgID: "org:1", Slug: "acme"})); err != nil {
 		t.Fatal(err)
@@ -142,7 +133,7 @@ func TestHandlerBareFallbackFailsAgainstOwnerQualifiedProvider(t *testing.T) {
 	git := &strictRepoFake{Fake: gitprovider.NewFake()}
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{}, git, nil)
+	}, git, nil)
 	err := h.Handle(context.Background(), event(t, types.EventTenantCreated,
 		types.TenantCreatedPayload{OrgID: "org:1", Slug: "acme"}))
 	if err == nil || !strings.Contains(err.Error(), "want owner/name") {
@@ -154,7 +145,7 @@ func TestHandlerPrefixesStateRepoOrg(t *testing.T) {
 	git := &strictRepoFake{Fake: gitprovider.NewFake()}
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{}, git, nil).WithStateRepoOrg("platform-org")
+	}, git, nil).WithStateRepoOrg("platform-org")
 	if err := h.Handle(context.Background(), event(t, types.EventTenantCreated,
 		types.TenantCreatedPayload{OrgID: "org:1", Slug: "acme"})); err != nil {
 		t.Fatal(err)
@@ -167,13 +158,14 @@ func TestHandlerPrefixesStateRepoOrg(t *testing.T) {
 	}
 }
 
-func TestHandlerUsesTenantGitConfig(t *testing.T) {
+func TestHandlerUsesRegistryDefault(t *testing.T) {
 	git := gitprovider.NewFake()
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{cfg: &types.TenantGitConfig{
-		OrgID: "org:1", Repo: "custom/state", CommitPolicy: types.CommitPolicyDirect, BaseBranch: "trunk",
-	}}, git, nil)
+	}, git, nil).WithGitRepos(&fakeGitRepos{def: &types.TenantGitRepo{
+		ID: "r1", OrgID: "org:1", Name: "baseline", Repo: "custom/state",
+		Scope: types.GitRepoScopePlatform, CommitPolicy: types.CommitPolicyDirect, BaseBranch: "trunk", IsDefault: true,
+	}})
 	if err := h.Handle(context.Background(), event(t, types.EventRBACMappingsUpdated,
 		types.RBACMappingsPayload{OrgID: "org:1"})); err != nil {
 		t.Fatal(err)
@@ -190,9 +182,10 @@ func TestHandlerPullRequestPolicy(t *testing.T) {
 	git := gitprovider.NewFake()
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{cfg: &types.TenantGitConfig{
-		OrgID: "org:1", Repo: "acme-inari-state", CommitPolicy: types.CommitPolicyPullRequest, BaseBranch: "main",
-	}}, git, nil)
+	}, git, nil).WithGitRepos(&fakeGitRepos{def: &types.TenantGitRepo{
+		ID: "r1", OrgID: "org:1", Name: "baseline", Repo: "acme-inari-state",
+		Scope: types.GitRepoScopePlatform, CommitPolicy: types.CommitPolicyPullRequest, BaseBranch: "main", IsDefault: true,
+	}})
 	if err := h.Handle(context.Background(), event(t, types.EventRBACMappingsUpdated,
 		types.RBACMappingsPayload{OrgID: "org:1"})); err != nil {
 		t.Fatal(err)
@@ -207,7 +200,7 @@ func TestHandlerPullRequestPolicy(t *testing.T) {
 
 func TestHandlerSkipsMissingOrg(t *testing.T) {
 	git := gitprovider.NewFake()
-	h := NewHandler(&fakeTenancy{err: tenancy.ErrOrgNotFound}, &fakeGitConfigs{}, git, nil)
+	h := NewHandler(&fakeTenancy{err: tenancy.ErrOrgNotFound}, git, nil)
 	if err := h.Handle(context.Background(), event(t, types.EventTeamDeleted,
 		types.TeamCreatedPayload{OrgID: "org:gone"})); err != nil {
 		t.Fatalf("deleted org must be skipped, not retried: %v", err)
@@ -220,7 +213,7 @@ func TestHandlerSkipsMissingOrg(t *testing.T) {
 func TestHandlerPropagatesGitErrors(t *testing.T) {
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{}, &failGit{Fake: gitprovider.NewFake()}, nil)
+	}, &failGit{Fake: gitprovider.NewFake()}, nil)
 	// A git failure must surface so the dispatcher retries the event.
 	if err := h.Handle(context.Background(), event(t, types.EventRBACMappingsUpdated,
 		types.RBACMappingsPayload{OrgID: "org:1"})); err == nil {
@@ -243,16 +236,13 @@ func (f *fakeGitRepos) ListTeamGitRepos(context.Context, string) ([]*types.Tenan
 	return f.teams, f.err
 }
 
-// TestHandlerPrefersRegistryDefault pins Feature A targeting: when the
-// registry has a default row, its repo/branch/policy win over the legacy
-// git-config projection.
+// TestHandlerPrefersRegistryDefault pins sole-store targeting: the default
+// registry row supplies repo, branch, and policy.
 func TestHandlerPrefersRegistryDefault(t *testing.T) {
 	git := gitprovider.NewFake()
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{cfg: &types.TenantGitConfig{
-		OrgID: "org:1", Repo: "legacy/state", CommitPolicy: types.CommitPolicyDirect, BaseBranch: "main",
-	}}, git, nil).WithGitRepos(&fakeGitRepos{def: &types.TenantGitRepo{
+	}, git, nil).WithGitRepos(&fakeGitRepos{def: &types.TenantGitRepo{
 		ID: "r1", OrgID: "org:1", Name: "baseline", Repo: "registry/baseline",
 		Scope: types.GitRepoScopePlatform, CommitPolicy: types.CommitPolicyDirect, BaseBranch: "trunk",
 		IsDefault: true,
@@ -264,8 +254,8 @@ func TestHandlerPrefersRegistryDefault(t *testing.T) {
 	if files := git.Files("registry/baseline", "trunk"); len(files) == 0 {
 		t.Error("nothing committed to the registry default repo/branch")
 	}
-	if files := git.Files("legacy/state", "main"); len(files) != 0 {
-		t.Errorf("legacy git-config repo must not be written: %v", keys(files))
+	if files := git.Files("acme-inari-state", "main"); len(files) != 0 {
+		t.Errorf("unexpected commit to platform-convention repo: %v", keys(files))
 	}
 }
 
@@ -274,7 +264,7 @@ func TestHandlerRegistryDefaultPullRequest(t *testing.T) {
 	git := gitprovider.NewFake()
 	h := NewHandler(&fakeTenancy{
 		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
-	}, &fakeGitConfigs{}, git, nil).WithGitRepos(&fakeGitRepos{def: &types.TenantGitRepo{
+	}, git, nil).WithGitRepos(&fakeGitRepos{def: &types.TenantGitRepo{
 		ID: "r1", OrgID: "org:1", Name: "baseline", Repo: "acme-inari-state",
 		Scope: types.GitRepoScopePlatform, CommitPolicy: types.CommitPolicyPullRequest, BaseBranch: "main",
 		IsDefault: true,
@@ -300,7 +290,7 @@ func TestHandlerTeamRepoWritesDisabledByDefault(t *testing.T) {
 		teams: []types.Team{
 			{ID: "t1", Name: "team-a", RoleName: "editor", KeycloakGroupPath: "tenant-acme/team-a"},
 		},
-	}, &fakeGitConfigs{}, git, nil).WithGitRepos(&fakeGitRepos{
+	}, git, nil).WithGitRepos(&fakeGitRepos{
 		teams: []*types.TenantGitRepo{{
 			ID: "r2", OrgID: "org:1", Name: "team-a", Repo: "acme/team-a-gitops",
 			Scope: types.GitRepoScopeTeam, TeamID: "t1", CommitPolicy: types.CommitPolicyDirect, BaseBranch: "main",
@@ -325,7 +315,7 @@ func TestHandlerTeamRepoWrites(t *testing.T) {
 			{ID: "t1", Name: "team-a", RoleName: "editor", KeycloakGroupPath: "tenant-acme/team-a"},
 			{ID: "t2", Name: "team-b", RoleName: "viewer", KeycloakGroupPath: "tenant-acme/team-b"},
 		},
-	}, &fakeGitConfigs{}, git, nil).WithGitRepos(&fakeGitRepos{
+	}, git, nil).WithGitRepos(&fakeGitRepos{
 		teams: []*types.TenantGitRepo{{
 			ID: "r2", OrgID: "org:1", Name: "team-a", Repo: "acme/team-a-gitops",
 			Scope: types.GitRepoScopeTeam, TeamID: "t1", CommitPolicy: types.CommitPolicyDirect, BaseBranch: "main",
@@ -375,7 +365,7 @@ func TestHandlerTeamRepoWritesPullRequest(t *testing.T) {
 		teams: []types.Team{
 			{ID: "t1", Name: "team-a", RoleName: "editor", KeycloakGroupPath: "tenant-acme/team-a"},
 		},
-	}, &fakeGitConfigs{}, git, nil).WithGitRepos(&fakeGitRepos{
+	}, git, nil).WithGitRepos(&fakeGitRepos{
 		teams: []*types.TenantGitRepo{{
 			ID: "r2", OrgID: "org:1", Name: "team-a", Repo: "acme/team-a-gitops",
 			Scope: types.GitRepoScopeTeam, TeamID: "t1", CommitPolicy: types.CommitPolicyPullRequest, BaseBranch: "main",
@@ -409,7 +399,7 @@ func TestHandlerTeamRepoWriteFailurePropagates(t *testing.T) {
 		teams: []types.Team{
 			{ID: "t1", Name: "team-a", RoleName: "editor", KeycloakGroupPath: "tenant-acme/team-a"},
 		},
-	}, &fakeGitConfigs{}, git, nil).WithGitRepos(&fakeGitRepos{
+	}, git, nil).WithGitRepos(&fakeGitRepos{
 		teams: []*types.TenantGitRepo{{
 			ID: "r2", OrgID: "org:1", Name: "team-a", Repo: "acme/team-a-gitops",
 			Scope: types.GitRepoScopeTeam, TeamID: "t1", CommitPolicy: types.CommitPolicyDirect, BaseBranch: "main",

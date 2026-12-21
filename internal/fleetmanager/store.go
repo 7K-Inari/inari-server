@@ -135,8 +135,8 @@ func (s *Store) setGateApproval(ctx context.Context, q db.Querier, rolloutID str
 }
 
 func (s *Store) upsertTarget(ctx context.Context, q db.Querier, t *types.RolloutTarget) error {
-	const sql = `INSERT INTO rollout_targets (rollout_id, cluster_id, stage, status, command_id)
-	             VALUES ($1,$2,$3,$4,$5)
+	const sql = `INSERT INTO rollout_targets (rollout_id, org_id, cluster_id, stage, status, command_id)
+	             SELECT r.id, r.org_id, $2, $3, $4, NULLIF($5, '') FROM rollouts r WHERE r.id = $1
 	             ON CONFLICT (rollout_id, cluster_id, stage) DO UPDATE
 	             SET status = EXCLUDED.status, command_id = EXCLUDED.command_id, updated_at = now()`
 	_, err := q.Exec(ctx, sql, t.RolloutID, t.ClusterID, t.Stage, t.Status, t.CommandID)
@@ -144,7 +144,7 @@ func (s *Store) upsertTarget(ctx context.Context, q db.Querier, t *types.Rollout
 }
 
 func (s *Store) listTargets(ctx context.Context, q db.Querier, rolloutID string, stage int) ([]types.RolloutTarget, error) {
-	const sql = `SELECT rollout_id, cluster_id, stage, status, command_id, observed_health, updated_at
+	const sql = `SELECT rollout_id, cluster_id, stage, status, COALESCE(command_id, ''), observed_health, updated_at
 	             FROM rollout_targets WHERE rollout_id = $1 AND stage = $2 ORDER BY cluster_id`
 	rows, err := q.Query(ctx, sql, rolloutID, stage)
 	if err != nil {

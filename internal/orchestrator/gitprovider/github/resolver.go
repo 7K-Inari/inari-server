@@ -46,9 +46,6 @@ type ResolverConfig struct {
 	PlatformAPIBase string
 	// PlatformAppSlug builds install links (<web>/apps/<slug>/installations/new).
 	PlatformAppSlug string
-	// LegacyInstallationID (deprecated INARI_GITHUB_APP_INSTALLATION_ID)
-	// seeds the installation cache for its org — back-compat default.
-	LegacyInstallationID int64
 	// KeyLoader enables model B (BYO app per tenant); nil disables it.
 	KeyLoader KeyLoader
 	// CacheTTL for installation discovery (default 5m).
@@ -121,12 +118,10 @@ type Resolver struct {
 	providers map[string]*cachedProvider
 	status    map[string]statusEntry
 
-	legacySeeded bool // true only after a successful seed (retries on failure)
-	sf           singleflight.Group
+	sf singleflight.Group
 }
 
-// NewResolver parses the platform app key and prepares caches. The legacy
-// installation seed resolves lazily on first use (no startup network call).
+// NewResolver parses the platform app key and prepares installation caches.
 func NewResolver(cfg ResolverConfig) (*Resolver, error) {
 	raw, err := os.ReadFile(cfg.PlatformPrivateKeyFile)
 	if err != nil {
@@ -200,8 +195,6 @@ func (r *Resolver) forTenantPlatform(ctx context.Context, cfg *types.TenantGitCo
 		return nil, nil, err
 	}
 	login := strings.ToLower(owner)
-	r.seedLegacy(ctx)
-
 	r.mu.Lock()
 	inst, ok := r.installs[login]
 	r.mu.Unlock()
@@ -410,37 +403,6 @@ func (r *Resolver) invalidate(owner string) {
 	delete(r.installs, strings.ToLower(owner))
 }
 
-// seedLegacy resolves the deprecated pinned installation ID once and caches
-// its org (back-compat with the old single-org env config). A failed attempt
-// (e.g. the caller's ctx was cancelled) does NOT latch — the next request
-// retries, so one unlucky request can't silently lose the back-compat seed.
-func (r *Resolver) seedLegacy(ctx context.Context) {
-	if r.cfg.LegacyInstallationID == 0 {
-		return
-	}
-	r.mu.Lock()
-	done := r.legacySeeded
-	r.mu.Unlock()
-	if done {
-		return
-	}
-	var inst struct {
-		ID      int64 `json:"id"`
-		Account struct {
-			Login string `json:"login"`
-		} `json:"account"`
-	}
-	if err := r.appGet(ctx, fmt.Sprintf("/app/installations/%d", r.cfg.LegacyInstallationID), &inst); err != nil {
-		return // best-effort; retried on the next request, discovery is the fallback
-	}
-	if inst.Account.Login != "" {
-		r.mu.Lock()
-		r.installs[strings.ToLower(inst.Account.Login)] = installation{id: inst.ID, fetchedAt: r.now()}
-		r.legacySeeded = true
-		r.mu.Unlock()
-	}
-}
-
 // discover lists the platform app's installations and warms the cache for
 // every org seen (one list call serves all tenants).
 func (r *Resolver) discover(ctx context.Context) error {
@@ -479,12 +441,6 @@ func (r *Resolver) noteNotFound(login string) {
 	r.mu.Lock()
 	r.installs[strings.ToLower(login)] = installation{fetchedAt: r.now(), notFound: true}
 	r.mu.Unlock()
-}
-
-// appGet performs one App-JWT-authenticated GET against the platform base.
-func (r *Resolver) appGet(ctx context.Context, path string, out any) error {
-	_, err := r.appGetURL(ctx, r.apiBase+path, out)
-	return err
 }
 
 // appGetPage GETs one installations page, returning the Link header.

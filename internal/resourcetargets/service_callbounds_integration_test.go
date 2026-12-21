@@ -112,6 +112,9 @@ func TestServiceListAndResolveHaveBoundedBackendCalls(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		id := fmt.Sprintf("cluster:%d", i)
 		clusters.clusters[id] = &types.Cluster{ID: id, OrgID: "org:store", State: types.ClusterStateActive}
+		if _, err := database.Pool.Exec(ctx, "INSERT INTO clusters (id, org_id, name) VALUES ($1, 'org:store', $1)", id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	inventory := &countingInventory{repo: &types.TenantGitRepo{
 		ID: "repo-bounds", OrgID: "org:store", Scope: types.GitRepoScopePlatform, BaseBranch: "main", CommitPolicy: types.CommitPolicyDirect,

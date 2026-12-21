@@ -20,7 +20,7 @@ import (
 )
 
 // ParseSuiteArtifact validates the admitted bytes and requested real profile.
-func ParseSuiteArtifact(admitted *catalog.AdmittedSmokeSuite, profile string, environment trustedsource.Environment, legacyException bool, now time.Time) (*SuiteRelease, error) {
+func ParseSuiteArtifact(admitted *catalog.AdmittedSmokeSuite, profile string, environment trustedsource.Environment, now time.Time) (*SuiteRelease, error) {
 	if admitted == nil || admitted.Evidence == nil {
 		return nil, errors.New("suite admission result is required")
 	}
@@ -80,11 +80,10 @@ func ParseSuiteArtifact(admitted *catalog.AdmittedSmokeSuite, profile string, en
 		return nil, errors.New("unsigned_production_denied: production requires a signed official or reviewed suite")
 	}
 	evidence := admitted.Evidence.TestEvidence
-	legacyAllowed := legacyException && environment == trustedsource.EnvironmentDevelopment && suite.Target.Component != ""
 	if evidence == nil {
 		return nil, &trustedsource.EligibilityError{Code: trustedsource.CodeSuiteEligibilityUnknown, Reason: "signed test evidence is required for real-environment eligibility"}
 	}
-	if err := evidence.ValidateRealEnvironmentEligibility(profile, environment, legacyAllowed); err != nil {
+	if err := evidence.ValidateRealEnvironmentEligibility(profile, environment, false); err != nil {
 		return nil, err
 	}
 	if evidence.FixtureOnly != nil && *evidence.FixtureOnly != suite.Target.Adapter.FixtureOnly {
@@ -94,9 +93,6 @@ func ParseSuiteArtifact(admitted *catalog.AdmittedSmokeSuite, profile string, en
 		return nil, errors.New("signed evidence targetAdapter does not match suite adapter")
 	}
 	eligibility := "application"
-	if evidence.AppEvidenceEligible == nil && evidence.FixtureOnly == nil {
-		eligibility = "legacy-non-production-non-evidence"
-	}
 	var evidenceFinishedAt time.Time
 	if evidence.FinishedAt != "" {
 		parsed, err := time.Parse(time.RFC3339, evidence.FinishedAt)
@@ -116,7 +112,7 @@ func ParseSuiteArtifact(admitted *catalog.AdmittedSmokeSuite, profile string, en
 		Suite: suite, WorkflowTemplate: workflow, TrustTier: admitted.Source.TrustTier,
 		Unsigned: admitted.Evidence.Unsigned, EvidenceDigest: admitted.Evidence.TestEvidenceDigest,
 		EvidenceFinishedAt: evidenceFinishedAt,
-		Eligibility:        eligibility, LegacyException: legacyAllowed, AdmittedAt: now.UTC(),
+		Eligibility:        eligibility, AdmittedAt: now.UTC(),
 	}, nil
 }
 

@@ -38,7 +38,6 @@ func (s *Service) PreviewGrant(ctx context.Context, orgID, environmentID string,
 	preview, err := s.PreviewSuite(ctx, SuiteAdmissionInput{
 		OrgID: orgID, SourceID: release.SourceID, Descriptor: release.Descriptor,
 		Environment: environment.Environment, Profile: grant.Profile,
-		LegacyNonProductionException: grant.LegacyNonProductionException,
 	})
 	if err != nil {
 		return nil, err

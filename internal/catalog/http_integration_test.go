@@ -331,6 +331,11 @@ func TestOrgVisibilityOverlay(t *testing.T) {
 
 	// Platform-hidden items stay hidden even when the org shows them.
 	if _, err := database.Pool.Exec(ctx,
+		`INSERT INTO organizations (id,slug,display_name,keycloak_org_id)
+		 VALUES ('org:other','other','Other','kc-other')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx,
 		`INSERT INTO catalog_visibility (item_id, org_id, cluster_id) VALUES ($1,'org:other','*')`, item); err != nil {
 		t.Fatal(err)
 	}

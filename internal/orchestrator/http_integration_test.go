@@ -108,8 +108,8 @@ func itDatabase(t *testing.T) *db.DB {
 		INSERT INTO memberships (user_id, org_id, role_id) SELECT 'user-1','org:1',id FROM roles WHERE org_id='org:1' AND name='editor';
 		INSERT INTO memberships (user_id, org_id, role_id) SELECT 'user-2','org:1',id FROM roles WHERE org_id='org:1' AND name='operator';
 		INSERT INTO clusters (id, org_id, name, state) VALUES ('cluster-1','org:1','kind-dev','active');
-		INSERT INTO tenant_git_configs (org_id, repo, commit_policy, base_branch)
-		  VALUES ('org:1','inari-dev/acme-inari-state','direct','main');`
+		INSERT INTO tenant_git_repos (id, org_id, name, repo, scope, commit_policy, base_branch, is_default)
+		  VALUES ('baseline-1','org:1','baseline','inari-dev/acme-inari-state','platform','direct','main',true);`
 	if _, err := database.Pool.Exec(ctx, seed); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +122,11 @@ func itServerWithGit(t *testing.T, git gitprovider.Resolver) (*httptest.Server, 
 	t.Helper()
 	database := itDatabase(t)
 	ctx := context.Background()
+	if static, ok := git.(gitprovider.StaticResolver); ok {
+		if _, err := static.P.EnsureRepo(ctx, "inari-dev/acme-inari-state"); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	auditStore := audit.NewStore()
 	tenancySvc := tenancy.NewService(database, nil, tenancy.NewStore(), auditStore)
@@ -131,10 +136,12 @@ func itServerWithGit(t *testing.T, git gitprovider.Resolver) (*httptest.Server, 
 		t.Fatalf("catalog sync: %v", err)
 	}
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, tenancySvc, catalogSvc)
-	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc)
+	invStore := inventory.NewStore()
+	inventorySvc := inventory.NewService(database, invStore, auditStore, catalogSvc)
 	queue := &itQueue{}
-	orchSvc := orchestrator.NewService(database, inventory.NewStore(), catalogSvc, itClusters{},
-		approvalsSvc, queue, git, auditStore).WithResourceTargets(&stubTargetResolver{})
+	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, git)
+	orchSvc := orchestrator.NewService(database, invStore, catalogSvc, itClusters{},
+		approvalsSvc, queue, git, auditStore).WithResourceTargets(&stubTargetResolver{}).WithRepoResolver(repoResolver)
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	catalog.NewHandler(catalogSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
@@ -523,9 +530,9 @@ func TestGitConfigRepoConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Moving the legacy default onto an already registered repo violates the
-	// global webhook-routing uniqueness rule. It is a conflict, not a 500, and
-	// the transaction must preserve the previous legacy and default rows.
+	// Moving the default onto an already registered repo violates the global
+	// webhook-routing uniqueness rule. It is a conflict, not a 500, and the
+	// transaction must preserve the previous default row.
 	code, body = itReq(t, srv, "PUT", "/api/v1/tenants/acme/git-config", "good",
 		`{"repo":"acme/repo-two","commitPolicy":"direct"}`)
 	if code != http.StatusConflict {
@@ -538,13 +545,13 @@ func TestGitConfigRepoConflict(t *testing.T) {
 	if cfg.Repo != "acme/repo-one" {
 		t.Errorf("repo after conflict = %q, want acme/repo-one", cfg.Repo)
 	}
-	var legacyRepo string
+	var storedRepo string
 	if err := database.Pool.QueryRow(ctx,
-		`SELECT repo FROM tenant_git_configs WHERE org_id = 'org:1'`).Scan(&legacyRepo); err != nil {
+		`SELECT repo FROM tenant_git_repos WHERE org_id = 'org:1' AND is_default`).Scan(&storedRepo); err != nil {
 		t.Fatal(err)
 	}
-	if legacyRepo != "acme/repo-one" {
-		t.Errorf("legacy repo after conflict = %q, want acme/repo-one", legacyRepo)
+	if storedRepo != "acme/repo-one" {
+		t.Errorf("default repo after conflict = %q, want acme/repo-one", storedRepo)
 	}
 }
 
@@ -601,12 +608,12 @@ func TestGitConfigBYOApp(t *testing.T) {
 
 	// A writer that doesn't know the override (TZF-style upsert without
 	// githubApp) must not wipe it.
-	if _, err := database.Pool.Exec(ctx,
-		`INSERT INTO tenant_git_configs (org_id, repo, commit_policy, base_branch) VALUES ('org:1','acme/acme-inari-state','direct','main')
-		 ON CONFLICT (org_id) DO UPDATE SET repo = EXCLUDED.repo`); err != nil {
+	inv := inventory.NewStore()
+	if err := inv.UpsertGitConfig(ctx, database.Pool, &types.TenantGitConfig{
+		OrgID: "org:1", Repo: "acme/acme-inari-state", CommitPolicy: types.CommitPolicyDirect, BaseBranch: "main",
+	}); err != nil {
 		t.Fatal(err)
 	}
-	inv := inventory.NewStore()
 	cfg, err := inv.GitConfig(ctx, database.Pool, "org:1")
 	if err != nil {
 		t.Fatal(err)
@@ -637,14 +644,14 @@ func TestGitConfigBYOApp(t *testing.T) {
 	}
 }
 
-// TestGitConfigAllOrNoneConstraint verifies the migration CHECK rejects
+// TestGitConfigAllOrNoneConstraint verifies the registry CHECK rejects
 // partial credential columns at the DB level.
 func TestGitConfigAllOrNoneConstraint(t *testing.T) {
 	srv, database, _, _ := itServer(t)
 	defer srv.Close()
 	ctx := context.Background()
 	_, err := database.Pool.Exec(ctx,
-		`UPDATE tenant_git_configs SET github_app_id = 1 WHERE org_id = 'org:1'`)
+		`UPDATE tenant_git_repos SET github_app_id = 1 WHERE org_id = 'org:1'`)
 	if err == nil {
 		t.Fatal("partial BYO columns accepted; want CHECK violation")
 	}

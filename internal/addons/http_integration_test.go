@@ -131,7 +131,7 @@ func newITServer(t *testing.T, policy types.CommitPolicy) *itFixture {
 	}
 	fake := gitprovider.NewFake()
 	queue := &itQueue{}
-	resolver := gitprovider.NewRepoResolver(repoGetterAdapter{invStore, database}, nil, gitprovider.StaticResolver{P: fake})
+	resolver := gitprovider.NewRepoResolver(repoGetterAdapter{invStore, database}, gitprovider.StaticResolver{P: fake})
 	svc := addons.NewService(database, invStore, catSvc, clusterListerAdapter{invStore, database}, resolver, queue, auditStore)
 
 	// The baseline repo the adopt defaults to (registered directly through

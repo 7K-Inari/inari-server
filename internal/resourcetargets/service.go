@@ -780,7 +780,7 @@ func (s *Service) loadSnapshots(ctx context.Context, orgID string, targets []*Ta
 	addonsByCluster := map[string][]*types.ClusterAddon{}
 	var fleetAddons []*types.ClusterAddon
 	for _, addon := range addons {
-		if addon.ClusterID == "*" {
+		if addon.IsFleet() {
 			fleetAddons = append(fleetAddons, addon)
 		} else {
 			addonsByCluster[addon.ClusterID] = append(addonsByCluster[addon.ClusterID], addon)

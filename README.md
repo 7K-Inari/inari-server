@@ -29,6 +29,10 @@ make docker
 make export-openapi
 ```
 
+## Database baseline
+
+The v1 schema is initialized by the single migration `internal/db/migrations/0001_v1_schema.sql` and supports **empty databases only**. Startup rejects legacy, newer, or otherwise unrecognized goose/schema state before mutation and reports manual recreate-the-environment instructions. It never drops or rewrites an existing database. Recreating a disposable dev/staging database is an explicit operator action requiring backup and coordination; there is no automatic reset or pre-v1 upgrade path.
+
 Dev realm (`deploy/dev/keycloak/inari-realm.json`) ships user `dev-admin` / `dev-admin`, public client `inari-server` with the `organization` scope, and confidential client `inari-platform-admin` / `inari-dev-admin-client` (service account for Admin REST calls; grant its service account the realm-management `realm-admin` role once in the admin console). Get a token:
 
 ```sh

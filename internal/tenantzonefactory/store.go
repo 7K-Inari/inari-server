@@ -27,8 +27,8 @@ type Store struct{}
 // NewStore returns the zone store.
 func NewStore() *Store { return &Store{} }
 
-const zoneCols = `id, slug, display_name, owner_org_id, org_id, ou_id, region, tier, state,
-	management_account_id, aws_account_id, cluster_id, cloud_account_id, keycloak_org_id,
+const zoneCols = `id, slug, display_name, owner_org_id, COALESCE(org_id, ''), ou_id, region, tier, state,
+	management_account_id, aws_account_id, COALESCE(cluster_id, ''), COALESCE(cloud_account_id, ''), keycloak_org_id,
 	git_repo, tags, error, created_by, created_at, updated_at`
 
 func scanZone(row interface{ Scan(...any) error }) (*types.TenantZone, error) {
@@ -121,8 +121,8 @@ func (s *Store) ListResumable(ctx context.Context, q db.Querier) ([]types.Tenant
 
 // UpdateZone persists mutable zone fields after step transitions.
 func (s *Store) UpdateZone(ctx context.Context, q db.Querier, z *types.TenantZone) error {
-	const sql = `UPDATE tenant_zones SET org_id=$2, state=$3, aws_account_id=$4, cluster_id=$5,
-	             cloud_account_id=$6, keycloak_org_id=$7, git_repo=$8, error=$9, updated_at=now()
+	const sql = `UPDATE tenant_zones SET org_id=NULLIF($2, ''), state=$3, aws_account_id=$4, cluster_id=NULLIF($5, ''),
+	             cloud_account_id=NULLIF($6, ''), keycloak_org_id=$7, git_repo=$8, error=$9, updated_at=now()
 	             WHERE id=$1`
 	tag, err := q.Exec(ctx, sql, z.ID, z.OrgID, z.State, z.AWSAccountID, z.ClusterID,
 		z.CloudAccountID, z.KeycloakOrgID, z.GitRepo, z.Error)

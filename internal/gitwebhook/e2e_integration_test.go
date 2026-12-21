@@ -140,14 +140,14 @@ func TestWebhookIngressEndToEnd(t *testing.T) {
 }
 
 // Wiring-gap probe: a repo row created WITHOUT gitrepos.Register (the TZF
-// baseline and legacy git-config mirror paths upsert directly) has no
+// baseline and effective-config upsert paths) has no
 // webhook — deliveries 404 and PR-policy merges on that repo can never be
 // finalized via webhook.
 func TestRepoCreatedOutsideRegisterHasNoWebhook(t *testing.T) {
 	database, ctx := setupE2E(t)
 	store := inventory.NewStore()
 	// This is exactly what baselineReposAdapter.EnsureDefaultBaselineRepo
-	// (TZF) and syncDefaultRepoFromConfig (legacy PUT git-config) do.
+	// (TZF) and upsertDefaultRepoFromConfig (effective git-config PUT) do.
 	row := &types.TenantGitRepo{
 		OrgID: "org:1", Name: "baseline", Repo: "acme/acme-inari-state",
 		Provider: types.GitRepoProviderGitHub, Scope: types.GitRepoScopePlatform,

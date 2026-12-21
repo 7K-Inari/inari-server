@@ -179,10 +179,9 @@ func (s *Store) ApplyStatus(ctx context.Context, q db.Querier, clusterID string,
 	return it, true, nil
 }
 
-// MarkDeployed records the git outcome of a deploy/upgrade. repoID
-// backfills the instance's repo attribution (Feature A): a legacy NULL row
-// self-heals to the repo the mutation just wrote; an already-attributed row
-// is never moved (repo immutability).
+// MarkDeployed records the git outcome of a deploy/upgrade. repoID records
+// the first attribution for a currently unattributed/discovered instance;
+// an already-attributed row is never moved (repo immutability).
 func (s *Store) MarkDeployed(ctx context.Context, q db.Querier, id, version, commitSHA, prURL, repoID string, state types.InstanceState, bumpGeneration bool) error {
 	sql := `UPDATE resource_instances
         SET version = $2, commit_sha = $3, pr_url = $4, state = $5, updated_at = now(),
@@ -263,19 +262,23 @@ func (s *Store) MarkFailed(ctx context.Context, q db.Querier, id, message string
 	return nil
 }
 
-// GitConfig reads the tenant's git target. Repo/CommitPolicy/BaseBranch are
-// a back-compat proxy: when the org has a default row in tenant_git_repos,
-// that row's values win; otherwise the legacy tenant_git_configs columns are
-// returned.
+// GitConfig returns the effective tenant view: the default tenant_git_repos
+// row supplies repository and credential state, while tenant_git_configs
+// supplies only organization-level scaffold/fallback settings. It returns nil
+// only when the org has neither a default repo nor a settings row.
 func (s *Store) GitConfig(ctx context.Context, q db.Querier, orgID string) (*types.TenantGitConfig, error) {
 	var c types.TenantGitConfig
+	var repo, policy, branch *string
 	var scaffoldOrg, keySecret, keyKey, apiBase, userFallback *string
 	var appID, installationID *int64
-	err := q.QueryRow(ctx, `SELECT org_id, repo, commit_policy, base_branch, scaffold_git_org,
-		github_app_id, github_app_installation_id, github_app_key_secret, github_app_key_key, github_app_api_base,
-		user_template_fallback
-		FROM tenant_git_configs WHERE org_id = $1`, orgID).
-		Scan(&c.OrgID, &c.Repo, &c.CommitPolicy, &c.BaseBranch, &scaffoldOrg,
+	err := q.QueryRow(ctx, `SELECT COALESCE(c.org_id, r.org_id), r.repo, r.commit_policy, r.base_branch,
+		c.scaffold_git_org, r.github_app_id, r.github_app_installation_id,
+		r.github_app_key_secret, r.github_app_key_key, r.github_app_api_base,
+		c.user_template_fallback
+		FROM tenant_git_configs c
+		FULL OUTER JOIN tenant_git_repos r ON r.org_id = c.org_id AND r.is_default
+		WHERE COALESCE(c.org_id, r.org_id) = $1`, orgID).
+		Scan(&c.OrgID, &repo, &policy, &branch, &scaffoldOrg,
 			&appID, &installationID, &keySecret, &keyKey, &apiBase, &userFallback)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -283,22 +286,14 @@ func (s *Store) GitConfig(ctx context.Context, q db.Querier, orgID string) (*typ
 	if err != nil {
 		return nil, err
 	}
-	// Back-compat proxy: the registry's default repo is authoritative for
-	// repo/policy/branch (a PATCH on the git-repos API must not leave this
-	// legacy view stale).
-	var defaultRepo, defaultPolicy, defaultBranch *string
-	if err := q.QueryRow(ctx, `SELECT repo, commit_policy, base_branch FROM tenant_git_repos WHERE org_id = $1 AND is_default`, orgID).
-		Scan(&defaultRepo, &defaultPolicy, &defaultBranch); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+	if repo != nil {
+		c.Repo = *repo
 	}
-	if defaultRepo != nil {
-		c.Repo = *defaultRepo
+	if policy != nil {
+		c.CommitPolicy = types.CommitPolicy(*policy)
 	}
-	if defaultPolicy != nil {
-		c.CommitPolicy = types.CommitPolicy(*defaultPolicy)
-	}
-	if defaultBranch != nil {
-		c.BaseBranch = *defaultBranch
+	if branch != nil {
+		c.BaseBranch = *branch
 	}
 	if scaffoldOrg != nil {
 		c.ScaffoldGitOrg = *scaffoldOrg
@@ -358,8 +353,13 @@ func gitAppFromColumns(appID int64, installationID *int64, keySecret, keyKey, ap
 	return app
 }
 
-// UpsertGitConfig sets the tenant's git target + commit policy.
+// UpsertGitConfig updates the default registry row and organization-level
+// settings in the caller's transaction. No repository or credential columns
+// are mirrored into tenant_git_configs.
 func (s *Store) UpsertGitConfig(ctx context.Context, q db.Querier, c *types.TenantGitConfig) error {
+	if err := s.upsertDefaultRepoFromConfig(ctx, q, c); err != nil {
+		return err
+	}
 	var scaffoldOrg *string
 	if c.ScaffoldGitOrg != "" {
 		scaffoldOrg = &c.ScaffoldGitOrg
@@ -368,57 +368,18 @@ func (s *Store) UpsertGitConfig(ctx context.Context, q db.Querier, c *types.Tena
 	if c.UserTemplateFallback != "" {
 		userFallback = &c.UserTemplateFallback
 	}
-	var appID, installationID *int64
-	var keySecret, keyKey, apiBase *string
-	if c.GitHubApp != nil {
-		var err error
-		appID, installationID, keySecret, keyKey, apiBase, err = packGitHubAppColumns(c.GitHubApp)
-		if err != nil {
-			return err
-		}
-	}
-	// An omitted githubApp must not wipe the stored reference (a writer
-	// like the tenant zone factory doesn't know about it); an explicit
-	// ClearGitHubApp NULLs the BYO columns, reverting the tenant to model A.
-	byoClause := `github_app_id = COALESCE(EXCLUDED.github_app_id, tenant_git_configs.github_app_id),
-		  github_app_installation_id = COALESCE(EXCLUDED.github_app_installation_id, tenant_git_configs.github_app_installation_id),
-		  github_app_key_secret = COALESCE(EXCLUDED.github_app_key_secret, tenant_git_configs.github_app_key_secret),
-		  github_app_key_key = COALESCE(EXCLUDED.github_app_key_key, tenant_git_configs.github_app_key_key),
-		  github_app_api_base = COALESCE(EXCLUDED.github_app_api_base, tenant_git_configs.github_app_api_base)`
-	if c.ClearGitHubApp {
-		byoClause = `github_app_id = NULL, github_app_installation_id = NULL,
-		  github_app_key_secret = NULL, github_app_key_key = NULL, github_app_api_base = NULL`
-	}
-	const sqlFmt = `INSERT INTO tenant_git_configs
-		(org_id, repo, commit_policy, base_branch, scaffold_git_org,
-		 github_app_id, github_app_installation_id, github_app_key_secret, github_app_key_key, github_app_api_base,
-		 user_template_fallback)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'block'))
-		ON CONFLICT (org_id) DO UPDATE SET repo = EXCLUDED.repo, commit_policy = EXCLUDED.commit_policy,
-		  base_branch = EXCLUDED.base_branch,
-		  -- A writer that doesn't know the override (e.g. the
-		  -- tenant zone factory) must not wipe it.
+	_, err := q.Exec(ctx, `INSERT INTO tenant_git_configs (org_id, scaffold_git_org, user_template_fallback)
+		VALUES ($1,$2,COALESCE($3,'block'))
+		ON CONFLICT (org_id) DO UPDATE SET
 		  scaffold_git_org = COALESCE(EXCLUDED.scaffold_git_org, tenant_git_configs.scaffold_git_org),
-		  -- Same preserve-on-omit rule for the user-template fallback
-		  -- policy (platform-engineer-only setting): keyed off the raw
-		  -- parameter because the INSERT coalesces omit to 'block'.
-		  user_template_fallback = CASE WHEN $11 IS NULL THEN tenant_git_configs.user_template_fallback ELSE $11 END,
-		  %s`
-	_, err := q.Exec(ctx, fmt.Sprintf(sqlFmt, byoClause), c.OrgID, c.Repo, c.CommitPolicy, c.BaseBranch, scaffoldOrg,
-		appID, installationID, keySecret, keyKey, apiBase, userFallback)
-	if err != nil {
-		return err
-	}
-	// Back-compat proxy: mirror the legacy write onto the org's default
-	// tenant_git_repos row, creating it when the org predates the registry
-	// (fresh tenants post-migration). This keeps the tenant zone factory and
-	// other legacy writers working unchanged.
-	return s.syncDefaultRepoFromConfig(ctx, q, c)
+		  user_template_fallback = CASE WHEN $3 IS NULL THEN tenant_git_configs.user_template_fallback ELSE $3 END`,
+		c.OrgID, scaffoldOrg, userFallback)
+	return err
 }
 
-// syncDefaultRepoFromConfig upserts the org's default platform repo from a
-// legacy TenantGitConfig write.
-func (s *Store) syncDefaultRepoFromConfig(ctx context.Context, q db.Querier, c *types.TenantGitConfig) error {
+// upsertDefaultRepoFromConfig upserts the org's default platform registry row
+// from an effective TenantGitConfig write.
+func (s *Store) upsertDefaultRepoFromConfig(ctx context.Context, q db.Querier, c *types.TenantGitConfig) error {
 	var existing *string
 	err := q.QueryRow(ctx, `SELECT id FROM tenant_git_repos WHERE org_id = $1 AND is_default`, c.OrgID).
 		Scan(&existing)
@@ -696,10 +657,9 @@ func (s *Store) SetDefaultGitRepo(ctx context.Context, q db.Querier, orgID, id s
 }
 
 // ListGitReposWithoutWebhook returns every repo (all orgs) with no
-// provisioned webhook — rows created outside gitrepos.Register (TZF
-// baseline upsert, legacy git-config mirror), rows predating the webhook
-// milestone, and rows whose registration-time provisioning failed. The
-// webhook reconcile loop reprovisions them.
+// provisioned webhook — rows created outside gitrepos.Register (TZF/effective
+// config baseline upserts) and rows whose registration-time provisioning
+// failed. The webhook reconcile loop reprovisions them.
 func (s *Store) ListGitReposWithoutWebhook(ctx context.Context, q db.Querier) ([]*types.TenantGitRepo, error) {
 	rows, err := q.Query(ctx, `SELECT `+gitRepoCols+` FROM tenant_git_repos WHERE webhook_url IS NULL ORDER BY created_at`)
 	if err != nil {
@@ -717,21 +677,12 @@ func (s *Store) ListGitReposWithoutWebhook(ctx context.Context, q db.Querier) ([
 	return out, rows.Err()
 }
 
-// FindGitRepoByRepo resolves a webhook delivery's repo slug to its registry
-// row, ACROSS orgs (the ingress authenticates via the row's webhook secret,
-// not a bearer token, so no org context exists yet). Rows with a
-// provisioned webhook sort first; duplicates (the same slug registered in
-// two orgs) break ties by creation order — a legacy safeguard only:
-// migration 0039's unique index plus the ErrRepoRegisteredElsewhere
-// rejection in gitrepos.Register make cross-org duplicates impossible for
-// new rows. Matching is case-insensitive:
-// git hosts treat owner/repo as case-insensitive, but deliveries preserve
-// creation case while registration stores the user-typed casing — an exact
-// match would 404 every delivery on a casing slip.
+// FindGitRepoByRepo resolves a webhook delivery's repo slug to its unique
+// registry row across orgs. Case-insensitive provider+slug uniqueness backs
+// the lookup, so no duplicate-row tie-breaker or legacy ordering is needed.
 func (s *Store) FindGitRepoByRepo(ctx context.Context, q db.Querier, repo string, provider types.GitRepoProvider) (*types.TenantGitRepo, error) {
 	r, err := scanGitRepo(q.QueryRow(ctx, `SELECT `+gitRepoCols+` FROM tenant_git_repos
-		WHERE lower(repo) = lower($1) AND provider = $2
-		ORDER BY (webhook_secret_enc IS NOT NULL) DESC, created_at LIMIT 1`, repo, provider))
+		WHERE lower(repo) = lower($1) AND provider = $2`, repo, provider))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrRepoNotFound
 	}
@@ -863,17 +814,14 @@ func (s *Store) BindClusterBaselineToDefault(ctx context.Context, q db.Querier, 
 	return nil
 }
 
-// GitRepoRefCounts counts the live workloads referencing a repo (Feature A
-// unregister guard, decision 6): instances recorded against the repo
-// (repo_id; pre-0036 rows fall back to their cluster's baseline binding),
-// managed addons pointing at the repo, and bound clusters.
+// GitRepoRefCounts counts live workloads with an explicit repo reference.
+// Unattributed current instances are not assumed to belong to the org default.
 // The repo must belong to the org (cross-org reads as zero counts).
 func (s *Store) GitRepoRefCounts(ctx context.Context, q db.Querier, orgID, repoID string) (*types.GitRepoRefCounts, error) {
 	var c types.GitRepoRefCounts
 	err := q.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM resource_instances i
-			JOIN clusters c2 ON c2.id = i.cluster_id
-			WHERE i.org_id = $1 AND COALESCE(i.repo_id, c2.baseline_repo_id) = $2),
+			WHERE i.org_id = $1 AND i.repo_id = $2),
 		(SELECT count(*) FROM cluster_addons a
 			WHERE a.org_id = $1 AND a.repo_id = $2),
 		(SELECT count(*) FROM clusters c3
@@ -885,10 +833,9 @@ func (s *Store) GitRepoRefCounts(ctx context.Context, q db.Querier, orgID, repoI
 	return &c, nil
 }
 
-// GitRepoInstanceRef is one instance referencing a repo (its recorded
-// repo_id; pre-0036 rows fall back to the cluster's baseline binding), with
-// the fields the unregister teardown needs to compute repo paths and
-// enqueue ArgoCD app deletions.
+// GitRepoInstanceRef is one instance with an explicit repo attribution, with
+// the fields the unregister teardown needs to compute repo paths and enqueue
+// ArgoCD app deletions.
 type GitRepoInstanceRef struct {
 	ID            string
 	ClusterID     string
@@ -905,12 +852,11 @@ type GitRepoAddonRef struct {
 	DeployMode string
 }
 
-// ListGitRepoInstances returns the instances attributing to the repo (see
-// GitRepoRefCounts for the COALESCE fallback rule).
+// ListGitRepoInstances returns instances with an explicit repo attribution.
 func (s *Store) ListGitRepoInstances(ctx context.Context, q db.Querier, orgID, repoID string) ([]GitRepoInstanceRef, error) {
 	rows, err := q.Query(ctx, `SELECT i.id, i.cluster_id, i.catalog_item_id
-		FROM resource_instances i JOIN clusters c ON c.id = i.cluster_id
-		WHERE i.org_id = $1 AND COALESCE(i.repo_id, c.baseline_repo_id) = $2 ORDER BY i.id`, orgID, repoID)
+		FROM resource_instances i
+		WHERE i.org_id = $1 AND i.repo_id = $2 ORDER BY i.id`, orgID, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -928,7 +874,7 @@ func (s *Store) ListGitRepoInstances(ctx context.Context, q db.Querier, orgID, r
 
 // ListGitRepoAddons returns the addons referencing the repo directly.
 func (s *Store) ListGitRepoAddons(ctx context.Context, q db.Querier, orgID, repoID string) ([]GitRepoAddonRef, error) {
-	rows, err := q.Query(ctx, `SELECT id, cluster_id, repo_path, argocd_app, deploy_mode
+	rows, err := q.Query(ctx, `SELECT id, COALESCE(cluster_id, '*'), repo_path, argocd_app, deploy_mode
 		FROM cluster_addons WHERE org_id = $1 AND repo_id = $2 ORDER BY id`, orgID, repoID)
 	if err != nil {
 		return nil, err
@@ -948,19 +894,70 @@ func (s *Store) ListGitRepoAddons(ctx context.Context, q db.Querier, orgID, repo
 // ---------------------------------------------------------------------------
 // Cluster addons (Feature C schema)
 
-const clusterAddonCols = `id, org_id, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
+// normalizeClusterAddon applies the current scope/deploy defaults and returns
+// the nullable cluster reference persisted in PostgreSQL. The public '*' fleet
+// projection never reaches storage.
+func normalizeClusterAddon(a *types.ClusterAddon) (*string, error) {
+	scope := a.Scope
+	if scope == "" {
+		if a.ClusterID == "*" || a.DeployMode == types.AddonDeployModeApplicationSet {
+			scope = types.AddonScopeFleet
+		} else {
+			scope = types.AddonScopeCluster
+		}
+	}
+	if a.DeployMode == "" {
+		if scope == types.AddonScopeFleet {
+			a.DeployMode = types.AddonDeployModeApplicationSet
+		} else {
+			a.DeployMode = types.AddonDeployModeApplication
+		}
+	}
+	switch scope {
+	case types.AddonScopeFleet:
+		if (a.ClusterID != "" && a.ClusterID != "*") || a.DeployMode != types.AddonDeployModeApplicationSet {
+			return nil, fmt.Errorf("inventory: fleet addon requires applicationset mode and no cluster")
+		}
+		a.Scope = scope
+		a.ClusterID = "*"
+		return nil, nil
+	case types.AddonScopeCluster:
+		if a.ClusterID == "" || a.ClusterID == "*" || a.DeployMode != types.AddonDeployModeApplication {
+			return nil, fmt.Errorf("inventory: cluster addon requires application mode and a cluster")
+		}
+		a.Scope = scope
+		clusterID := a.ClusterID
+		return &clusterID, nil
+	default:
+		return nil, fmt.Errorf("inventory: unsupported addon scope %q", scope)
+	}
+}
+
+func addonConflictTarget(scope types.AddonScope) string {
+	if scope == types.AddonScopeFleet {
+		return "(org_id, catalog_item) WHERE scope = 'fleet'"
+	}
+	return "(org_id, cluster_id, catalog_item) WHERE scope = 'cluster'"
+}
+
+const clusterAddonCols = `id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
 	source, chart_version, values, argocd_app, health, sync, discovered_meta,
 	commit_sha, pr_url, prune_enabled, namespace, cluster_selector, created_at, updated_at`
 
 func scanClusterAddon(row pgx.Row) (*types.ClusterAddon, error) {
 	var a types.ClusterAddon
-	var repoID *string
+	var clusterID, repoID *string
 	var source, selector []byte
-	err := row.Scan(&a.ID, &a.OrgID, &a.ClusterID, &a.CatalogItem, &a.State, &a.DeployMode,
+	err := row.Scan(&a.ID, &a.OrgID, &a.Scope, &clusterID, &a.CatalogItem, &a.State, &a.DeployMode,
 		&repoID, &a.RepoPath, &source, &a.ChartVersion, &a.Values, &a.ArgoCDApp, &a.Health, &a.Sync,
 		&a.DiscoveredMeta, &a.CommitSHA, &a.PRURL, &a.PruneEnabled, &a.Namespace, &selector, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if a.IsFleet() {
+		a.ClusterID = "*"
+	} else if clusterID != nil {
+		a.ClusterID = *clusterID
 	}
 	if repoID != nil {
 		a.RepoID = *repoID
@@ -985,7 +982,7 @@ func (s *Store) ListClusterAddons(ctx context.Context, q db.Querier, orgID, clus
 	args := []any{orgID}
 	if clusterID != "" {
 		args = append(args, clusterID)
-		sql += fmt.Sprintf(` AND (cluster_id = $%d OR cluster_id = '*')`, len(args))
+		sql += fmt.Sprintf(` AND (cluster_id = $%d OR scope = 'fleet')`, len(args))
 	}
 	sql += ` ORDER BY created_at`
 	rows, err := q.Query(ctx, sql, args...)
@@ -1052,10 +1049,17 @@ func (s *Store) ListClusterBaselineRepos(ctx context.Context, q db.Querier, orgI
 	return out, nil
 }
 
-// GetClusterAddon returns one addon by (cluster, catalog item).
+// GetClusterAddon returns one addon by scope, cluster, and catalog item. The
+// legacy in-memory "*" cluster ID selects the fleet scope only.
 func (s *Store) GetClusterAddon(ctx context.Context, q db.Querier, orgID, clusterID, catalogItem string) (*types.ClusterAddon, error) {
+	predicate := "cluster_id = $2 AND catalog_item = $3"
+	args := []any{orgID, clusterID, catalogItem}
+	if clusterID == "*" {
+		predicate = "scope = 'fleet' AND catalog_item = $2"
+		args = []any{orgID, catalogItem}
+	}
 	a, err := scanClusterAddon(q.QueryRow(ctx, `SELECT `+clusterAddonCols+`
-		FROM cluster_addons WHERE org_id = $1 AND cluster_id = $2 AND catalog_item = $3`, orgID, clusterID, catalogItem))
+		FROM cluster_addons WHERE org_id = $1 AND `+predicate, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAddonNotFound
 	}
@@ -1072,8 +1076,9 @@ func (s *Store) UpsertClusterAddon(ctx context.Context, q db.Querier, a *types.C
 	if a.State == "" {
 		a.State = types.AddonStateDiscovered
 	}
-	if a.DeployMode == "" {
-		a.DeployMode = types.AddonDeployModeApplication
+	clusterID, err := normalizeClusterAddon(a)
+	if err != nil {
+		return err
 	}
 	source, err := json.Marshal(a.Source)
 	if err != nil {
@@ -1093,12 +1098,12 @@ func (s *Store) UpsertClusterAddon(ctx context.Context, q db.Querier, a *types.C
 			return err
 		}
 	}
-	const sql = `INSERT INTO cluster_addons
-		(id, org_id, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
+	const sqlFmt = `INSERT INTO cluster_addons
+		(id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, repo_id, repo_path,
 		 source, chart_version, values, argocd_app, health, sync, discovered_meta,
 		 commit_sha, pr_url, prune_enabled, namespace, cluster_selector)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-		ON CONFLICT (cluster_id, catalog_item) DO UPDATE SET
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+		ON CONFLICT %s DO UPDATE SET
 		  state = CASE WHEN cluster_addons.state = 'managed' THEN cluster_addons.state ELSE EXCLUDED.state END,
 		  deploy_mode = EXCLUDED.deploy_mode,
 		  repo_id = COALESCE(EXCLUDED.repo_id, cluster_addons.repo_id),
@@ -1116,7 +1121,8 @@ func (s *Store) UpsertClusterAddon(ctx context.Context, q db.Querier, a *types.C
 		  namespace = CASE WHEN EXCLUDED.namespace = '' THEN cluster_addons.namespace ELSE EXCLUDED.namespace END,
 		  cluster_selector = COALESCE(EXCLUDED.cluster_selector, cluster_addons.cluster_selector),
 		  updated_at = now()`
-	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.ClusterID, a.CatalogItem, a.State, a.DeployMode,
+	sql := fmt.Sprintf(sqlFmt, addonConflictTarget(a.Scope))
+	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.Scope, clusterID, a.CatalogItem, a.State, a.DeployMode,
 		repoID, a.RepoPath, source, a.ChartVersion, values, a.ArgoCDApp, a.Health, a.Sync, a.DiscoveredMeta,
 		a.CommitSHA, a.PRURL, a.PruneEnabled, a.Namespace, selector)
 	return err
@@ -1141,19 +1147,24 @@ func (s *Store) UpsertDiscoveredAddon(ctx context.Context, q db.Querier, a *type
 	if a.ID == "" {
 		a.ID = newULID()
 	}
+	clusterID, err := normalizeClusterAddon(a)
+	if err != nil {
+		return err
+	}
 	source, err := json.Marshal(a.Source)
 	if err != nil {
 		return err
 	}
-	const sql = `INSERT INTO cluster_addons
-		(id, org_id, cluster_id, catalog_item, state, deploy_mode, source, chart_version, discovered_meta)
-		VALUES ($1,$2,$3,$4,'discovered','application',$5,$6,$7)
-		ON CONFLICT (cluster_id, catalog_item) DO UPDATE SET
+	const sqlFmt = `INSERT INTO cluster_addons
+		(id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, source, chart_version, discovered_meta)
+		VALUES ($1,$2,$3,$4,$5,'discovered','application',$6,$7,$8)
+		ON CONFLICT %s DO UPDATE SET
 		  discovered_meta = EXCLUDED.discovered_meta,
 		  chart_version = CASE WHEN EXCLUDED.chart_version = '' THEN cluster_addons.chart_version ELSE EXCLUDED.chart_version END,
 		  updated_at = now()
 		WHERE cluster_addons.state = 'discovered'`
-	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.ClusterID, a.CatalogItem, source, a.ChartVersion, a.DiscoveredMeta)
+	sql := fmt.Sprintf(sqlFmt, addonConflictTarget(a.Scope))
+	_, err = q.Exec(ctx, sql, a.ID, a.OrgID, a.Scope, clusterID, a.CatalogItem, source, a.ChartVersion, a.DiscoveredMeta)
 	return err
 }
 
@@ -1209,7 +1220,7 @@ func (s *Store) BaselineRepoSelector(ctx context.Context, q db.Querier, orgID, c
 // flow can merge the scan evidence into the fleet row.
 func (s *Store) AbsorbDiscoveredAddons(ctx context.Context, q db.Querier, orgID, catalogItem string) ([]json.RawMessage, error) {
 	rows, err := q.Query(ctx, `DELETE FROM cluster_addons
-		WHERE org_id = $1 AND catalog_item = $2 AND state = 'discovered' AND cluster_id <> '*'
+		WHERE org_id = $1 AND catalog_item = $2 AND state = 'discovered' AND scope = 'cluster'
 		RETURNING discovered_meta`, orgID, catalogItem)
 	if err != nil {
 		return nil, err
@@ -1241,17 +1252,22 @@ func (s *Store) AbsorbDiscoveredAddons(ctx context.Context, q db.Querier, orgID,
 //
 // inserted tells the release path whether the row pre-existed.
 func (s *Store) ClaimClusterAddonForAdoption(ctx context.Context, q db.Querier, a *types.ClusterAddon) (id string, meta json.RawMessage, inserted, ok bool, err error) {
+	clusterID, err := normalizeClusterAddon(a)
+	if err != nil {
+		return "", nil, false, false, err
+	}
 	source, err := json.Marshal(a.Source)
 	if err != nil {
 		return "", nil, false, false, err
 	}
-	const sql = `INSERT INTO cluster_addons (id, org_id, cluster_id, catalog_item, state, deploy_mode, source)
-		VALUES ($1,$2,$3,$4,'adopting',$5,$6)
-		ON CONFLICT (cluster_id, catalog_item) DO UPDATE SET state = 'adopting', updated_at = now()
+	const sqlFmt = `INSERT INTO cluster_addons (id, org_id, scope, cluster_id, catalog_item, state, deploy_mode, source)
+		VALUES ($1,$2,$3,$4,$5,'adopting',$6,$7)
+		ON CONFLICT %s DO UPDATE SET state = 'adopting', updated_at = now()
 		WHERE cluster_addons.state = 'discovered'
 		   OR (cluster_addons.state = 'adopting' AND cluster_addons.updated_at < now() - interval '10 minutes')
 		RETURNING id, discovered_meta, (xmax = 0)`
-	err = q.QueryRow(ctx, sql, a.ID, a.OrgID, a.ClusterID, a.CatalogItem, a.DeployMode, source).
+	sql := fmt.Sprintf(sqlFmt, addonConflictTarget(a.Scope))
+	err = q.QueryRow(ctx, sql, a.ID, a.OrgID, a.Scope, clusterID, a.CatalogItem, a.DeployMode, source).
 		Scan(&id, &meta, &inserted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, false, false, nil

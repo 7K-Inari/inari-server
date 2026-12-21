@@ -187,9 +187,6 @@ func (g *SuiteGrant) ValidateGrant(environmentPolicy *EnvironmentPolicy) error {
 	default:
 		return errors.New("environment policy has an unknown environment")
 	}
-	if g.LegacyNonProductionException && environmentPolicy.Environment != trustedsource.EnvironmentDevelopment {
-		return errors.New("legacy eligibility exception is non-production only")
-	}
 	if g.SideEffect == "" {
 		g.SideEffect = SideEffectReadOnly
 	}

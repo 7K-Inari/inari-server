@@ -57,7 +57,7 @@ func TestReconcileGitopsRepoRun(t *testing.T) {
 	// The registry service runs against the real DB with a fake git
 	// resolver; the scaffold seams consume it directly.
 	repoResolver := gitprovider.NewRepoResolver(
-		itRepoStore{invStore, f.db}, nil, gitprovider.StaticResolver{P: git})
+		itRepoStore{invStore, f.db}, gitprovider.StaticResolver{P: git})
 	gitReposSvc := gitrepos.NewService(invStore, repoResolver, nil, audit.NewStore(), f.db)
 	tenancySvc := tenancy.NewService(f.db, nil, tenancy.NewStore(), audit.NewStore())
 

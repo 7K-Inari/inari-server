@@ -185,21 +185,6 @@ func (a repoStoreAdapter) GetDefaultGitRepo(ctx context.Context, orgID string) (
 	return a.store.GetDefaultGitRepo(ctx, a.db.Pool, orgID)
 }
 
-// orgGitConfigsAdapter exposes the org-wide BYO GitHub App reference from
-// tenant_git_configs for the RepoResolver credential precedence.
-type orgGitConfigsAdapter struct {
-	store *inventory.Store
-	db    *db.DB
-}
-
-func (a orgGitConfigsAdapter) OrgGitHubApp(ctx context.Context, orgID string) (*types.GitHubAppConfig, error) {
-	cfg, err := a.store.GitConfig(ctx, a.db.Pool, orgID)
-	if err != nil || cfg == nil {
-		return nil, err
-	}
-	return cfg.GitHubApp, nil
-}
-
 // instanceGetterAdapter binds inventory.Store to the orchestrator's
 // InstanceGetter seam (recorded-repo enforcement on mutations).
 type instanceGetterAdapter struct {
@@ -270,10 +255,8 @@ func (a policyCheckerAdapter) RenderCheck(ctx context.Context, orgID string, man
 
 // buildGitResolver selects the git backend (fake for dev/tests; GitHub App
 // credentials in production, §12.1/2). The github backend resolves the
-// provider per tenant: BYO app override (model B) when the tenant git-config
-// carries one, else the platform app with a per-org installation discovered
-// at runtime (model A). INARI_GITHUB_APP_INSTALLATION_ID is deprecated and
-// only seeds the installation cache for back-compat.
+// provider per registry row: row-level BYO app override when present, else
+// the platform app with a per-org installation discovered at runtime.
 func buildGitResolver(cfg *config.Config, database *db.DB) (gitprovider.Resolver, error) {
 	if cfg.GitProvider == "local" {
 		// Filesystem-backed bare repos (dev/e2e): real commits an external
@@ -283,16 +266,12 @@ func buildGitResolver(cfg *config.Config, database *db.DB) (gitprovider.Resolver
 	if cfg.GitProvider != "github" {
 		return gitprovider.StaticResolver{P: gitprovider.NewFake()}, nil
 	}
-	if cfg.GitHubInstallationID != 0 {
-		slog.Warn("INARI_GITHUB_APP_INSTALLATION_ID is deprecated; install the platform app per-org instead (falls back to seeded installation)")
-	}
 	loader := gitkeys.Loader{MountRoot: cfg.TenantGitKeyMountRoot}
 	return gitgithub.NewResolver(gitgithub.ResolverConfig{
 		PlatformAppID:          cfg.GitHubAppID,
 		PlatformPrivateKeyFile: cfg.GitHubAppPrivateKeyFile,
 		PlatformAPIBase:        cfg.GitHubAPIBase,
 		PlatformAppSlug:        cfg.GitHubAppSlug,
-		LegacyInstallationID:   cfg.GitHubInstallationID,
 		CacheTTL:               cfg.GitHubInstallCacheTTL,
 		KeyLoader:              loader.Load,
 		OnResolved:             gitAuthAuditHook(database),
@@ -852,8 +831,8 @@ func run() error {
 
 	// Multi-repo GitOps registry (Feature A): team-filtered repo CRUD with
 	// guarded unregister, over the same inventory store + a repo-aware git
-	// resolver (per-repo BYO → org-wide app → platform app precedence).
-	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, orgGitConfigsAdapter{invStore, database}, git)
+	// resolver (per-repo BYO when present, otherwise the platform app).
+	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, git)
 	gitReposSvc := gitrepos.NewService(invStore, repoResolver, gateway.Queue(), auditStore, database)
 
 	// M4 git webhook ingress (parent plan §9 risk #1): per-repo hook
@@ -873,8 +852,8 @@ func run() error {
 		}
 		if cfg.WebhookBaseURL != "" {
 			gitReposSvc.WithWebhookProvisioner(gitwebhook.NewProvisioner(secretStore, cfg.WebhookBaseURL))
-			// Repos created outside gitrepos.Register (TZF baseline upsert,
-			// legacy git-config mirror), pre-webhook rows, and failed
+			// Repos created outside gitrepos.Register (TZF/effective-config
+			// baseline upserts), pre-webhook rows, and failed
 			// registration-time provisions get their hooks from the
 			// leader-leased sweeper — without one, PR-policy workloads on
 			// those repos could never be finalized post-merge.
@@ -1067,7 +1046,7 @@ func run() error {
 	}
 	tzfEnv.Wiring = &tenantzonefactory.ModuleWiring{
 		Tenants: svc, IDP: idp, Clusters: registry, Accounts: cloudAccountsSvc,
-		Git: gitPerRepo, GitCfg: orchestratorSvc,
+		Git:                gitPerRepo,
 		BaselineRepos:      baselineReposAdapter{invStore, database},
 		PlatformResources:  platformResourcesSvc,
 		PlatformGitOpsRepo: cfg.PlatformGitOpsRepo,
@@ -1116,8 +1095,7 @@ func run() error {
 			// state repo on rbac.mappings.updated / tenant & team lifecycle
 			// events; the tenant-local ArgoCD syncs them into the cluster.
 			audit.Named("rbac-materialize", func() *rbacmaterialize.Handler {
-				h := rbacmaterialize.NewHandler(svc,
-					rbacmaterialize.NewInventoryGitConfigs(database, inventory.NewStore()), gitprovider.PerRepo{R: git}, log).
+				h := rbacmaterialize.NewHandler(svc, gitprovider.PerRepo{R: git}, log).
 					WithStateRepoOrg(cfg.GitStateRepoOrg).
 					WithGitRepos(rbacmaterialize.NewInventoryGitRepos(database, inventory.NewStore()))
 				if cfg.RBACTeamRepoWrites {

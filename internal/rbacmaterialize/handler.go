@@ -20,16 +20,9 @@ type Tenancy interface {
 	ListRoles(ctx context.Context, orgID string) ([]types.Role, error)
 }
 
-// GitConfigs resolves the tenant's git target (satisfied by an adapter
-// over inventory.Store). A nil config means no git-config row: the
-// materializer falls back to the platform-owned <slug>-inari-state repo.
-type GitConfigs interface {
-	GitConfig(ctx context.Context, orgID string) (*types.TenantGitConfig, error)
-}
-
-// GitRepos is the registry seam (Feature A): the org's default repo row is
-// the authoritative baseline target when present; team rows feed the
-// optional per-team writes.
+// GitRepos is the sole configured repository seam: the org's default row is
+// the authoritative baseline target when present; team rows feed optional
+// per-team writes.
 type GitRepos interface {
 	GetDefaultGitRepo(ctx context.Context, orgID string) (*types.TenantGitRepo, error)
 	ListTeamGitRepos(ctx context.Context, orgID string) ([]*types.TenantGitRepo, error)
@@ -44,7 +37,6 @@ type GitRepos interface {
 // the dispatcher's at-least-once delivery.
 type Handler struct {
 	tenancy Tenancy
-	configs GitConfigs
 	git     gitprovider.Provider
 	log     *slog.Logger
 	// stateRepoOrg prefixes the fallback <slug>-inari-state repo with the
@@ -52,7 +44,7 @@ type Handler struct {
 	// owner-qualified repo names (github). Empty keeps the bare
 	// convention (fake/local providers).
 	stateRepoOrg string
-	// repos is the registry seam; nil = legacy targeting (git-config only).
+	// repos is the registry seam; nil means use only the platform convention.
 	repos GitRepos
 	// teamWrites enables the opt-in per-team repo path
 	// (teams/<team>/rbac/ in each team-scope repo). Default off.
@@ -60,11 +52,11 @@ type Handler struct {
 }
 
 // NewHandler wires the outbox consumer; a nil logger uses slog.Default.
-func NewHandler(ten Tenancy, configs GitConfigs, git gitprovider.Provider, log *slog.Logger) *Handler {
+func NewHandler(ten Tenancy, git gitprovider.Provider, log *slog.Logger) *Handler {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Handler{tenancy: ten, configs: configs, git: git, log: log}
+	return &Handler{tenancy: ten, git: git, log: log}
 }
 
 // WithStateRepoOrg sets the git owner for the fallback tenant state repo
@@ -201,9 +193,8 @@ func (h *Handler) writeTeamRepos(ctx context.Context, org *types.Organization, t
 }
 
 // target resolves repo/branch/policy for the baseline write: the registry's
-// default repo row wins when present (Feature A); otherwise the tenant
-// git-config; otherwise the platform convention (<slug>-inari-state, main,
-// direct; owner-qualified with stateRepoOrg when configured).
+// default row wins when present; otherwise the platform convention
+// (<slug>-inari-state, main, direct; owner-qualified with stateRepoOrg).
 func (h *Handler) target(ctx context.Context, org *types.Organization) (repo, branch string, policy types.CommitPolicy) {
 	repo, branch, policy = org.Slug+"-inari-state", "main", types.CommitPolicyDirect
 	if h.stateRepoOrg != "" {
@@ -226,26 +217,6 @@ func (h *Handler) target(ctx context.Context, org *types.Organization) (repo, br
 		if err != nil {
 			h.log.Warn("rbacmaterialize: default repo lookup failed, falling back", "org", org.ID, "error", err)
 		}
-	}
-	cfg, err := h.configs.GitConfig(ctx, org.ID)
-	if err != nil {
-		// A broken config lookup must not block materialization for every
-		// tenant; fall back to the convention and let the commit itself
-		// surface any real git problem.
-		h.log.Warn("rbacmaterialize: git config lookup failed, using defaults", "org", org.ID, "error", err)
-		return repo, branch, policy
-	}
-	if cfg == nil {
-		return repo, branch, policy
-	}
-	if cfg.Repo != "" {
-		repo = cfg.Repo
-	}
-	if cfg.BaseBranch != "" {
-		branch = cfg.BaseBranch
-	}
-	if cfg.CommitPolicy != "" {
-		policy = cfg.CommitPolicy
 	}
 	return repo, branch, policy
 }

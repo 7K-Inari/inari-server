@@ -16,7 +16,7 @@ const (
 	AuthModelPlatform AuthModel = "platform"
 	// AuthModelBYO is a tenant-supplied GitHub App (model B override).
 	AuthModelBYO AuthModel = "byo"
-	// AuthModelStatic is a fixed provider (fake/dev or legacy wiring).
+	// AuthModelStatic is a fixed provider (fake/dev wiring).
 	AuthModelStatic AuthModel = "static"
 	// AuthModelUser is the calling user's own git identity (model C): a
 	// per-user OAuth connection (ADR-0012) minting user access tokens.
@@ -75,27 +75,17 @@ type RepoStore interface {
 	GetDefaultGitRepo(ctx context.Context, orgID string) (*types.TenantGitRepo, error)
 }
 
-// OrgGitConfigs exposes the org-wide BYO GitHub App reference from
-// tenant_git_configs (the middle tier of the credential precedence:
-// per-repo BYO → org-wide app → platform app). A nil return means the org
-// has no org-wide app configured.
-type OrgGitConfigs interface {
-	OrgGitHubApp(ctx context.Context, orgID string) (*types.GitHubAppConfig, error)
-}
-
-// RepoResolver resolves git credentials for a registry repo row (Feature A):
-// it looks the row up by ID (or RepoSelectorDefault), merges the credential
-// precedence (per-repo BYO override → org-wide app → platform app), and
-// delegates to the credential Resolver.
+// RepoResolver resolves git credentials for a registry repo row. The selected
+// row's BYO app is used when present; otherwise the platform app resolves its
+// installation for the row's repository owner at runtime.
 type RepoResolver struct {
 	repos RepoStore
-	orgs  OrgGitConfigs
 	inner Resolver
 }
 
-// NewRepoResolver wires the facade. orgs may be nil (no org-wide fallback).
-func NewRepoResolver(repos RepoStore, orgs OrgGitConfigs, inner Resolver) *RepoResolver {
-	return &RepoResolver{repos: repos, orgs: orgs, inner: inner}
+// NewRepoResolver wires the facade.
+func NewRepoResolver(repos RepoStore, inner Resolver) *RepoResolver {
+	return &RepoResolver{repos: repos, inner: inner}
 }
 
 // ResolveRepo returns the repo row plus the Provider/AuthInfo resolved with
@@ -116,11 +106,7 @@ func (rr *RepoResolver) ResolveRepo(ctx context.Context, orgID, selector string)
 // registry itself, which already holds the row (including candidate rows
 // not yet persisted, at registration time).
 func (rr *RepoResolver) ResolveRow(ctx context.Context, row *types.TenantGitRepo) (Provider, *AuthInfo, error) {
-	cfg, err := rr.effectiveConfig(ctx, row.OrgID, row)
-	if err != nil {
-		return nil, nil, err
-	}
-	return rr.inner.ForTenant(ctx, cfg)
+	return rr.inner.ForTenant(ctx, rr.effectiveConfig(row))
 }
 
 // ValidateRepo resolves credentials for the row without returning a
@@ -142,11 +128,7 @@ func (rr *RepoResolver) ProbeRepo(ctx context.Context, row *types.TenantGitRepo)
 	if !ok {
 		return &types.GitProviderStatus{State: "unknown", AuthModel: "static"}
 	}
-	cfg, err := rr.effectiveConfig(ctx, row.OrgID, row)
-	if err != nil {
-		return &types.GitProviderStatus{State: "unknown"}
-	}
-	return prober.Probe(ctx, cfg)
+	return prober.Probe(ctx, rr.effectiveConfig(row))
 }
 
 func (rr *RepoResolver) repoRow(ctx context.Context, orgID, selector string) (*types.TenantGitRepo, error) {
@@ -156,26 +138,17 @@ func (rr *RepoResolver) repoRow(ctx context.Context, orgID, selector string) (*t
 	return rr.repos.GetGitRepo(ctx, orgID, selector)
 }
 
-// effectiveConfig merges the repo row with the credential precedence:
-// the row's own BYO app wins; otherwise the org-wide app from
-// tenant_git_configs; otherwise nil (platform app, model A).
-func (rr *RepoResolver) effectiveConfig(ctx context.Context, orgID string, row *types.TenantGitRepo) (*types.TenantGitConfig, error) {
-	app := row.GitHubApp
-	if app == nil && rr.orgs != nil {
-		orgApp, err := rr.orgs.OrgGitHubApp(ctx, orgID)
-		if err != nil {
-			return nil, err
-		}
-		app = orgApp
-	}
+// effectiveConfig selects only the row's BYO app or the platform app; there
+// is no second organization-level credential store or fallback tier.
+func (rr *RepoResolver) effectiveConfig(row *types.TenantGitRepo) *types.TenantGitConfig {
 	return &types.TenantGitConfig{
-		OrgID: orgID, Repo: row.Repo,
+		OrgID: row.OrgID, Repo: row.Repo,
 		CommitPolicy: row.CommitPolicy, BaseBranch: row.BaseBranch,
-		GitHubApp: app,
-	}, nil
+		GitHubApp: row.GitHubApp,
+	}
 }
 
-// StaticResolver wraps a single Provider (fake/dev and legacy wiring).
+// StaticResolver wraps a single Provider (fake/dev wiring).
 type StaticResolver struct{ P Provider }
 
 func (s StaticResolver) ForTenant(context.Context, *types.TenantGitConfig) (Provider, *AuthInfo, error) {

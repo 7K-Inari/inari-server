@@ -107,7 +107,7 @@ func newITServer(t *testing.T) *itFixture {
 	fake := gitprovider.NewFake()
 	queue := &itQueue{}
 	svc := gitrepos.NewService(inventory.NewStore(),
-		gitprovider.NewRepoResolver(nil, nil, gitprovider.StaticResolver{P: fake}),
+		gitprovider.NewRepoResolver(nil, gitprovider.StaticResolver{P: fake}),
 		queue, auditStore, database)
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
@@ -370,7 +370,7 @@ func TestGitRepoUnregisterGuardAndTeardown(t *testing.T) {
 	}
 	if err := store.Create(ctx, f.database.Pool, &types.ResourceInstance{
 		ID: "inst-1", OrgID: "org:1", ClusterID: "cluster-1", CatalogItemID: "platform:cert-manager",
-		Version: "v1", Spec: json.RawMessage(`{}`), State: "running", ManagementMode: "adopt",
+		Version: "v1", Spec: json.RawMessage(`{}`), State: "running", ManagementMode: "adopt", RepoID: repoID,
 	}); err != nil {
 		t.Fatal(err)
 	}

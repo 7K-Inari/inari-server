@@ -9,25 +9,8 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// inventoryGitConfigs adapts inventory.Store to the GitConfigs seam: the
-// tenant git-config projection lives in the inventory module's store.
-type inventoryGitConfigs struct {
-	db    *db.DB
-	store *inventory.Store
-}
-
-// NewInventoryGitConfigs wires the production GitConfigs implementation.
-func NewInventoryGitConfigs(database *db.DB, store *inventory.Store) GitConfigs {
-	return &inventoryGitConfigs{db: database, store: store}
-}
-
-func (a *inventoryGitConfigs) GitConfig(ctx context.Context, orgID string) (*types.TenantGitConfig, error) {
-	return a.store.GitConfig(ctx, a.db.Pool, orgID)
-}
-
-// inventoryGitRepos adapts inventory.Store to the GitRepos registry seam
-// (Feature A): the default row targets the baseline write; team rows feed
-// the opt-in per-team writes.
+// inventoryGitRepos adapts inventory.Store to the sole GitRepos registry seam:
+// the default row targets the baseline write; team rows feed optional writes.
 type inventoryGitRepos struct {
 	db    *db.DB
 	store *inventory.Store
@@ -47,8 +30,6 @@ func (a *inventoryGitRepos) GetDefaultGitRepo(ctx context.Context, orgID string)
 }
 
 func (a *inventoryGitRepos) ListTeamGitRepos(ctx context.Context, orgID string) ([]*types.TenantGitRepo, error) {
-	// An empty teamIDs filter returns all repos; keep only team-scope rows
-	// with an owning team.
 	all, err := a.store.ListGitRepos(ctx, a.db.Pool, orgID, nil)
 	if err != nil {
 		return nil, err

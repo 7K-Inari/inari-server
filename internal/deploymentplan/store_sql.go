@@ -43,7 +43,7 @@ func (s *SQLStore) CreatePlan(ctx context.Context, plan *Plan) error {
 			 app_version, app_ref, app_digest, pack_item_id, pack_version, pack_digest, pack_render_contract,
 			 capability_digest, plan_fingerprint, state, gate_state, plan_document, error_code, error_message, created_at, updated_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
-			plan.ID, plan.OrgID, plan.Requester, plan.IdempotencyKey, plan.Operation, plan.Source.Kind, nullable(plan.AppInstanceID), nullable(plan.ScaffoldRunID), plan.AppClusterID,
+			plan.ID, plan.OrgID, plan.Requester, plan.IdempotencyKey, plan.Operation, plan.Source.Kind, nullable(plan.AppInstanceID), nullable(plan.ScaffoldRunID), nullable(plan.AppClusterID),
 			plan.App.Version, plan.App.Ref, plan.App.Digest, packField(plan, "item"), packField(plan, "version"), packField(plan, "digest"), packField(plan, "contract"),
 			plan.CapabilityDigest, plan.PlanFingerprint, plan.State, mustJSON(plan.Gate), raw, plan.ErrorCode, plan.ErrorMessage, plan.CreatedAt, plan.UpdatedAt)
 		if err != nil {
@@ -107,7 +107,7 @@ func (s *SQLStore) UpdatePlan(ctx context.Context, plan *Plan) error {
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE deployment_plans SET app_instance_id=$2, scaffold_run_id=$3, app_cluster_id=$4,
 			state=$5, plan_document=$6, error_code=$7, error_message=$8, updated_at=$9 WHERE id=$1 AND org_id=$10`,
-			plan.ID, nullable(plan.AppInstanceID), nullable(plan.ScaffoldRunID), plan.AppClusterID, plan.State, raw, plan.ErrorCode, plan.ErrorMessage, plan.UpdatedAt, plan.OrgID)
+			plan.ID, nullable(plan.AppInstanceID), nullable(plan.ScaffoldRunID), nullable(plan.AppClusterID), plan.State, raw, plan.ErrorCode, plan.ErrorMessage, plan.UpdatedAt, plan.OrgID)
 		if err != nil {
 			return err
 		}

@@ -6,12 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 
 	observability "github.com/7K-Inari/inari-api/contract/observability/v1"
 	"github.com/7K-Inari/inari-server/internal/deploymentplan"
@@ -31,7 +27,8 @@ func TestMigrationAndSQLStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `INSERT INTO organizations (id, slug, display_name, keycloak_org_id) VALUES ('org:1','acme','Acme','kc-1')`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO organizations (id, slug, display_name, keycloak_org_id) VALUES ('org:1','acme','Acme','kc-1');
+		INSERT INTO clusters (id, org_id, name, state) VALUES ('cluster-mon','org:1','Monitoring','active')`); err != nil {
 		t.Fatal(err)
 	}
 	store := deploymentplan.NewSQLStore(database)
@@ -102,24 +99,6 @@ func TestMigrationAndSQLStoreRoundTrip(t *testing.T) {
 	if receipts != 2 {
 		t.Fatalf("attempt-aware transactions left %d verification receipts, want 2", receipts)
 	}
-	sqlDB := stdlib.OpenDBFromPool(database.Pool)
-	defer sqlDB.Close()
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS("../db/migrations"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := provider.DownTo(ctx, 44); err != nil {
-		t.Fatalf("down with retry evidence: %v", err)
-	}
-	if _, err := provider.UpTo(ctx, 45); err != nil {
-		t.Fatalf("reapply attempt migration: %v", err)
-	}
-	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM observability_verification_results WHERE companion_id='oc-1'`).Scan(&receipts); err != nil {
-		t.Fatal(err)
-	}
-	if receipts != 1 {
-		t.Fatalf("rollback retained %d rows for the legacy key, want 1", receipts)
-	}
 }
 
 func TestBlockedCompanionCanBeSupersededByFreshPlan(t *testing.T) {
@@ -157,42 +136,5 @@ func TestBlockedCompanionCanBeSupersededByFreshPlan(t *testing.T) {
 	}
 	if err := create("dp-blocked-2"); err != nil {
 		t.Fatalf("fresh plan could not supersede blocked intent: %v", err)
-	}
-}
-
-func TestDeploymentObservabilityDownLeavesExistingTables(t *testing.T) {
-	ctx := context.Background()
-	pg, err := testutil.SharedPostgres(ctx)
-	if err != nil {
-		t.Skipf("testcontainers unavailable: %v", err)
-	}
-	database, err := testdb.NewDatabase(t, pg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB := stdlib.OpenDBFromPool(database.Pool)
-	defer sqlDB.Close()
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS("../db/migrations"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := provider.DownTo(ctx, 42); err != nil {
-		t.Fatalf("down through 0043: %v", err)
-	}
-	for _, table := range []string{"deployment_plans", "observability_companions", "observability_verification_results"} {
-		var exists *string
-		if err := database.Pool.QueryRow(ctx, `SELECT to_regclass($1)`, table).Scan(&exists); err != nil {
-			t.Fatal(err)
-		}
-		if exists != nil && *exists != "" {
-			t.Fatalf("table %s survived down migration", table)
-		}
-	}
-	var targets *string
-	if err := database.Pool.QueryRow(ctx, `SELECT to_regclass('resource_targets')`).Scan(&targets); err != nil {
-		t.Fatal(err)
-	}
-	if targets == nil || *targets == "" {
-		t.Fatal("down migration removed existing resource targets")
 	}
 }

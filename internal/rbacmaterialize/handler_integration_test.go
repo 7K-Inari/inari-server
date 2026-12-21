@@ -12,7 +12,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
-	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/rbacmaterialize"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
@@ -55,11 +54,11 @@ func (f *fakeIdP) RemoveOrganizationMember(context.Context, string, string) erro
 func (f *fakeIdP) ListOrganizationMembers(context.Context, string) ([]*types.User, error) {
 	return nil, nil
 }
-func (f *fakeIdP) AddGroupMember(context.Context, string, string) error           { return nil }
-func (f *fakeIdP) RemoveGroupMember(context.Context, string, string) error        { return nil }
-func (f *fakeIdP) ListGroupMembers(context.Context, string) ([]string, error)     { return nil, nil }
-func (f *fakeIdP) GetUser(context.Context, string) (*types.User, error)           { return nil, nil }
-func (f *fakeIdP) GetUserByEmail(context.Context, string) (*types.User, error)    { return nil, nil }
+func (f *fakeIdP) AddGroupMember(context.Context, string, string) error        { return nil }
+func (f *fakeIdP) RemoveGroupMember(context.Context, string, string) error     { return nil }
+func (f *fakeIdP) ListGroupMembers(context.Context, string) ([]string, error)  { return nil, nil }
+func (f *fakeIdP) GetUser(context.Context, string) (*types.User, error)        { return nil, nil }
+func (f *fakeIdP) GetUserByEmail(context.Context, string) (*types.User, error) { return nil, nil }
 
 func setup(t *testing.T) (*db.DB, *tenancy.Service, *gitprovider.Fake, *audit.Dispatcher, context.Context) {
 	t.Helper()
@@ -67,8 +66,7 @@ func setup(t *testing.T) (*db.DB, *tenancy.Service, *gitprovider.Fake, *audit.Di
 	ctx := context.Background()
 	svc := tenancy.NewService(database, &fakeIdP{}, tenancy.NewStore(), audit.NewStore())
 	git := gitprovider.NewFake()
-	h := rbacmaterialize.NewHandler(svc,
-		rbacmaterialize.NewInventoryGitConfigs(database, inventory.NewStore()), git, nil)
+	h := rbacmaterialize.NewHandler(svc, git, nil)
 	disp := eventbustest.Dispatcher(t, database, 10*time.Millisecond, audit.Named("rbac-materialize", h))
 	return database, svc, git, disp, ctx
 }

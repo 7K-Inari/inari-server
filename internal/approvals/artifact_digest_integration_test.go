@@ -24,6 +24,7 @@ func TestApprovalArtifactDigestRoundTrip(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		INSERT INTO organizations (id, slug, display_name, keycloak_org_id) VALUES ('org:1','acme','Acme','kc-1');
+		INSERT INTO clusters (id, org_id, name) VALUES ('c1','org:1','c1');
 		INSERT INTO catalog_items (id, source, name, display_name, description, snapshot_present)
 		VALUES ('core/web-service','curated','web-service','Web service','',true);
 	`); err != nil {

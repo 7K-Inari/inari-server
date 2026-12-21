@@ -341,11 +341,11 @@ func (s *Service) currentInstancePlan(ctx context.Context, orgID, subject, insta
 		return nil, err
 	}
 	if instance.CatalogItemID == "" || instance.Version == "" || instance.ArtifactDigest == "" {
-		return nil, invalidPlanInput("capability_unavailable: legacy instance has no recorded artifact digest")
+		return nil, invalidPlanInput("capability_unavailable: instance has no recorded artifact digest")
 	}
 	targets, err := s.targets.List(ctx, orgID, subject, resourcetargets.ListFilter{Capability: resourcetargets.CapabilityDeploymentCluster, Action: resourcetargets.ActionUse, ResourceRef: &resourcetargets.TargetResourceRef{Kind: resourcetargets.ResourceKindCluster, ID: instance.ClusterID}})
 	if err != nil || len(targets) == 0 {
-		return nil, invalidPlanInput("capability_unavailable: legacy instance has no entitled deployment target")
+		return nil, invalidPlanInput("capability_unavailable: instance has no entitled deployment target")
 	}
 	target := targets[0]
 	if hint != nil {

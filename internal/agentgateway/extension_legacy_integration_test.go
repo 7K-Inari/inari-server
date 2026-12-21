@@ -87,7 +87,7 @@ func TestExtensionInvokeLegacyProtoJSONGRPCCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(due) == 1 {
-			if err := r.gw.Queue().Complete(ctx, due[0].ID, "acked", "legacy ack"); err != nil {
+			if err := r.gw.Queue().Complete(ctx, cluster.ID, due[0].ID, "acked", "legacy ack"); err != nil {
 				t.Fatal(err)
 			}
 			break

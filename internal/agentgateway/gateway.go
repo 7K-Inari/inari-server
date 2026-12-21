@@ -31,7 +31,9 @@ import (
 type Config struct {
 	PingInterval         time.Duration
 	CommandPollInterval  time.Duration
+	CommandPollJitter    time.Duration
 	CommandRetryAfter    time.Duration
+	CommandAckFallback   time.Duration
 	InstanceID           string
 	SessionTTL           time.Duration
 	SessionRenewInterval time.Duration
@@ -72,6 +74,15 @@ func (c *Config) withDefaults() Config {
 	}
 	if out.CommandRetryAfter <= 0 {
 		out.CommandRetryAfter = 30 * time.Second
+	}
+	if out.CommandPollInterval < out.CommandRetryAfter {
+		out.CommandPollInterval = out.CommandRetryAfter
+	}
+	if out.CommandPollJitter <= 0 {
+		out.CommandPollJitter = out.CommandRetryAfter / 4
+	}
+	if out.CommandAckFallback <= 0 {
+		out.CommandAckFallback = 5 * time.Second
 	}
 	if out.InstanceID == "" {
 		host, _ := os.Hostname()
@@ -115,10 +126,11 @@ func (c *Config) withDefaults() Config {
 type commandQueue interface {
 	Enqueue(ctx context.Context, cmd *types.AgentCommand) error
 	Due(ctx context.Context, clusterID string, limit int) ([]types.AgentCommand, error)
-	MarkDelivered(ctx context.Context, id string) error
-	Complete(ctx context.Context, id string, status types.CommandStatus, message string) error
+	MarkDeliveredBatch(ctx context.Context, clusterID string, ids []string) error
+	Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) error
 	CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) error
-	Get(ctx context.Context, id string) (*types.AgentCommand, error)
+	GetForCluster(ctx context.Context, clusterID, id string) (*types.AgentCommand, error)
+	ResolveForAck(ctx context.Context, clusterID, bareID string) (*types.AgentCommand, error)
 }
 
 // capabilityIngestor is the session-facing capability-ingest seam
@@ -174,6 +186,8 @@ type Gateway struct {
 	admissionLocks sync.Map
 	sessionStore   sessionStore
 	metrics        Metrics
+	ackMu          sync.Mutex
+	ackWaiters     map[commandWaiterKey]map[chan struct{}]struct{}
 
 	lifecycleMu   sync.RWMutex
 	accepting     bool

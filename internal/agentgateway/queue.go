@@ -12,9 +12,17 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
+var ErrAmbiguousCommandID = errors.New("agentgateway: ambiguous agent command ID")
+
+var ackCommandPrefixes = []string{
+	"register-argocd-app:",
+	"register-argocd-appset:",
+	"register-argocd-app-manifest:",
+}
+
 // Queue is the durable per-agent command queue backing at-least-once
-// delivery (plan §5.2). Command IDs are idempotency keys; a command leaves
-// the queue only via an explicit ack/nack from the agent.
+// delivery. Command IDs are idempotency keys; terminal state requires an
+// explicit ack/nack or a dedicated response event.
 type Queue struct {
 	db         *db.DB
 	retryAfter time.Duration
@@ -73,18 +81,27 @@ func (q *Queue) Due(ctx context.Context, clusterID string, limit int) ([]types.A
 	return out, rows.Err()
 }
 
-// MarkDelivered records a send attempt.
-func (q *Queue) MarkDelivered(ctx context.Context, id string) error {
-	const sql = `UPDATE agent_commands SET status = 'delivered', attempts = attempts + 1, updated_at = now()
-	             WHERE id = $1 AND status IN ('pending', 'delivered')`
-	_, err := q.db.Pool.Exec(ctx, sql, id)
+// MarkDeliveredBatch records all successful sends from one dispatch pass in a
+// single statement. The status guard prevents a racing terminal ACK from
+// being reverted to delivered.
+func (q *Queue) MarkDeliveredBatch(ctx context.Context, clusterID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	const sql = `UPDATE agent_commands
+	             SET status = 'delivered', attempts = attempts + 1, updated_at = now()
+	             WHERE cluster_id = $1 AND id = ANY($2) AND status IN ('pending', 'delivered')`
+	_, err := q.db.Pool.Exec(ctx, sql, clusterID, ids)
 	return err
 }
 
+// MarkDelivered is retained for callers outside the session hot path.
+func (q *Queue) MarkDelivered(ctx context.Context, clusterID, id string) error {
+	return q.MarkDeliveredBatch(ctx, clusterID, []string{id})
+}
+
 // CompletePendingByType retires every pending/delivered command of one type
-// for a cluster. Used for commands the agent answers with a dedicated
-// response event instead of a CommandAck (e.g. resync requests, answered by
-// EVENT_TYPE_RESYNC_RESPONSE).
+// for a cluster.
 func (q *Queue) CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) error {
 	const sql = `UPDATE agent_commands SET status = 'acked', result_message = $3, updated_at = now()
 	             WHERE cluster_id = $1 AND type = $2 AND status IN ('pending', 'delivered')`
@@ -92,26 +109,72 @@ func (q *Queue) CompletePendingByType(ctx context.Context, clusterID, cmdType, m
 	return err
 }
 
-// Get returns one command by id (used by the extension-gateway tunnel to
-// await the agent's ack).
-func (q *Queue) Get(ctx context.Context, id string) (*types.AgentCommand, error) {
-	const sql = `SELECT id, cluster_id, type, payload, status, attempts, result_message, created_at, updated_at
-	             FROM agent_commands WHERE id = $1`
+func scanCommand(row pgx.Row) (*types.AgentCommand, error) {
 	var c types.AgentCommand
-	err := q.db.Pool.QueryRow(ctx, sql, id).Scan(&c.ID, &c.ClusterID, &c.Type, &c.Payload,
-		&c.Status, &c.Attempts, &c.ResultMessage, &c.CreatedAt, &c.UpdatedAt)
-	if err != nil {
+	if err := row.Scan(&c.ID, &c.ClusterID, &c.Type, &c.Payload, &c.Status,
+		&c.Attempts, &c.ResultMessage, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, err
 	}
 	return &c, nil
 }
 
-// Complete records the agent's ack/nack; the command leaves the queue.
-func (q *Queue) Complete(ctx context.Context, id string, status types.CommandStatus, message string) error {
+const commandColumns = `id, cluster_id, type, payload, status, attempts, result_message, created_at, updated_at`
+
+// Get returns one command by its globally unique journal ID.
+func (q *Queue) Get(ctx context.Context, id string) (*types.AgentCommand, error) {
+	return scanCommand(q.db.Pool.QueryRow(ctx, `SELECT `+commandColumns+` FROM agent_commands WHERE id = $1`, id))
+}
+
+// GetForCluster returns a command only when it belongs to the authenticated
+// stream's cluster.
+func (q *Queue) GetForCluster(ctx context.Context, clusterID, id string) (*types.AgentCommand, error) {
+	return scanCommand(q.db.Pool.QueryRow(ctx, `SELECT `+commandColumns+`
+		FROM agent_commands WHERE cluster_id = $1 AND id = $2`, clusterID, id))
+}
+
+// ResolveForAck resolves the agent's bare payload command ID and every known
+// namespaced journal form in one cluster-scoped query. Multiple matches are
+// rejected instead of depending on lookup order.
+func (q *Queue) ResolveForAck(ctx context.Context, clusterID, bareID string) (*types.AgentCommand, error) {
+	ids := make([]string, 0, 1+len(ackCommandPrefixes))
+	ids = append(ids, bareID)
+	for _, prefix := range ackCommandPrefixes {
+		ids = append(ids, prefix+bareID)
+	}
+	rows, err := q.db.Pool.Query(ctx, `SELECT `+commandColumns+`
+		FROM agent_commands WHERE cluster_id = $1 AND id = ANY($2) ORDER BY id`, clusterID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var matches []*types.AgentCommand
+	for rows.Next() {
+		cmd, err := scanCommand(rows)
+		if err != nil {
+			return nil, err
+		}
+		matches = append(matches, cmd)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	switch len(matches) {
+	case 0:
+		return nil, pgx.ErrNoRows
+	case 1:
+		return matches[0], nil
+	default:
+		return nil, fmt.Errorf("%w: %q matches %d journal rows", ErrAmbiguousCommandID, bareID, len(matches))
+	}
+}
+
+// Complete records the agent's ack/nack for a command owned by clusterID.
+func (q *Queue) Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) error {
 	if status != types.CommandStatusAcked && status != types.CommandStatusNacked {
 		return fmt.Errorf("agentgateway: invalid terminal status %q", status)
 	}
-	const sql = `UPDATE agent_commands SET status = $2, result_message = $3, updated_at = now() WHERE id = $1`
-	_, err := q.db.Pool.Exec(ctx, sql, id, status, message)
+	const sql = `UPDATE agent_commands SET status = $3, result_message = $4, updated_at = now()
+	             WHERE cluster_id = $1 AND id = $2`
+	_, err := q.db.Pool.Exec(ctx, sql, clusterID, id, status, message)
 	return err
 }

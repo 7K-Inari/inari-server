@@ -257,13 +257,22 @@ func (g *Gateway) invokeExtension(ctx context.Context, req *agentv1.InvokeAction
 	return ack, nil
 }
 
-// awaitAck polls the command journal until the agent acks (or the wait
-// expires). The dispatch loop delivers at-least-once; the agent is
-// idempotent on command id.
+// awaitAck performs an initial authoritative read, then uses terminal
+// wakeups and a slow durable fallback. The agent remains idempotent on
+// command ID, so dispatch is still at-least-once.
 func (g *Gateway) awaitAck(ctx context.Context, clusterID, commandID string, wait time.Duration) (*agentv1.CommandAck, error) {
-	deadline := time.Now().Add(wait)
+	wake, unregister := g.registerAckWaiter(clusterID, commandID)
+	defer unregister()
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	fallback := g.cfg.CommandAckFallback
+	if fallback <= 0 {
+		fallback = 5 * time.Second
+	}
+	fallbackTimer := time.NewTimer(fallback)
+	defer fallbackTimer.Stop()
 	for {
-		cmd, err := g.queue.Get(ctx, commandID)
+		cmd, err := g.queue.GetForCluster(ctx, clusterID, commandID)
 		if err == nil {
 			switch cmd.Status {
 			case types.CommandStatusAcked:
@@ -275,13 +284,20 @@ func (g *Gateway) awaitAck(ctx context.Context, clusterID, commandID string, wai
 		if !g.hasLiveSession(clusterID) {
 			return nil, connect.Errorf(connect.CodeUnavailable, "agent disconnected while awaiting command %q", commandID)
 		}
-		if time.Now().After(deadline) {
-			return nil, connect.Errorf(connect.CodeDeadlineExceeded, "agent did not ack within %s (offline?)", wait)
-		}
 		select {
 		case <-ctx.Done():
 			return nil, connect.NewError(connect.CodeCanceled, ctx.Err().Error())
-		case <-time.After(500 * time.Millisecond):
+		case <-deadline.C:
+			return nil, connect.Errorf(connect.CodeDeadlineExceeded, "agent did not ack within %s (offline?)", wait)
+		case <-wake:
+		case <-fallbackTimer.C:
 		}
+		if !fallbackTimer.Stop() {
+			select {
+			case <-fallbackTimer.C:
+			default:
+			}
+		}
+		fallbackTimer.Reset(fallback)
 	}
 }

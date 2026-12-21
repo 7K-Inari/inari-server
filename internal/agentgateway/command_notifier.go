@@ -12,12 +12,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 type sessionNotification struct {
 	ClusterID     string `json:"clusterId"`
 	SessionID     string `json:"sessionId"`
 	OwnerInstance string `json:"ownerInstance"`
+}
+
+type commandNotification struct {
+	ClusterID string              `json:"clusterId"`
+	CommandID string              `json:"commandId"`
+	Status    types.CommandStatus `json:"status"`
+}
+
+type commandWaiterKey struct {
+	clusterID string
+	commandID string
 }
 
 // commandNotifyLoop owns the single agentgateway LISTEN connection for this
@@ -31,7 +43,7 @@ func (g *Gateway) commandNotifyLoop(ctx context.Context, ready chan<- struct{}) 
 			return
 		}
 		g.listenerEvent(ctx, "error")
-		slog.Warn("agentgateway: session listener reconnecting", "error", err)
+		slog.Warn("agentgateway: command/session listener reconnecting", "error", err)
 		wait := jitterReconnect(delay, g.cfg.ListenerReconnectMax)
 		select {
 		case <-ctx.Done():
@@ -69,8 +81,10 @@ func (g *Gateway) listenForSessions(ctx context.Context, readyOnce *sync.Once, r
 		return err
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{db.AgentSessionsChannel}.Sanitize()); err != nil {
-		return err
+	for _, channel := range []string{db.AgentSessionsChannel, db.AgentCommandsChannel} {
+		if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{channel}.Sanitize()); err != nil {
+			return err
+		}
 	}
 	readyOnce.Do(func() { close(ready) })
 	g.listenerEvent(ctx, "connected")
@@ -79,7 +93,12 @@ func (g *Gateway) listenForSessions(ctx context.Context, readyOnce *sync.Once, r
 		if err != nil {
 			return err
 		}
-		g.handleSessionNotification(ctx, notification.Payload)
+		switch notification.Channel {
+		case db.AgentSessionsChannel:
+			g.handleSessionNotification(ctx, notification.Payload)
+		case db.AgentCommandsChannel:
+			g.handleCommandNotification(notification.Payload)
+		}
 	}
 }
 
@@ -104,6 +123,78 @@ func (g *Gateway) handleSessionNotification(ctx context.Context, payload string)
 	}
 }
 
+func (g *Gateway) handleCommandNotification(payload string) {
+	var n commandNotification
+	if err := json.Unmarshal([]byte(payload), &n); err != nil || n.ClusterID == "" || n.CommandID == "" {
+		g.listenerEvent(context.Background(), "invalid")
+		return
+	}
+	g.commandEvent(context.Background(), "wakeup", string(n.Status))
+	switch n.Status {
+	case types.CommandStatusPending:
+		if local := g.localSession(n.ClusterID); local != nil {
+			select {
+			case local.dispatch <- struct{}{}:
+			default:
+			}
+		}
+	case types.CommandStatusAcked, types.CommandStatusNacked:
+		g.signalAckWaiters(n.ClusterID, n.CommandID)
+	}
+}
+
+func (g *Gateway) registerAckWaiter(clusterID, commandID string) (<-chan struct{}, func()) {
+	wake := make(chan struct{}, 1)
+	key := commandWaiterKey{clusterID: clusterID, commandID: commandID}
+	g.ackMu.Lock()
+	if g.ackWaiters == nil {
+		g.ackWaiters = map[commandWaiterKey]map[chan struct{}]struct{}{}
+	}
+	listeners := g.ackWaiters[key]
+	if listeners == nil {
+		listeners = map[chan struct{}]struct{}{}
+		g.ackWaiters[key] = listeners
+	}
+	listeners[wake] = struct{}{}
+	g.ackMu.Unlock()
+	return wake, func() {
+		g.ackMu.Lock()
+		delete(listeners, wake)
+		if len(listeners) == 0 {
+			delete(g.ackWaiters, key)
+		}
+		g.ackMu.Unlock()
+	}
+}
+
+func (g *Gateway) signalAckWaiters(clusterID, commandID string) {
+	key := commandWaiterKey{clusterID: clusterID, commandID: commandID}
+	g.ackMu.Lock()
+	defer g.ackMu.Unlock()
+	for wake := range g.ackWaiters[key] {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (g *Gateway) signalPresence(clusterID string) {
+	g.ackMu.Lock()
+	defer g.ackMu.Unlock()
+	for key, listeners := range g.ackWaiters {
+		if key.clusterID != clusterID {
+			continue
+		}
+		for wake := range listeners {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
 func (g *Gateway) renewalLoop(ctx context.Context) {
 	for {
 		delay := g.cfg.SessionRenewInterval
@@ -117,4 +208,16 @@ func (g *Gateway) renewalLoop(ctx context.Context) {
 			g.renewSessions(ctx)
 		}
 	}
+}
+
+func (g *Gateway) nextCommandPollDelay() time.Duration {
+	base := g.cfg.CommandPollInterval
+	if base < g.cfg.CommandRetryAfter {
+		base = g.cfg.CommandRetryAfter
+	}
+	delay := base
+	if g.cfg.CommandPollJitter > 0 {
+		delay += time.Duration(rand.Float64() * float64(g.cfg.CommandPollJitter))
+	}
+	return delay
 }

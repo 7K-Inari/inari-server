@@ -419,7 +419,7 @@ func TestExtensionInvokeMintsCredentialRef(t *testing.T) {
 		if len(due) == 1 {
 			payload = string(due[0].Payload)
 			cmdID = due[0].ID
-			if err := r.gw.Queue().Complete(ctx, cmdID, "acked", "ok"); err != nil {
+			if err := r.gw.Queue().Complete(ctx, cluster.ID, cmdID, "acked", "ok"); err != nil {
 				t.Fatal(err)
 			}
 			break

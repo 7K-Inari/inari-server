@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -287,15 +288,13 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 		// "register-argocd-app-manifest:<id>"). Resolve the queued command
 		// ID before completing so acks actually retire.
 		cmdID := ack.CommandId
-		if _, err := s.gw.queue.Get(ctx, cmdID); err != nil {
-			for _, prefix := range []string{"register-argocd-app:", "register-argocd-appset:", "register-argocd-app-manifest:"} {
-				if _, err := s.gw.queue.Get(ctx, prefix+cmdID); err == nil {
-					cmdID = prefix + cmdID
-					break
-				}
-			}
+		resolved, err := s.gw.queue.ResolveForAck(ctx, s.cluster.ID, cmdID)
+		if err == nil {
+			cmdID = resolved.ID
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("resolve command ACK: %w", err)
 		}
-		if err := s.gw.queue.Complete(ctx, cmdID, status, ack.Message); err != nil {
+		if err := s.gw.queue.Complete(ctx, s.cluster.ID, cmdID, status, ack.Message); err != nil {
 			return nil, fmt.Errorf("complete command: %w", err)
 		}
 		// A failed register-argocd-app delivery must surface on the instance
@@ -402,11 +401,21 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 	return out, nil
 }
 
-// dispatchDue sends pending/unacked commands (at-least-once delivery).
+// dispatchDue sends pending/unacked commands (at-least-once delivery) and
+// records every successful send from the pass in one batch statement.
 func (s *session) dispatchDue(ctx context.Context, c streamConn) error {
 	due, err := s.gw.queue.Due(ctx, s.cluster.ID, 50)
 	if err != nil {
 		return err
+	}
+	sent := make([]string, 0, len(due))
+	markSent := func() error {
+		if len(sent) == 0 {
+			return nil
+		}
+		batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return s.gw.queue.MarkDeliveredBatch(batchCtx, s.cluster.ID, sent)
 	}
 	for _, cmd := range due {
 		var any anypb.Any
@@ -422,12 +431,17 @@ func (s *session) dispatchDue(ctx context.Context, c streamConn) error {
 			Time:       timestamppb.Now(),
 		}
 		if err := c.Send(&agentv1.ConnectResponse{Event: ev}); err != nil {
+			if batchErr := markSent(); batchErr != nil {
+				return errors.Join(err, batchErr)
+			}
 			return err
 		}
-		if err := s.gw.queue.MarkDelivered(ctx, cmd.ID); err != nil {
-			return err
-		}
+		sent = append(sent, cmd.ID)
 	}
+	if err := markSent(); err != nil {
+		return err
+	}
+	s.gw.commandEvent(ctx, "dispatch", "success")
 	return nil
 }
 
@@ -457,8 +471,15 @@ func (s *session) run(ctx context.Context, c streamConn) error {
 
 	pingTick := time.NewTicker(s.gw.cfg.PingInterval)
 	defer pingTick.Stop()
-	cmdTick := time.NewTicker(s.gw.cfg.CommandPollInterval)
-	defer cmdTick.Stop()
+	var dispatch <-chan struct{}
+	if s.handle != nil {
+		dispatch = s.handle.dispatch
+	}
+	if err := s.dispatchDue(ctx, c); err != nil {
+		return err
+	}
+	cmdTimer := time.NewTimer(s.gw.nextCommandPollDelay())
+	defer cmdTimer.Stop()
 
 	for {
 		select {
@@ -493,10 +514,22 @@ func (s *session) run(ctx context.Context, c streamConn) error {
 			if err := c.Send(&agentv1.ConnectResponse{Event: ev}); err != nil {
 				return err
 			}
-		case <-cmdTick.C:
+		case <-dispatch:
 			if err := s.dispatchDue(ctx, c); err != nil {
 				return err
 			}
+			if !cmdTimer.Stop() {
+				select {
+				case <-cmdTimer.C:
+				default:
+				}
+			}
+			cmdTimer.Reset(s.gw.nextCommandPollDelay())
+		case <-cmdTimer.C:
+			if err := s.dispatchDue(ctx, c); err != nil {
+				return err
+			}
+			cmdTimer.Reset(s.gw.nextCommandPollDelay())
 		}
 	}
 }

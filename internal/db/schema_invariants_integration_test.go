@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	schemaRoleA = "00000000-0000-0000-0000-0000000000a1"
-	schemaRoleB = "00000000-0000-0000-0000-0000000000b1"
-	schemaTeamA = "00000000-0000-0000-0000-0000000000a2"
-	schemaTeamB = "00000000-0000-0000-0000-0000000000b2"
+	schemaRoleA  = "00000000-0000-0000-0000-0000000000a1"
+	schemaRoleB  = "00000000-0000-0000-0000-0000000000b1"
+	schemaTeamA  = "00000000-0000-0000-0000-0000000000a2"
+	schemaTeamB  = "00000000-0000-0000-0000-0000000000b2"
+	schemaRoleA2 = "00000000-0000-0000-0000-0000000000a3"
 )
 
 type schemaFixture struct {
@@ -46,6 +47,7 @@ func newSchemaFixture(t *testing.T) *schemaFixture {
 		`INSERT INTO users (id) VALUES ('user:a'),('user:b'),('user:c')`,
 		`INSERT INTO roles (id,org_id,name,display_name) VALUES
 			('` + schemaRoleA + `','org:a','admin','Admin A'),
+			('` + schemaRoleA2 + `','org:a','editor','Editor A'),
 			('` + schemaRoleB + `','org:b','admin','Admin B')`,
 		`INSERT INTO teams (id,org_id,name,role_id,keycloak_group_path) VALUES
 			('` + schemaTeamA + `','org:a','team-a','` + schemaRoleA + `','/a/team-a'),
@@ -157,6 +159,12 @@ func TestTenantIsolationConstraints(t *testing.T) {
 	if _, err := fixture.db.Pool.Exec(ctx, `INSERT INTO resource_target_grants (target_id,org_id,team_id,relation)
 		VALUES ('target-a','org:a','`+schemaTeamA+`','view')`); err != nil {
 		t.Fatalf("valid same-org grant rejected: %v", err)
+	}
+	// Role changes may converge through a temporary same-org team/role
+	// mismatch; cross-tenant team and role references remain rejected above.
+	if _, err := fixture.db.Pool.Exec(ctx, `INSERT INTO memberships (user_id,org_id,team_id,role_id)
+		VALUES ('user:b','org:a','`+schemaTeamA+`','`+schemaRoleA2+`')`); err != nil {
+		t.Fatalf("valid same-org role-convergence membership rejected: %v", err)
 	}
 }
 

@@ -52,8 +52,8 @@ CREATE TABLE memberships (
     role_id UUID NOT NULL,
     PRIMARY KEY (user_id, org_id, role_id),
     CONSTRAINT memberships_role_org_fkey FOREIGN KEY (role_id, org_id) REFERENCES roles(id, org_id) ON DELETE CASCADE,
-    CONSTRAINT memberships_team_role_org_fkey FOREIGN KEY (team_id, role_id, org_id)
-        REFERENCES teams(id, role_id, org_id) ON DELETE CASCADE
+    CONSTRAINT memberships_team_org_fkey FOREIGN KEY (team_id, org_id)
+        REFERENCES teams(id, org_id) ON DELETE CASCADE
 );
 
 -- Audit and outbox rows deliberately have no organization FK: archival,

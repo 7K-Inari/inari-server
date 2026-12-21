@@ -134,7 +134,7 @@ func newEnv(t *testing.T, database *db.DB, policy types.CommitPolicy) *env {
 		t.Fatal(err)
 	}
 	git := gitprovider.NewFake()
-	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, nil, gitprovider.StaticResolver{P: git})
+	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, gitprovider.StaticResolver{P: git})
 	queue := &capturedQueue{}
 	svc := NewService(database, invStore, catSvc, dbClusterLister{database}, repoResolver, queue, auditStore)
 

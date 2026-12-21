@@ -67,7 +67,7 @@ func newIT(t *testing.T) *itFixture {
 		t.Fatal(err)
 	}
 	queue := &captureQueue{}
-	resolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, nil, gitprovider.StaticResolver{P: fake})
+	resolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, gitprovider.StaticResolver{P: fake})
 	svc := NewService(database, testConfig(), registry, tenants, invStore, invStore, resolver, queue, auditStore, nil)
 	return &itFixture{svc: svc, reconciler: NewReconciler(svc, nil, nil), git: fake, queue: queue}
 }

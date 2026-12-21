@@ -192,7 +192,7 @@ func (f *fakeResolver) ForUser(_ context.Context, _, _ string) (gitprovider.Prov
 // the service consumes. The service only resolves in-memory rows
 // (ValidateRepo/ResolveRow/ProbeRepo), so no registry store is needed.
 func repoResolver(r gitprovider.Resolver) *gitprovider.RepoResolver {
-	return gitprovider.NewRepoResolver(nil, nil, r)
+	return gitprovider.NewRepoResolver(nil, r)
 }
 
 // recordingProvider records DeleteFiles paths; embeds the Fake for the rest.

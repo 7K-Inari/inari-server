@@ -156,10 +156,6 @@ type Config struct {
 	GitLocalRoot            string
 	GitHubAppID             int64
 	GitHubAppPrivateKeyFile string
-	// GitHubInstallationID is DEPRECATED (pinned single-org installs); the
-	// platform app's installation is now resolved per tenant at runtime.
-	// When set it seeds the installation cache for back-compat.
-	GitHubInstallationID int64
 	// GitHubAPIBase is the platform app's API base ("": github.com; or a
 	// GHE https://<host>/api/v3).
 	GitHubAPIBase string
@@ -484,7 +480,6 @@ func Load() (*Config, error) {
 		GitProvider:              env("INARI_GIT_PROVIDER", "fake"),
 		GitLocalRoot:             env("INARI_GIT_LOCAL_ROOT", "/var/lib/inari/git"),
 		GitHubAppID:              intEnv("INARI_GITHUB_APP_ID", 0),
-		GitHubInstallationID:     intEnv("INARI_GITHUB_APP_INSTALLATION_ID", 0),
 		GitHubAppPrivateKeyFile:  env("INARI_GITHUB_APP_PRIVATE_KEY_FILE", ""),
 		GitHubAPIBase:            env("INARI_GITHUB_API_BASE", ""),
 		GitHubAppSlug:            env("INARI_GITHUB_APP_SLUG", ""),

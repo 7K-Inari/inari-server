@@ -108,7 +108,7 @@ func newFixture(t *testing.T, clusters []types.Cluster, teams []types.Team) *fix
 		bindings[c.ID] = repo.ID
 	}
 	queue := &captureQueue{}
-	resolver := gitprovider.NewRepoResolver(fakeRepoStore{byID: map[string]*types.TenantGitRepo{repo.ID: repo}, def: repo}, nil, gitprovider.StaticResolver{P: fake})
+	resolver := gitprovider.NewRepoResolver(fakeRepoStore{byID: map[string]*types.TenantGitRepo{repo.ID: repo}, def: repo}, gitprovider.StaticResolver{P: fake})
 	fc := &fakeClusters{list: clusters}
 	svc := NewService(nil, testConfig(), fc, fakeTeams{list: teams}, fakeBaselines{byCluster: bindings},
 		fakeRepoLister{repos: []*types.TenantGitRepo{repo}}, resolver, queue, nil, nil)
@@ -405,7 +405,7 @@ func TestRerenderOrgMultiBaselineGrouping(t *testing.T) {
 	f.svc.repos = fakeRepoLister{repos: []*types.TenantGitRepo{f.repo, repo2}}
 	f.svc.git = gitprovider.NewRepoResolver(
 		fakeRepoStore{byID: map[string]*types.TenantGitRepo{"repo-1": f.repo, "repo-2": repo2}, def: f.repo},
-		nil, gitprovider.StaticResolver{P: f.git})
+		gitprovider.StaticResolver{P: f.git})
 
 	if err := f.svc.RerenderOrg(context.Background(), "org:1"); err != nil {
 		t.Fatal(err)

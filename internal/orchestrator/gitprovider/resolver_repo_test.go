@@ -39,15 +39,6 @@ func (s *fakeRepoStore) GetDefaultGitRepo(_ context.Context, orgID string) (*typ
 
 var errTestRepoNotFound = errors.New("git repo not found")
 
-// fakeOrgConfigs is an in-memory OrgGitConfigs seam.
-type fakeOrgConfigs struct {
-	apps map[string]*types.GitHubAppConfig
-}
-
-func (f *fakeOrgConfigs) OrgGitHubApp(_ context.Context, orgID string) (*types.GitHubAppConfig, error) {
-	return f.apps[orgID], nil
-}
-
 // recordingResolver captures the merged config passed to ForTenant.
 type recordingResolver struct {
 	lastCfg  *types.TenantGitConfig
@@ -88,7 +79,7 @@ func TestRepoResolverResolvesDefaultRepo(t *testing.T) {
 	def := repoRow("org:1", "r1", "acme/acme-inari-state", nil)
 	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{"org:1/r1": def}, def: def}
 	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{Model: AuthModelPlatform}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{}, rec)
+	rr := NewRepoResolver(store, rec)
 
 	row, p, info, err := rr.ResolveRepo(context.Background(), "org:1", RepoSelectorDefault)
 	if err != nil {
@@ -112,7 +103,7 @@ func TestRepoResolverEmptySelectorMeansDefault(t *testing.T) {
 	def := repoRow("org:1", "r1", "acme/acme-inari-state", nil)
 	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{"org:1/r1": def}, def: def}
 	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{}, rec)
+	rr := NewRepoResolver(store, rec)
 
 	if _, _, _, err := rr.ResolveRepo(context.Background(), "org:1", ""); err != nil {
 		t.Fatal(err)
@@ -127,7 +118,7 @@ func TestRepoResolverResolvesByID(t *testing.T) {
 	team := repoRow("org:1", "r2", "acme/team-a-gitops", nil)
 	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{"org:1/r1": def, "org:1/r2": team}, def: def}
 	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{}, rec)
+	rr := NewRepoResolver(store, rec)
 
 	row, _, _, err := rr.ResolveRepo(context.Background(), "org:1", "r2")
 	if err != nil {
@@ -143,7 +134,7 @@ func TestRepoResolverResolvesByID(t *testing.T) {
 
 func TestRepoResolverNotFoundPropagates(t *testing.T) {
 	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{}, &recordingResolver{})
+	rr := NewRepoResolver(store, &recordingResolver{})
 	if _, _, _, err := rr.ResolveRepo(context.Background(), "org:1", "nope"); !errors.Is(err, errTestRepoNotFound) {
 		t.Fatalf("err = %v, want not-found", err)
 	}
@@ -154,11 +145,10 @@ func TestRepoResolverNotFoundPropagates(t *testing.T) {
 
 func TestRepoResolverPerRepoBYOWins(t *testing.T) {
 	repoApp := byoApp(42)
-	orgApp := byoApp(7)
 	row := repoRow("org:1", "r1", "acme/team-a-gitops", repoApp)
 	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{"org:1/r1": row}, def: row}
 	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{Model: AuthModelBYO}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{apps: map[string]*types.GitHubAppConfig{"org:1": orgApp}}, rec)
+	rr := NewRepoResolver(store, rec)
 
 	if _, _, _, err := rr.ResolveRepo(context.Background(), "org:1", "r1"); err != nil {
 		t.Fatal(err)
@@ -168,26 +158,11 @@ func TestRepoResolverPerRepoBYOWins(t *testing.T) {
 	}
 }
 
-func TestRepoResolverOrgAppFallback(t *testing.T) {
-	orgApp := byoApp(7)
-	row := repoRow("org:1", "r1", "acme/team-a-gitops", nil)
-	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{"org:1/r1": row}, def: row}
-	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{Model: AuthModelBYO}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{apps: map[string]*types.GitHubAppConfig{"org:1": orgApp}}, rec)
-
-	if _, _, _, err := rr.ResolveRepo(context.Background(), "org:1", "r1"); err != nil {
-		t.Fatal(err)
-	}
-	if rec.lastCfg.GitHubApp != orgApp {
-		t.Fatalf("GitHubApp = %+v, want org-wide app fallback", rec.lastCfg.GitHubApp)
-	}
-}
-
 func TestRepoResolverPlatformAppWhenNeitherSet(t *testing.T) {
 	row := repoRow("org:1", "r1", "acme/team-a-gitops", nil)
 	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{"org:1/r1": row}, def: row}
 	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{Model: AuthModelPlatform}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{}, rec)
+	rr := NewRepoResolver(store, rec)
 
 	if _, _, _, err := rr.ResolveRepo(context.Background(), "org:1", "r1"); err != nil {
 		t.Fatal(err)
@@ -200,7 +175,7 @@ func TestRepoResolverPlatformAppWhenNeitherSet(t *testing.T) {
 func TestRepoResolverValidateRepo(t *testing.T) {
 	row := repoRow("org:1", "r1", "acme/team-a-gitops", nil)
 	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{}}
-	rr := NewRepoResolver(&fakeRepoStore{}, &fakeOrgConfigs{}, rec)
+	rr := NewRepoResolver(&fakeRepoStore{}, rec)
 
 	// Candidate row (not yet persisted): validation works on the row itself.
 	if err := rr.ValidateRepo(context.Background(), row); err != nil {
@@ -223,7 +198,7 @@ func TestRepoResolverCarriesPolicyAndBranch(t *testing.T) {
 	row.BaseBranch = "trunk"
 	store := &fakeRepoStore{byID: map[string]*types.TenantGitRepo{"org:1/r1": row}, def: row}
 	rec := &recordingResolver{provider: NewFake(), info: &AuthInfo{}}
-	rr := NewRepoResolver(store, &fakeOrgConfigs{}, rec)
+	rr := NewRepoResolver(store, rec)
 
 	if _, _, _, err := rr.ResolveRepo(context.Background(), "org:1", "r1"); err != nil {
 		t.Fatal(err)

@@ -89,7 +89,7 @@ func itServerWithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitprovi
 	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc)
 	queue := &itQueue{}
 	resolver := gitprovider.StaticResolver{P: fake}
-	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, nil, resolver)
+	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, resolver)
 	orchSvc := orchestrator.NewService(database, invStore, catalogSvc, itClusters{},
 		approvalsSvc, queue, resolver, auditStore).WithRepoResolver(repoResolver).WithResourceTargets(&stubTargetResolver{})
 
@@ -274,7 +274,7 @@ func itServerM3WithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitpro
 	q := &itQueue{}
 	resolver := gitprovider.StaticResolver{P: fake}
 	invStore := inventory.NewStore()
-	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, nil, resolver)
+	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, resolver)
 	orchSvc := orchestrator.NewService(database, invStore, catalogSvc, itClusters{},
 		approvalsSvc, q, resolver, auditStore).WithRepoResolver(repoResolver).WithResourceTargets(&stubTargetResolver{}).
 		WithOrgPermissions(itAuthorizer{allow: true})
@@ -374,7 +374,7 @@ func itServerEnforcement(t *testing.T) (*httptest.Server, *db.DB, *gitprovider.F
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, tenancySvc, catalogSvc)
 	queue := &itQueue{}
 	resolver := gitprovider.StaticResolver{P: fake}
-	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, nil, resolver)
+	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, resolver)
 	orchSvc := orchestrator.NewService(database, invStore, catalogSvc, itClusters{},
 		approvalsSvc, queue, resolver, auditStore).WithRepoResolver(repoResolver).WithResourceTargets(&stubTargetResolver{})
 

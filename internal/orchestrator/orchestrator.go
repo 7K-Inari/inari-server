@@ -471,51 +471,32 @@ func (s *Service) admitVersion(ctx context.Context, req DeployRequest, item *typ
 	return digest, nil
 }
 
-// gitTarget is the resolved repo a write lands in: the registry row when
-// the repo-aware resolver is wired, otherwise the legacy git-config
-// projection (default repo).
+// gitTarget is the resolved registry repo a write lands in.
 type gitTarget struct {
-	repoID     string // registry row id; empty in legacy mode
-	repo       string // owner/name
-	branch     string
-	policy     types.CommitPolicy
-	provider   gitprovider.Provider
-	authInfo   *gitprovider.AuthInfo
-	ensureRepo bool // legacy mode only: registered rows skip EnsureRepo
+	repoID   string
+	repo     string // owner/name
+	branch   string
+	policy   types.CommitPolicy
+	provider gitprovider.Provider
+	authInfo *gitprovider.AuthInfo
 }
 
-// resolveTarget resolves the repo a deploy/mutation writes to. With the
-// repo-aware resolver wired, selector ("" = default) goes through the
-// registry; otherwise the legacy git-config path runs unchanged.
+// resolveTarget resolves a registry row ("" = the org default). There is no
+// second git-config storage path.
 func (s *Service) resolveTarget(ctx context.Context, orgID, selector string) (*gitTarget, error) {
-	if s.gitRepos != nil {
-		row, p, info, err := s.gitRepos.ResolveRepo(ctx, orgID, selector)
-		if errors.Is(err, inventory.ErrRepoNotFound) && (selector == "" || selector == gitprovider.RepoSelectorDefault) {
-			// Back-compat: no default row reads as "no git config" (409).
-			return nil, ErrNoGitConfig
-		}
-		if err != nil {
-			return nil, err
-		}
-		return &gitTarget{
-			repoID: row.ID, repo: row.Repo, branch: row.BaseBranch,
-			policy: row.CommitPolicy, provider: p, authInfo: info,
-		}, nil
-	}
-	gitCfg, err := s.instances.GitConfig(ctx, s.db.Pool, orgID)
-	if err != nil {
-		return nil, err
-	}
-	if gitCfg == nil {
+	if s.gitRepos == nil {
 		return nil, ErrNoGitConfig
 	}
-	git, authInfo, err := s.git.ForTenant(ctx, gitCfg)
+	row, p, info, err := s.gitRepos.ResolveRepo(ctx, orgID, selector)
+	if errors.Is(err, inventory.ErrRepoNotFound) && (selector == "" || selector == gitprovider.RepoSelectorDefault) {
+		return nil, ErrNoGitConfig
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &gitTarget{
-		repo: gitCfg.Repo, branch: gitCfg.BaseBranch, policy: gitCfg.CommitPolicy,
-		provider: git, authInfo: authInfo, ensureRepo: true,
+		repoID: row.ID, repo: row.Repo, branch: row.BaseBranch,
+		policy: row.CommitPolicy, provider: p, authInfo: info,
 	}, nil
 }
 
@@ -551,11 +532,6 @@ func (s *Service) applyWithEvent(ctx context.Context, req DeployRequest, item *t
 		return nil, err
 	}
 	git, authInfo := target.provider, target.authInfo
-	if target.ensureRepo {
-		if _, err := git.EnsureRepo(ctx, target.repo); err != nil {
-			return nil, err
-		}
-	}
 
 	instanceID := req.Name
 	if existing != nil {
@@ -837,12 +813,7 @@ func (s *Service) checkRepoSelector(ctx context.Context, existing *types.Resourc
 		return nil
 	}
 	if s.gitRepos == nil {
-		// Legacy single-repo wiring: no registry to resolve against; only
-		// the empty/default selectors are meaningful.
-		if existing.RepoID == "" && selector == gitprovider.RepoSelectorDefault {
-			return nil
-		}
-		return ErrRepoMismatch
+		return ErrNoGitConfig
 	}
 	if selector == gitprovider.RepoSelectorDefault && existing.RepoID == "" {
 		return nil
@@ -1103,8 +1074,7 @@ func (s *Service) DeleteInstanceResumeAs(ctx context.Context, orgID, instanceID,
 	return s.deleteInstance(ctx, existing, requester)
 }
 
-// deleteInstance removes the instance's desired state from the repo it was
-// recorded against (Feature A; legacy rows fall back to the org default),
+// deleteInstance removes desired state from the instance's recorded repo,
 // asks the agent to remove the ArgoCD app (best-effort), and deletes the
 // inventory row with audit + outbox in one TX.
 func (s *Service) deleteInstance(ctx context.Context, existing *types.ResourceInstance, requester string) error {
@@ -1114,11 +1084,6 @@ func (s *Service) deleteInstance(ctx context.Context, existing *types.ResourceIn
 		return err
 	}
 	git := target.provider
-	if target.ensureRepo {
-		if _, err := git.EnsureRepo(ctx, target.repo); err != nil {
-			return err
-		}
-	}
 	path := RepoPath(existing.ClusterID, existing.CatalogItemID, instanceID)
 	message := fmt.Sprintf("undeploy %s from %s (instance %s)", existing.CatalogItemID, existing.ClusterID, instanceID)
 	// NOTE: DeleteFiles commits directly even for pull-request-policy

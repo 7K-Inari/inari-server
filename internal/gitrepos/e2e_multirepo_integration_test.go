@@ -85,14 +85,14 @@ func newE2EServer(t *testing.T) *e2eFixture {
 	}
 	approvalsSvc := approvals.NewService(f.database, approvals.NewStore(f.database), auditStore, tenancySvc, catalogSvc)
 	resolver := gitprovider.StaticResolver{P: f.git}
-	repoResolver := gitprovider.NewRepoResolver(e2eRepoStoreAdapter{invStore, f.database}, nil, resolver)
+	repoResolver := gitprovider.NewRepoResolver(e2eRepoStoreAdapter{invStore, f.database}, resolver)
 	orchSvc := orchestrator.NewService(f.database, invStore, catalogSvc, e2eClusters{},
 		approvalsSvc, f.queue, resolver, auditStore).WithRepoResolver(repoResolver).WithResourceTargets(e2eTargets{})
 
 	// Rebuild the router with both modules mounted.
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, f.database)
 	gitreposSvc := gitrepos.NewService(invStore,
-		gitprovider.NewRepoResolver(nil, nil, resolver), f.queue, auditStore, f.database)
+		gitprovider.NewRepoResolver(nil, resolver), f.queue, auditStore, f.database)
 	gitrepos.NewHandler(gitreposSvc, tenancySvc, itAuthorizer{}).RegisterRoutes(api)
 	orchestrator.NewHandler(orchSvc, e2eTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{}).RegisterRoutes(api)
 

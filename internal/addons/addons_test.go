@@ -314,7 +314,7 @@ func (f *fakeQueue) Enqueue(_ context.Context, cmd *types.AgentCommand) error {
 // newTestService wires a DB-less addons service over fakes (audit nil →
 // audit/outbox writes skipped).
 func newTestService(store *fakeStore, cat *fakeCatalog, clusters *fakeClusters, git *gitprovider.Fake, queue *fakeQueue) *Service {
-	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{store}, nil, gitprovider.StaticResolver{P: git})
+	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{store}, gitprovider.StaticResolver{P: git})
 	return NewService(nil, store, cat, clusters, resolver, queue, nil)
 }
 
@@ -1178,7 +1178,7 @@ func TestConcurrentAdoptClaimsOnce(t *testing.T) {
 	clusters := &fakeClusters{clusters: []types.Cluster{activeCluster("c1", "org:1", "prod", nil)}}
 	git, queue := gitprovider.NewFake(), &fakeQueue{}
 	seedBaselineRepo(base, git, "org:1", "acme/state", types.CommitPolicyDirect)
-	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{base}, nil, gitprovider.StaticResolver{P: git})
+	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{base}, gitprovider.StaticResolver{P: git})
 	svc := NewService(nil, store, cat, clusters, resolver, queue, nil)
 	ctx := context.Background()
 

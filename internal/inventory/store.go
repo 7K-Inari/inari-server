@@ -263,19 +263,23 @@ func (s *Store) MarkFailed(ctx context.Context, q db.Querier, id, message string
 	return nil
 }
 
-// GitConfig reads the tenant's git target. Repo/CommitPolicy/BaseBranch are
-// a back-compat proxy: when the org has a default row in tenant_git_repos,
-// that row's values win; otherwise the legacy tenant_git_configs columns are
-// returned.
+// GitConfig returns the effective tenant view: the default tenant_git_repos
+// row supplies repository and credential state, while tenant_git_configs
+// supplies only organization-level scaffold/fallback settings. It returns nil
+// only when the org has neither a default repo nor a settings row.
 func (s *Store) GitConfig(ctx context.Context, q db.Querier, orgID string) (*types.TenantGitConfig, error) {
 	var c types.TenantGitConfig
+	var repo, policy, branch *string
 	var scaffoldOrg, keySecret, keyKey, apiBase, userFallback *string
 	var appID, installationID *int64
-	err := q.QueryRow(ctx, `SELECT org_id, repo, commit_policy, base_branch, scaffold_git_org,
-		github_app_id, github_app_installation_id, github_app_key_secret, github_app_key_key, github_app_api_base,
-		user_template_fallback
-		FROM tenant_git_configs WHERE org_id = $1`, orgID).
-		Scan(&c.OrgID, &c.Repo, &c.CommitPolicy, &c.BaseBranch, &scaffoldOrg,
+	err := q.QueryRow(ctx, `SELECT COALESCE(c.org_id, r.org_id), r.repo, r.commit_policy, r.base_branch,
+		c.scaffold_git_org, r.github_app_id, r.github_app_installation_id,
+		r.github_app_key_secret, r.github_app_key_key, r.github_app_api_base,
+		c.user_template_fallback
+		FROM tenant_git_configs c
+		FULL OUTER JOIN tenant_git_repos r ON r.org_id = c.org_id AND r.is_default
+		WHERE COALESCE(c.org_id, r.org_id) = $1`, orgID).
+		Scan(&c.OrgID, &repo, &policy, &branch, &scaffoldOrg,
 			&appID, &installationID, &keySecret, &keyKey, &apiBase, &userFallback)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -283,22 +287,14 @@ func (s *Store) GitConfig(ctx context.Context, q db.Querier, orgID string) (*typ
 	if err != nil {
 		return nil, err
 	}
-	// Back-compat proxy: the registry's default repo is authoritative for
-	// repo/policy/branch (a PATCH on the git-repos API must not leave this
-	// legacy view stale).
-	var defaultRepo, defaultPolicy, defaultBranch *string
-	if err := q.QueryRow(ctx, `SELECT repo, commit_policy, base_branch FROM tenant_git_repos WHERE org_id = $1 AND is_default`, orgID).
-		Scan(&defaultRepo, &defaultPolicy, &defaultBranch); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+	if repo != nil {
+		c.Repo = *repo
 	}
-	if defaultRepo != nil {
-		c.Repo = *defaultRepo
+	if policy != nil {
+		c.CommitPolicy = types.CommitPolicy(*policy)
 	}
-	if defaultPolicy != nil {
-		c.CommitPolicy = types.CommitPolicy(*defaultPolicy)
-	}
-	if defaultBranch != nil {
-		c.BaseBranch = *defaultBranch
+	if branch != nil {
+		c.BaseBranch = *branch
 	}
 	if scaffoldOrg != nil {
 		c.ScaffoldGitOrg = *scaffoldOrg
@@ -358,8 +354,13 @@ func gitAppFromColumns(appID int64, installationID *int64, keySecret, keyKey, ap
 	return app
 }
 
-// UpsertGitConfig sets the tenant's git target + commit policy.
+// UpsertGitConfig updates the default registry row and organization-level
+// settings in the caller's transaction. No repository or credential columns
+// are mirrored into tenant_git_configs.
 func (s *Store) UpsertGitConfig(ctx context.Context, q db.Querier, c *types.TenantGitConfig) error {
+	if err := s.syncDefaultRepoFromConfig(ctx, q, c); err != nil {
+		return err
+	}
 	var scaffoldOrg *string
 	if c.ScaffoldGitOrg != "" {
 		scaffoldOrg = &c.ScaffoldGitOrg
@@ -368,52 +369,13 @@ func (s *Store) UpsertGitConfig(ctx context.Context, q db.Querier, c *types.Tena
 	if c.UserTemplateFallback != "" {
 		userFallback = &c.UserTemplateFallback
 	}
-	var appID, installationID *int64
-	var keySecret, keyKey, apiBase *string
-	if c.GitHubApp != nil {
-		var err error
-		appID, installationID, keySecret, keyKey, apiBase, err = packGitHubAppColumns(c.GitHubApp)
-		if err != nil {
-			return err
-		}
-	}
-	// An omitted githubApp must not wipe the stored reference (a writer
-	// like the tenant zone factory doesn't know about it); an explicit
-	// ClearGitHubApp NULLs the BYO columns, reverting the tenant to model A.
-	byoClause := `github_app_id = COALESCE(EXCLUDED.github_app_id, tenant_git_configs.github_app_id),
-		  github_app_installation_id = COALESCE(EXCLUDED.github_app_installation_id, tenant_git_configs.github_app_installation_id),
-		  github_app_key_secret = COALESCE(EXCLUDED.github_app_key_secret, tenant_git_configs.github_app_key_secret),
-		  github_app_key_key = COALESCE(EXCLUDED.github_app_key_key, tenant_git_configs.github_app_key_key),
-		  github_app_api_base = COALESCE(EXCLUDED.github_app_api_base, tenant_git_configs.github_app_api_base)`
-	if c.ClearGitHubApp {
-		byoClause = `github_app_id = NULL, github_app_installation_id = NULL,
-		  github_app_key_secret = NULL, github_app_key_key = NULL, github_app_api_base = NULL`
-	}
-	const sqlFmt = `INSERT INTO tenant_git_configs
-		(org_id, repo, commit_policy, base_branch, scaffold_git_org,
-		 github_app_id, github_app_installation_id, github_app_key_secret, github_app_key_key, github_app_api_base,
-		 user_template_fallback)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'block'))
-		ON CONFLICT (org_id) DO UPDATE SET repo = EXCLUDED.repo, commit_policy = EXCLUDED.commit_policy,
-		  base_branch = EXCLUDED.base_branch,
-		  -- A writer that doesn't know the override (e.g. the
-		  -- tenant zone factory) must not wipe it.
+	_, err := q.Exec(ctx, `INSERT INTO tenant_git_configs (org_id, scaffold_git_org, user_template_fallback)
+		VALUES ($1,$2,COALESCE($3,'block'))
+		ON CONFLICT (org_id) DO UPDATE SET
 		  scaffold_git_org = COALESCE(EXCLUDED.scaffold_git_org, tenant_git_configs.scaffold_git_org),
-		  -- Same preserve-on-omit rule for the user-template fallback
-		  -- policy (platform-engineer-only setting): keyed off the raw
-		  -- parameter because the INSERT coalesces omit to 'block'.
-		  user_template_fallback = CASE WHEN $11 IS NULL THEN tenant_git_configs.user_template_fallback ELSE $11 END,
-		  %s`
-	_, err := q.Exec(ctx, fmt.Sprintf(sqlFmt, byoClause), c.OrgID, c.Repo, c.CommitPolicy, c.BaseBranch, scaffoldOrg,
-		appID, installationID, keySecret, keyKey, apiBase, userFallback)
-	if err != nil {
-		return err
-	}
-	// Back-compat proxy: mirror the legacy write onto the org's default
-	// tenant_git_repos row, creating it when the org predates the registry
-	// (fresh tenants post-migration). This keeps the tenant zone factory and
-	// other legacy writers working unchanged.
-	return s.syncDefaultRepoFromConfig(ctx, q, c)
+		  user_template_fallback = CASE WHEN $3 IS NULL THEN tenant_git_configs.user_template_fallback ELSE $3 END`,
+		c.OrgID, scaffoldOrg, userFallback)
+	return err
 }
 
 // syncDefaultRepoFromConfig upserts the org's default platform repo from a
@@ -717,21 +679,12 @@ func (s *Store) ListGitReposWithoutWebhook(ctx context.Context, q db.Querier) ([
 	return out, rows.Err()
 }
 
-// FindGitRepoByRepo resolves a webhook delivery's repo slug to its registry
-// row, ACROSS orgs (the ingress authenticates via the row's webhook secret,
-// not a bearer token, so no org context exists yet). Rows with a
-// provisioned webhook sort first; duplicates (the same slug registered in
-// two orgs) break ties by creation order — a legacy safeguard only:
-// migration 0039's unique index plus the ErrRepoRegisteredElsewhere
-// rejection in gitrepos.Register make cross-org duplicates impossible for
-// new rows. Matching is case-insensitive:
-// git hosts treat owner/repo as case-insensitive, but deliveries preserve
-// creation case while registration stores the user-typed casing — an exact
-// match would 404 every delivery on a casing slip.
+// FindGitRepoByRepo resolves a webhook delivery's repo slug to its unique
+// registry row across orgs. Case-insensitive provider+slug uniqueness backs
+// the lookup, so no duplicate-row tie-breaker or legacy ordering is needed.
 func (s *Store) FindGitRepoByRepo(ctx context.Context, q db.Querier, repo string, provider types.GitRepoProvider) (*types.TenantGitRepo, error) {
 	r, err := scanGitRepo(q.QueryRow(ctx, `SELECT `+gitRepoCols+` FROM tenant_git_repos
-		WHERE lower(repo) = lower($1) AND provider = $2
-		ORDER BY (webhook_secret_enc IS NOT NULL) DESC, created_at LIMIT 1`, repo, provider))
+		WHERE lower(repo) = lower($1) AND provider = $2`, repo, provider))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrRepoNotFound
 	}
@@ -863,17 +816,14 @@ func (s *Store) BindClusterBaselineToDefault(ctx context.Context, q db.Querier, 
 	return nil
 }
 
-// GitRepoRefCounts counts the live workloads referencing a repo (Feature A
-// unregister guard, decision 6): instances recorded against the repo
-// (repo_id; pre-0036 rows fall back to their cluster's baseline binding),
-// managed addons pointing at the repo, and bound clusters.
+// GitRepoRefCounts counts live workloads with an explicit repo reference.
+// Unattributed current instances are not assumed to belong to the org default.
 // The repo must belong to the org (cross-org reads as zero counts).
 func (s *Store) GitRepoRefCounts(ctx context.Context, q db.Querier, orgID, repoID string) (*types.GitRepoRefCounts, error) {
 	var c types.GitRepoRefCounts
 	err := q.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM resource_instances i
-			JOIN clusters c2 ON c2.id = i.cluster_id
-			WHERE i.org_id = $1 AND COALESCE(i.repo_id, c2.baseline_repo_id) = $2),
+			WHERE i.org_id = $1 AND i.repo_id = $2),
 		(SELECT count(*) FROM cluster_addons a
 			WHERE a.org_id = $1 AND a.repo_id = $2),
 		(SELECT count(*) FROM clusters c3
@@ -885,10 +835,9 @@ func (s *Store) GitRepoRefCounts(ctx context.Context, q db.Querier, orgID, repoI
 	return &c, nil
 }
 
-// GitRepoInstanceRef is one instance referencing a repo (its recorded
-// repo_id; pre-0036 rows fall back to the cluster's baseline binding), with
-// the fields the unregister teardown needs to compute repo paths and
-// enqueue ArgoCD app deletions.
+// GitRepoInstanceRef is one instance with an explicit repo attribution, with
+// the fields the unregister teardown needs to compute repo paths and enqueue
+// ArgoCD app deletions.
 type GitRepoInstanceRef struct {
 	ID            string
 	ClusterID     string
@@ -905,12 +854,11 @@ type GitRepoAddonRef struct {
 	DeployMode string
 }
 
-// ListGitRepoInstances returns the instances attributing to the repo (see
-// GitRepoRefCounts for the COALESCE fallback rule).
+// ListGitRepoInstances returns instances with an explicit repo attribution.
 func (s *Store) ListGitRepoInstances(ctx context.Context, q db.Querier, orgID, repoID string) ([]GitRepoInstanceRef, error) {
 	rows, err := q.Query(ctx, `SELECT i.id, i.cluster_id, i.catalog_item_id
-		FROM resource_instances i JOIN clusters c ON c.id = i.cluster_id
-		WHERE i.org_id = $1 AND COALESCE(i.repo_id, c.baseline_repo_id) = $2 ORDER BY i.id`, orgID, repoID)
+		FROM resource_instances i
+		WHERE i.org_id = $1 AND i.repo_id = $2 ORDER BY i.id`, orgID, repoID)
 	if err != nil {
 		return nil, err
 	}

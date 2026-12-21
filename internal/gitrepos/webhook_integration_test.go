@@ -202,7 +202,7 @@ func TestEnsureWebhookConcurrentSerialized(t *testing.T) {
 	}
 	prov := &slowProvisioner{}
 	svc := gitrepos.NewService(store,
-		gitprovider.NewRepoResolver(nil, nil, gitprovider.StaticResolver{P: gitprovider.NewFake()}),
+		gitprovider.NewRepoResolver(nil, gitprovider.StaticResolver{P: gitprovider.NewFake()}),
 		nil, nil, database).WithWebhookProvisioner(prov)
 
 	const n = 4

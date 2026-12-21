@@ -46,12 +46,6 @@ type AccountRegistrar interface {
 	Deregister(ctx context.Context, actor, orgID, id string) error
 }
 
-// GitConfigSetter points the tenant's state repo config at the zone repo
-// (orchestrator.Service seam).
-type GitConfigSetter interface {
-	SetGitConfig(ctx context.Context, actor string, cfg *types.TenantGitConfig) error
-}
-
 // BaselineRepos registers the zone's state repo in the tenant_git_repos
 // registry (Feature A): scope=platform, is_default=true. Idempotent — zone
 // retries re-run it safely. BindClusterBaseline binds the zone's cluster to
@@ -83,10 +77,8 @@ type ModuleWiring struct {
 	Clusters ClusterRegistrar
 	Accounts AccountRegistrar
 	Git      gitprovider.Provider
-	GitCfg   GitConfigSetter
-	// BaselineRepos registers the zone repo in the git-repo registry
-	// (Feature A). nil skips the explicit registry write (legacy wiring;
-	// the back-compat mirror in UpsertGitConfig still covers it).
+	// BaselineRepos is the sole zone repository write. nil is allowed only
+	// for isolated tests that intentionally exercise no-registry behavior.
 	BaselineRepos BaselineRepos
 	// PlatformResources ensures the base platform-resource rows; nil skips
 	// the platform-resources bootstrap.
@@ -209,13 +201,6 @@ func (w *ModuleWiring) WireZone(ctx context.Context, zone *types.TenantZone, rol
 	}
 	if _, err := w.Git.CommitFiles(ctx, repo, "main", files, "feat: tenant-zone baseline (inari-agent, argocd, eso, policy packs)"); err != nil {
 		return nil, fmt.Errorf("tzf: wiring baseline commit: %w", err)
-	}
-	if w.GitCfg != nil {
-		if err := w.GitCfg.SetGitConfig(ctx, actor, &types.TenantGitConfig{
-			OrgID: org.ID, Repo: repo, CommitPolicy: types.CommitPolicyDirect, BaseBranch: "main",
-		}); err != nil {
-			return nil, fmt.Errorf("tzf: wiring git config: %w", err)
-		}
 	}
 	if w.BaselineRepos != nil {
 		if err := w.BaselineRepos.EnsureDefaultBaselineRepo(ctx, org.ID, repo); err != nil {

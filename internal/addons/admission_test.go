@@ -51,7 +51,7 @@ func externalFleetFixture(cat CatalogResolver) (*fakeStore, *fakeClusters, *gitp
 		ChartVersion: "v1.16.1", Namespace: "cert-manager",
 		Source: types.SourceDescriptor{Kind: types.SourceKindHelm, Helm: &types.HelmSource{RepoURL: "https://charts.jetstack.io", Chart: "cert-manager", Version: "v1.16.1"}},
 	}
-	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{store}, nil, gitprovider.StaticResolver{P: git})
+	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{store}, gitprovider.StaticResolver{P: git})
 	return store, clusters, git, NewService(nil, store, cat, clusters, resolver, &fakeQueue{}, nil)
 }
 
@@ -116,7 +116,7 @@ func TestAdoptAdmissionDenialHasNoSideEffects(t *testing.T) {
 	clusters := &fakeClusters{clusters: []types.Cluster{{ID: "c1", OrgID: "org:1", State: types.ClusterStateActive}}}
 	git := gitprovider.NewFake()
 	seedBaselineRepo(store, git, "org:1", "acme/acme-inari-state", types.CommitPolicyDirect)
-	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{store}, nil, gitprovider.StaticResolver{P: git})
+	resolver := gitprovider.NewRepoResolver(fakeRepoStoreAdapter{store}, gitprovider.StaticResolver{P: git})
 	queue := &fakeQueue{}
 	service := NewService(nil, store, denyAddonCatalog{cat}, clusters, resolver, queue, nil)
 	_, err := service.Adopt(context.Background(), "org:1", "c1", item.ID, AdoptInput{Version: "v1.16.2"}, "user:test")

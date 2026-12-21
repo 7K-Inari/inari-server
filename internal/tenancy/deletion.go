@@ -521,9 +521,10 @@ func (d *Deleter) stepRevokeClusters(ctx context.Context, del *types.TenantDelet
 }
 
 // stepArchiveAudit moves the org's audit rows to audit_archive and purges
-// its outbox rows (published and pending) so the dispatcher never replays
-// events for a dead org. The GUC gate keeps audit_events append-only for
-// everyone else; pgx SET LOCAL is transaction-scoped, so pooling is safe.
+// its existing outbox rows and cascaded delivery state so the dispatcher never
+// replays events for a dead org. The final tenant.deleted event is appended by
+// the later delete_org_row step and follows normal retention. The GUC gate
+// keeps audit_events append-only for everyone else; SET LOCAL is TX-scoped.
 func (d *Deleter) stepArchiveAudit(ctx context.Context, del *types.TenantDeletion) error {
 	return d.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL audit.allow_delete = 'on'`); err != nil {
@@ -537,13 +538,10 @@ func (d *Deleter) stepArchiveAudit(ctx context.Context, del *types.TenantDeletio
 		if _, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE org_id = $1`, del.OrgID); err != nil {
 			return err
 		}
-		// Only published rows: this step usually runs inside the dispatcher's
-		// own batch transaction (driven by the org's approval.decided event),
-		// which still holds FOR-UPDATE locks on its unpublished rows — deleting
-		// those self-locks the runner and stalls the teardown at this step
-		// (live finding, 2026-09-13). Leftover pending rows for the dead org
-		// fail their handlers and dead-letter out instead.
-		if _, err := tx.Exec(ctx, `DELETE FROM outbox WHERE org_id = $1 AND published_at IS NOT NULL`, del.OrgID); err != nil {
+		// Worker handler I/O runs outside claim transactions, so pending and
+		// terminal history no longer needs a relay-publication distinction. Cascade
+		// removes every per-handler delivery for the purged events.
+		if _, err := tx.Exec(ctx, `DELETE FROM outbox WHERE org_id = $1`, del.OrgID); err != nil {
 			return err
 		}
 		return d.markDone(ctx, tx, del.OrgID, "archive_audit")

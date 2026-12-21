@@ -242,13 +242,21 @@ func TestTenantDeletionHappyPath(t *testing.T) {
 		t.Errorf("live audit actions = %v, want [tenant.deleted]", liveActions)
 	}
 
-	// Outbox holds no published rows for the dead org (archive purges them);
-	// pending rows may remain and dead-letter out.
-	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE org_id = $1 AND published_at IS NOT NULL`, org.ID).Scan(&n); err != nil {
+	// Archive purges every pre-deletion outbox/delivery row. Only the final
+	// tenant.deleted lifecycle event remains for normal retention/replay.
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE org_id = $1 AND event_type <> $2`, org.ID, types.EventTenantDeleted).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Errorf("published outbox rows = %d, want 0 (archived)", n)
+		t.Errorf("pre-deletion outbox rows = %d, want 0 (archived)", n)
+	}
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox_deliveries d
+		JOIN outbox o ON o.id=d.outbox_event_id
+		WHERE o.org_id=$1 AND o.event_type<>$2`, org.ID, types.EventTenantDeleted).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pre-deletion delivery rows = %d, want 0 (cascaded)", n)
 	}
 
 	// FGA tuples retracted: the org permission tuples of every default

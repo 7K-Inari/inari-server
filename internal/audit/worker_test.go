@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -67,11 +68,16 @@ func TestWorkerBackoff(t *testing.T) {
 }
 
 func TestOutboxEventEnvelopeJSON(t *testing.T) {
+	typeOfEvent := reflect.TypeOf(types.OutboxEvent{})
+	for _, field := range []string{"PublishedAt", "Attempts"} {
+		if _, ok := typeOfEvent.FieldByName(field); ok {
+			t.Errorf("legacy relay struct field %s remains", field)
+		}
+	}
 	published := time.Now()
 	raw, err := json.Marshal(types.OutboxEvent{
 		ID: 42, OrgID: "org:1", EventType: types.EventTenantCreated,
 		Payload: json.RawMessage(`{"slug":"acme"}`), OccurredAt: published,
-		PublishedAt: &published, Attempts: 7,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -273,13 +273,14 @@ func TestCreateTenantEndToEnd(t *testing.T) {
 		t.Errorf("creator membership tuples = %v, want teams %s and %s", memberTeams, teams[0].ID, teams[1].ID)
 	}
 
-	// No unpublished rows remain.
+	// Every provisioned tuple-writer delivery reached its terminal state.
 	var pending int
-	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE published_at IS NULL`).Scan(&pending); err != nil {
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox_deliveries
+		WHERE handler_name='authz-tuple-writer' AND status<>'delivered'`).Scan(&pending); err != nil {
 		t.Fatal(err)
 	}
 	if pending != 0 {
-		t.Errorf("pending outbox rows = %d", pending)
+		t.Errorf("nonterminal tuple-writer deliveries = %d", pending)
 	}
 }
 

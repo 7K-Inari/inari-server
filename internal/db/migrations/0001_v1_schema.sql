@@ -93,15 +93,9 @@ CREATE TABLE outbox (
     event_type   TEXT NOT NULL,
     payload      JSONB NOT NULL,
     occurred_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    -- Temporary W2 bridge for the current relay/deletion path only. The new
-    -- delivery model never uses these columns; W3 removes them and their users.
-    published_at TIMESTAMPTZ,
-    attempts     INT NOT NULL DEFAULT 0,
-    last_error   TEXT NOT NULL DEFAULT '',
     UNIQUE (id, org_id)
 );
 
-CREATE INDEX outbox_unpublished_idx ON outbox (id) WHERE published_at IS NULL;
 CREATE INDEX outbox_retention_idx ON outbox (occurred_at, id);
 
 CREATE TABLE outbox_deliveries (

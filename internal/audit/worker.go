@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"regexp"
 	"sync"
 	"time"
 
@@ -16,6 +17,29 @@ import (
 )
 
 const maxDeliveryErrorLength = 8192
+
+var handlerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// NamedHandler pairs a Handler with its stable delivery and metrics name.
+type NamedHandler struct {
+	name string
+	Handler
+}
+
+// Named wraps h under a stable name validated by NewWorker.
+func Named(name string, h Handler) NamedHandler { return NamedHandler{name: name, Handler: h} }
+
+// Name returns the handler's durable delivery name.
+func (n NamedHandler) Name() string { return n.name }
+
+func (n NamedHandler) handles(eventType string) bool {
+	for _, candidate := range n.EventTypes() {
+		if candidate == eventType {
+			return true
+		}
+	}
+	return false
+}
 
 // WorkerOption customizes a PostgreSQL Worker.
 type WorkerOption func(*Worker)
@@ -113,6 +137,15 @@ func NewWorker(ctx context.Context, database *db.DB, interval time.Duration, han
 		}
 	}
 	return w, nil
+}
+
+// Dispatcher and DispatcherOption retain the W3 composition API. W4 removes the ignored transport slot.
+type Dispatcher = Worker
+type DispatcherOption = WorkerOption
+
+// NewDispatcher enters only the PostgreSQL worker path; the legacy transport argument is ignored.
+func NewDispatcher(ctx context.Context, database *db.DB, _ any, interval time.Duration, handlers []NamedHandler, opts ...DispatcherOption) (*Dispatcher, error) {
+	return NewWorker(ctx, database, interval, handlers, opts...)
 }
 
 func (w *Worker) provision(ctx context.Context, handler NamedHandler) error {

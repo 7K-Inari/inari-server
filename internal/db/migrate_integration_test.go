@@ -98,6 +98,22 @@ func TestMigrateFreshBaseline(t *testing.T) {
 			t.Errorf("required v1 table public.%s is absent", table)
 		}
 	}
+	var outboxColumns string
+	if err := database.Pool.QueryRow(ctx, `SELECT string_agg(column_name,',' ORDER BY ordinal_position)
+		FROM information_schema.columns WHERE table_schema='public' AND table_name='outbox'`).Scan(&outboxColumns); err != nil {
+		t.Fatal(err)
+	}
+	if want := "id,org_id,event_type,payload,occurred_at"; outboxColumns != want {
+		t.Errorf("outbox columns = %q, want %q", outboxColumns, want)
+	}
+	var bridgeIndex bool
+	if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes
+		WHERE schemaname='public' AND tablename='outbox' AND indexname='outbox_unpublished_idx')`).Scan(&bridgeIndex); err != nil {
+		t.Fatal(err)
+	}
+	if bridgeIndex {
+		t.Error("temporary outbox_unpublished_idx survived the W3 baseline")
+	}
 
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("idempotent second migrate: %v", err)
@@ -272,7 +288,7 @@ func TestMigrateEmptyGooseTableRecovers(t *testing.T) {
 // manifest drift fail closed without rewriting the existing database.
 func TestMigrateV1SignatureDrift(t *testing.T) {
 	dsn := startPostgres(t)
-	for _, mode := range []string{"extra_schema_object", "missing_schema_object", "manifest"} {
+	for _, mode := range []string{"extra_schema_object", "missing_schema_object", "manifest", "bridge_columns"} {
 		t.Run(mode, func(t *testing.T) {
 			name := fmt.Sprintf("signature_drift_%s_%d", mode, time.Now().UnixNano())
 			createDatabase(t, dsn("inari"), name)
@@ -297,6 +313,13 @@ func TestMigrateV1SignatureDrift(t *testing.T) {
 				}
 			case "missing_schema_object":
 				if _, err = database.Pool.Exec(ctx, "DROP TABLE agent_sessions"); err != nil {
+					t.Fatal(err)
+				}
+			case "bridge_columns":
+				if _, err = database.Pool.Exec(ctx, `ALTER TABLE outbox
+					ADD COLUMN published_at TIMESTAMPTZ,
+					ADD COLUMN attempts INT NOT NULL DEFAULT 0,
+					ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`); err != nil {
 					t.Fatal(err)
 				}
 			case "manifest":
@@ -337,6 +360,16 @@ func TestMigrateV1SignatureDrift(t *testing.T) {
 				}
 				if present {
 					t.Fatal("rejected migration recreated a missing v1 object")
+				}
+			case "bridge_columns":
+				var bridgeColumns int
+				if err = database.Pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+					WHERE table_schema='public' AND table_name='outbox'
+					  AND column_name IN ('published_at','attempts','last_error')`).Scan(&bridgeColumns); err != nil {
+					t.Fatal(err)
+				}
+				if bridgeColumns != 3 {
+					t.Fatalf("rejected bridge schema was mutated: columns = %d", bridgeColumns)
 				}
 			case "manifest":
 				recognizedV1SchemaSignature = originalSignature

@@ -260,6 +260,15 @@ func TestAuditAccessIndexAndNoRLS(t *testing.T) {
 func TestOutboxDeliveryClaimSchema(t *testing.T) {
 	fixture := newSchemaFixture(t)
 	ctx := context.Background()
+	var bridgeColumns int
+	if err := fixture.db.Pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='outbox'
+		  AND column_name IN ('published_at','attempts','last_error')`).Scan(&bridgeColumns); err != nil {
+		t.Fatal(err)
+	}
+	if bridgeColumns != 0 {
+		t.Fatalf("temporary outbox bridge columns remain: %d", bridgeColumns)
+	}
 	var eventID int64
 	if err := fixture.db.Pool.QueryRow(ctx, `INSERT INTO outbox (org_id,event_type,payload)
 		VALUES ('org:a','test.delivery','{}') RETURNING id`).Scan(&eventID); err != nil {

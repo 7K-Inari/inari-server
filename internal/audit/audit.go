@@ -1,9 +1,8 @@
 // Package audit provides the append-only audit store and the transactional
 // outbox: every mutation writes business rows + audit row + outbox row in one
-// TX. Outbox rows are relayed to the JetStream stream INARI_OUTBOX
-// (inari.outbox.<event-type>) and delivered to per-handler durable consumer
-// groups (see nats.go, ADR-0014); the Postgres outbox table stays the
-// transactional write side and the replay source of truth.
+// TX. PostgreSQL per-handler workers claim outbox_deliveries with expiring
+// leases and execute handlers outside claim transactions (ADR-0020). The
+// outbox table stays the transactional write side and replay source of truth.
 package audit
 
 import (
@@ -108,8 +107,8 @@ func (h HandlerFunc) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 	return h.Fn(ctx, ev)
 }
 
-// Publisher publishes an outbox event to external consumers. Implemented by
-// NATSPublisher (nats.go) over JetStream (ADR-0014).
+// Publisher is the narrow seam for a future external event relay. PostgreSQL
+// worker delivery does not call Publisher and has no broker fallback.
 type Publisher interface {
 	Publish(ctx context.Context, ev *types.OutboxEvent) error
 }

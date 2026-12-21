@@ -1,10 +1,8 @@
 // OrgRoleSync reconciles the per-permission organization tuples from the DB
 // teams/roles projection (ADR-0013): the TupleWriter applies outbox deltas,
-// this reconciler converges drift in both directions and performs the
-// post-model-swap repopulation at startup. Keycloak group membership feeds
-// team#member tuples via OrgTeamSync; this reconciler only manages
-// team:<id>#member → organization:<id>#<permission> userset tuples, which
-// derive deterministically from the roles table.
+// this reconciler converges drift in both directions. Keycloak group
+// membership feeds team#member tuples via OrgTeamSync; this reconciler only
+// manages team:<id>#member → organization:<id>#<permission> userset tuples.
 package authz
 
 import (
@@ -12,14 +10,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
+	"sort"
 	"time"
 )
 
-// legacyOrgRelations are the retired hierarchical organization relations
-// (pre-ADR-0013 model). Tuples under them are swept once at startup,
-// best-effort; reads against the new model tolerate "relation not found".
-var legacyOrgRelations = []string{"admin", "platform_engineer", "developer", "viewer"}
+// RoleScope is the complete organization/team scope used by role
+// reconciliation. Organizations includes active organizations with no teams.
+type RoleScope struct {
+	Organizations []string
+	Teams         []TeamGroupRef
+}
+
+// RoleScopeLister enumerates the complete active role projection scope.
+type RoleScopeLister interface {
+	ListRoleScope(ctx context.Context) (RoleScope, error)
+}
 
 // OrgRoleSync converges organization permission tuples with the DB
 // teams/roles projection for every tenant.
@@ -32,40 +37,37 @@ func NewOrgRoleSync(store Store, teams TeamGroupLister) *OrgRoleSync {
 	return &OrgRoleSync{store: store, teams: teams}
 }
 
-// SyncOnce runs one full convergence pass: legacy-relation sweep plus the
-// desired-vs-actual diff of every permission relation of every org.
-// Idempotent; a failing org is logged and skipped so one tenant cannot
-// starve the others.
+// SyncOnce runs one full desired-vs-actual convergence pass for every active
+// organization, including organizations with no teams. Idempotent; failures
+// are joined and returned so critical reconciliation cannot report success.
 func (s *OrgRoleSync) SyncOnce(ctx context.Context) error {
-	groups, err := s.teams.ListTeamGroups(ctx)
+	organizations, groups, err := s.roleScope(ctx)
 	if err != nil {
 		return err
 	}
-	// desired[orgID][relation] = set of team member usersets.
-	desired := map[string]map[string]map[string]bool{}
-	for _, g := range groups {
-		for _, p := range g.Permissions {
-			rel, ok := PermissionRelation(p)
-			if !ok {
-				continue
-			}
-			if desired[g.OrgID] == nil {
-				desired[g.OrgID] = map[string]map[string]bool{}
-			}
-			if desired[g.OrgID][rel] == nil {
-				desired[g.OrgID][rel] = map[string]bool{}
-			}
-			desired[g.OrgID][rel][TeamMemberUserset(g.TeamID)] = true
-		}
+	desired := make(map[string]map[string]map[string]bool, len(organizations))
+	for _, orgID := range organizations {
+		desired[orgID] = map[string]map[string]bool{}
 	}
 	var errs []error
-	for orgID, rels := range desired {
-		obj := OrgObject(orgID)
-		if err := s.sweepLegacy(ctx, obj); err != nil {
-			slog.Warn("org role sync legacy sweep", "org", orgID, "error", err)
-			errs = append(errs, fmt.Errorf("%s legacy sweep: %w", orgID, err))
+	for _, group := range groups {
+		if _, active := desired[group.OrgID]; !active {
+			continue
 		}
-		if err := s.convergeOrg(ctx, obj, rels); err != nil {
+		tuples, err := RolePermissionTuples(group.OrgID, group.TeamID, group.Permissions)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("team %s: %w", group.TeamID, err))
+			continue
+		}
+		for _, tuple := range tuples {
+			if desired[group.OrgID][tuple.Relation] == nil {
+				desired[group.OrgID][tuple.Relation] = map[string]bool{}
+			}
+			desired[group.OrgID][tuple.Relation][tuple.User] = true
+		}
+	}
+	for _, orgID := range organizations {
+		if err := s.convergeOrg(ctx, OrgObject(orgID), desired[orgID]); err != nil {
 			slog.Warn("org role sync", "org", orgID, "error", err)
 			errs = append(errs, fmt.Errorf("%s: %w", orgID, err))
 		}
@@ -73,28 +75,33 @@ func (s *OrgRoleSync) SyncOnce(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// sweepLegacy deletes every tuple under the retired hierarchical relations
-// of one org. Best-effort: relation-not-found errors (model already
-// swapped) are tolerated.
-func (s *OrgRoleSync) sweepLegacy(ctx context.Context, orgObject string) error {
-	var errs []error
-	for _, rel := range legacyOrgRelations {
-		tuples, err := s.store.ReadTuples(ctx, orgObject, rel)
+func (s *OrgRoleSync) roleScope(ctx context.Context) ([]string, []TeamGroupRef, error) {
+	if lister, ok := s.teams.(RoleScopeLister); ok {
+		scope, err := lister.ListRoleScope(ctx)
 		if err != nil {
-			if isRelationNotFoundErr(err) {
-				continue
-			}
-			errs = append(errs, err)
-			continue
+			return nil, nil, err
 		}
-		if len(tuples) == 0 {
-			continue
-		}
-		if err := s.store.DeleteTuples(ctx, tuples); err != nil {
-			errs = append(errs, err)
+		organizations := append([]string(nil), scope.Organizations...)
+		sort.Strings(organizations)
+		return organizations, scope.Teams, nil
+	}
+	// Compatibility for existing composition: older TeamGroupLister seams do
+	// not expose empty organizations. The rebuild-aware PostgreSQL source
+	// implements RoleScopeLister and supplies the complete scope.
+	groups, err := s.teams.ListTeamGroups(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := map[string]bool{}
+	var organizations []string
+	for _, group := range groups {
+		if !seen[group.OrgID] {
+			seen[group.OrgID] = true
+			organizations = append(organizations, group.OrgID)
 		}
 	}
-	return errors.Join(errs...)
+	sort.Strings(organizations)
+	return organizations, groups, nil
 }
 
 // convergeOrg diffs desired vs actual for every permission relation of one
@@ -136,17 +143,6 @@ func (s *OrgRoleSync) convergeOrg(ctx context.Context, orgObject string, desired
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// isRelationNotFoundErr reports whether err is OpenFGA's "relation not
-// found" (reading a relation the current model no longer defines).
-func isRelationNotFoundErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "relation") &&
-		(strings.Contains(msg, "not found") || strings.Contains(msg, "undefined"))
 }
 
 // Run reconciles on a ticker until ctx is cancelled; errors are logged, not

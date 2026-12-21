@@ -7,7 +7,7 @@
 //	/api/v1/tenants
 //	/api/v1/me/permissions
 //	/api/v1/tenants/{org}/secret-stores
-//	/api/v1/tenants/{org}/audit
+//	/api/v1/tenants/{org}/audit-events
 //	/api/v1/tenants/{org}/notification-endpoints
 //	/api/v1/tenants/{org}/extensions
 //	/api/v1/tenants/{org}/templates
@@ -191,7 +191,7 @@ func TestAPISchemaConformance(t *testing.T) {
 		{"list tenants", "/api/v1/tenants"},
 		{"my permissions", "/api/v1/me/permissions"},
 		{"secret stores", "/api/v1/tenants/{org}/secret-stores"},
-		{"audit log", "/api/v1/tenants/{org}/audit"},
+		{"audit log", "/api/v1/tenants/{org}/audit-events"},
 		{"notification endpoints", "/api/v1/tenants/{org}/notification-endpoints"},
 		{"extensions", "/api/v1/tenants/{org}/extensions"},
 		{"templates", "/api/v1/tenants/{org}/templates"},

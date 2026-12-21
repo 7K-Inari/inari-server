@@ -1,0 +1,16 @@
+# Documentation-only non-secret canary values shape. The orchestrator renders
+# run-specific values and writes the registration token to a separate 0600
+# ephemeral file. Never put a real token in this checked-in file.
+namespace: e2e-<run>-load-canary
+namespaceCreate: true
+replicas: 1
+config:
+  tenantID: ""
+  controlPlane: https://inari-e2e.7kgroup.org
+oidcSecret:
+  create: true
+  name: inari-agent-oidc-client
+  key: client-secret
+  secretStoreKind: ClusterSecretStore
+kubectlTunnel:
+  enabled: false

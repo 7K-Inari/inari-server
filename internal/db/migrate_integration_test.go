@@ -268,6 +268,86 @@ func TestMigrateEmptyGooseTableRecovers(t *testing.T) {
 	}
 }
 
+// TestMigrateV1SignatureDrift proves that both live-schema drift and deliberate
+// manifest drift fail closed without rewriting the existing database.
+func TestMigrateV1SignatureDrift(t *testing.T) {
+	dsn := startPostgres(t)
+	for _, mode := range []string{"extra_schema_object", "missing_schema_object", "manifest"} {
+		t.Run(mode, func(t *testing.T) {
+			name := fmt.Sprintf("signature_drift_%s_%d", mode, time.Now().UnixNano())
+			createDatabase(t, dsn("inari"), name)
+			ctx := context.Background()
+			database, err := Connect(ctx, dsn(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			if err = database.Migrate(ctx); err != nil {
+				t.Fatalf("fresh migrate: %v", err)
+			}
+
+			var originalSignature schemaSignature
+			switch mode {
+			case "extra_schema_object":
+				if _, err = database.Pool.Exec(ctx, "CREATE TABLE qa_drift_sentinel (id int PRIMARY KEY, note text NOT NULL)"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = database.Pool.Exec(ctx, "INSERT INTO qa_drift_sentinel VALUES (1,'preserve drift')"); err != nil {
+					t.Fatal(err)
+				}
+			case "missing_schema_object":
+				if _, err = database.Pool.Exec(ctx, "DROP TABLE agent_sessions"); err != nil {
+					t.Fatal(err)
+				}
+			case "manifest":
+				originalSignature = recognizedV1SchemaSignature
+				recognizedV1SchemaSignature.tables += ",qa_manifest_drift"
+				defer func() { recognizedV1SchemaSignature = originalSignature }()
+			}
+
+			err = database.Migrate(ctx)
+			if !errors.Is(err, ErrUnsafeMigrationState) || !strings.Contains(err.Error(), "recreate the environment") {
+				t.Fatalf("%s migration error = %v, want unsafe-state recreation guidance", mode, err)
+			}
+			// Rejection must release the advisory lock even when the live schema
+			// had been valid before drifting.
+			independent, err := Connect(ctx, dsn(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer independent.Close()
+			err = independent.Migrate(ctx, WithLockWaitTimeout(6*time.Second))
+			if !errors.Is(err, ErrUnsafeMigrationState) {
+				t.Fatalf("%s independent migration error = %v, want unsafe state rather than lock timeout", mode, err)
+			}
+
+			switch mode {
+			case "extra_schema_object":
+				var note string
+				if err = database.Pool.QueryRow(ctx, "SELECT note FROM qa_drift_sentinel WHERE id=1").Scan(&note); err != nil {
+					t.Fatalf("drift sentinel was changed or removed: %v", err)
+				}
+				if note != "preserve drift" {
+					t.Fatalf("drift sentinel = %q, want unchanged data", note)
+				}
+			case "missing_schema_object":
+				var present bool
+				if err = database.Pool.QueryRow(ctx, "SELECT to_regclass('public.agent_sessions') IS NOT NULL").Scan(&present); err != nil {
+					t.Fatal(err)
+				}
+				if present {
+					t.Fatal("rejected migration recreated a missing v1 object")
+				}
+			case "manifest":
+				recognizedV1SchemaSignature = originalSignature
+				if err = database.Migrate(ctx); err != nil {
+					t.Fatalf("restoring the matching manifest did not recover idempotent boot: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // TestMigrateConcurrentFreshBoot simulates two replicas first-booting against
 // the same fresh database at the same time: both must serialize on the
 // migration lock and converge on the latest schema version. Before the

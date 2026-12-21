@@ -424,9 +424,14 @@ func (s *Service) RetryFailed(ctx context.Context, limit int) (retried int, err 
 			continue
 		}
 		d.Attempts++
+		message := Message{EventType: d.EventType, Payload: d.Payload, Text: "retry: " + d.EventType}
+		if d.OutboxEventID != nil {
+			message.EventID = *d.OutboxEventID
+			message.IdempotencyKey = fmt.Sprintf("outbox:%d:endpoint:%s", *d.OutboxEventID, ep.ID)
+		}
 		snd, serr := s.senderFor(ep.Kind)
 		if serr == nil {
-			serr = snd.Send(ctx, ep, Message{EventType: d.EventType, Payload: d.Payload, Text: "retry: " + d.EventType})
+			serr = snd.Send(ctx, ep, message)
 		}
 		if serr != nil {
 			d.Status = types.DeliveryStatusFailed

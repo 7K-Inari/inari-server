@@ -348,11 +348,14 @@ func TestRetryFailed(t *testing.T) {
 	ctx := context.Background()
 
 	var fail int32 = 1
+	var firstKey, retryKey string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if atomic.SwapInt32(&fail, 0) == 1 {
+			firstKey = r.Header.Get("Idempotency-Key")
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		retryKey = r.Header.Get("Idempotency-Key")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -393,6 +396,9 @@ func TestRetryFailed(t *testing.T) {
 	}
 	if status != types.DeliveryStatusDelivered || attempts != 2 || deliveredAt == nil {
 		t.Fatalf("after retry: %s attempts=%d deliveredAt=%v", status, attempts, deliveredAt)
+	}
+	if firstKey == "" || firstKey != retryKey {
+		t.Fatalf("RetryFailed changed the stable idempotency key: %q -> %q", firstKey, retryKey)
 	}
 
 	// Nothing left to retry.

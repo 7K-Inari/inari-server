@@ -506,6 +506,29 @@ func TestSessionIncrementalUpsertDuringSyncJoinsKeepSet(t *testing.T) {
 	}
 }
 
+func TestSessionDeleteDuringSyncRemovesKeepSet(t *testing.T) {
+	caps := &fakeCapsIngestor{}
+	s := (&Gateway{caps: caps}).newSession(&types.Cluster{ID: "cluster:test", OrgID: "org:test"})
+	ctx := context.Background()
+	if _, err := s.handleEvent(ctx, capUpdateEvent(t, true, "sum-1", capCRD("a"))); err != nil {
+		t.Fatal(err)
+	}
+	deleted := capCRD("a")
+	deleted.Action = agentv1.CapabilityAction_CAPABILITY_ACTION_DELETE
+	if _, err := s.handleEvent(ctx, capUpdateEvent(t, false, "sum-2", deleted)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.handleEvent(ctx, capUpdateEvent(t, true, "sum-1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(caps.finalized) != 1 {
+		t.Fatalf("finalizes = %d", len(caps.finalized))
+	}
+	if got := keepNames(caps.finalized[0].keep); got["a"] != 0 {
+		t.Fatalf("delete-after-upsert key remained in full-sync keep set: %v", got)
+	}
+}
+
 // After finalize the accumulator resets: the next sync starts clean.
 func TestSessionSyncAccumulatorResetsAfterFinalize(t *testing.T) {
 	caps := &fakeCapsIngestor{}

@@ -1,14 +1,16 @@
 // Package capabilities persists agent-reported capability-update events as
-// versioned Capability records (plan §5.9) — the projection the M2 Catalog
-// Service reads. Ingest is idempotent: replays of the same update converge.
+// versioned Capability records. Ingest is idempotent: replays converge.
 package capabilities
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
@@ -20,76 +22,165 @@ type Store struct{}
 
 func NewStore() *Store { return &Store{} }
 
-func (s *Store) Upsert(ctx context.Context, q db.Querier, clusterID string, item types.CapabilityItem) error {
-	mode := item.ManagementMode
-	if mode == "" {
-		mode = types.ManagementModeObserveOnly
+type capabilityKey struct {
+	kind, group, name, version string
+}
+
+func keyForItem(item types.CapabilityItem) capabilityKey {
+	return capabilityKey{kind: string(item.Kind), group: item.Group, name: item.Name, version: item.Version}
+}
+
+func sortedCapabilityKeys(items map[capabilityKey]types.CapabilityItem) []capabilityKey {
+	keys := make([]capabilityKey, 0, len(items))
+	for key := range items {
+		keys = append(keys, key)
 	}
-	const sql = `INSERT INTO capabilities (cluster_id, kind, name, "group", version, schema, ui_hints, management_mode)
-	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-	             ON CONFLICT (cluster_id, kind, "group", name, version) DO UPDATE SET
-	               schema = EXCLUDED.schema,
-	               ui_hints = EXCLUDED.ui_hints,
-	               management_mode = EXCLUDED.management_mode,
-	               last_seen_at = now(),
-	               deleted_at = NULL`
-	_, err := q.Exec(ctx, sql, clusterID, item.Kind, item.Name, item.Group, item.Version,
-		nullJSON(item.Schema), nullJSON(item.UIHints), mode)
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.kind != b.kind {
+			return a.kind < b.kind
+		}
+		if a.group != b.group {
+			return a.group < b.group
+		}
+		if a.name != b.name {
+			return a.name < b.name
+		}
+		return a.version < b.version
+	})
+	return keys
+}
+
+func capabilityArrays(items map[capabilityKey]types.CapabilityItem, action types.CapabilityAction) ([]string, []string, []string, []string, []string) {
+	kinds := make([]string, 0, len(items))
+	groups := make([]string, 0, len(items))
+	names := make([]string, 0, len(items))
+	versions := make([]string, 0, len(items))
+	modes := make([]string, 0, len(items))
+	for _, key := range sortedCapabilityKeys(items) {
+		item := items[key]
+		if action != "" && item.Action != action {
+			continue
+		}
+		mode := item.ManagementMode
+		if mode == "" {
+			mode = types.ManagementModeObserveOnly
+		}
+		kinds = append(kinds, key.kind)
+		groups = append(groups, key.group)
+		names = append(names, key.name)
+		versions = append(versions, key.version)
+		modes = append(modes, string(mode))
+	}
+	return kinds, groups, names, versions, modes
+}
+
+func jsonArray(items map[capabilityKey]types.CapabilityItem, action types.CapabilityAction, ui bool) [][]byte {
+	out := make([][]byte, 0, len(items))
+	for _, key := range sortedCapabilityKeys(items) {
+		item := items[key]
+		if action != "" && item.Action != action {
+			continue
+		}
+		raw := item.Schema
+		if ui {
+			raw = item.UIHints
+		}
+		if len(raw) == 0 {
+			out = append(out, nil)
+		} else {
+			out = append(out, []byte(raw))
+		}
+	}
+	return out
+}
+
+// UpsertBatch applies each final upsert action in one set-based statement.
+func (s *Store) UpsertBatch(ctx context.Context, q db.Querier, clusterID string, items []types.CapabilityItem) error {
+	folded := foldCapabilityItems(items)
+	kinds, groups, names, versions, modes := capabilityArrays(folded, types.CapabilityActionUpsert)
+	if len(kinds) == 0 {
+		return nil
+	}
+	const sql = `INSERT INTO capabilities
+		(cluster_id, kind, name, "group", version, schema, ui_hints, management_mode)
+		SELECT $1, u.kind::capability_kind, u.name, u."group", u.version,
+		       j.schema, j.ui_hints, u.management_mode::management_mode
+		FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) WITH ORDINALITY AS u(kind, name, "group", version, management_mode, ord)
+		JOIN UNNEST($7::jsonb[], $8::jsonb[]) WITH ORDINALITY AS j(schema, ui_hints, ord)
+		  ON j.ord = u.ord
+		ON CONFLICT (cluster_id, kind, "group", name, version) DO UPDATE SET
+			schema = EXCLUDED.schema,
+			ui_hints = EXCLUDED.ui_hints,
+			management_mode = EXCLUDED.management_mode,
+			last_seen_at = now(),
+			deleted_at = NULL`
+	_, err := q.Exec(ctx, sql, clusterID, kinds, names, groups, versions, modes,
+		jsonArray(folded, types.CapabilityActionUpsert, false), jsonArray(folded, types.CapabilityActionUpsert, true))
 	return err
 }
 
+// Upsert preserves the single-row store seam used by catalog fixtures.
+func (s *Store) Upsert(ctx context.Context, q db.Querier, clusterID string, item types.CapabilityItem) error {
+	return s.UpsertBatch(ctx, q, clusterID, []types.CapabilityItem{item})
+}
+
+// SoftDeleteBatch applies final delete actions in one statement and returns
+// the number of previously live rows actually deleted.
+func (s *Store) SoftDeleteBatch(ctx context.Context, q db.Querier, clusterID string, items []types.CapabilityItem) (int, error) {
+	folded := foldCapabilityItems(items)
+	kinds, groups, names, versions, _ := capabilityArrays(folded, types.CapabilityActionDelete)
+	if len(kinds) == 0 {
+		return 0, nil
+	}
+	const sql = `UPDATE capabilities AS c SET deleted_at = now()
+		FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[]) AS d(kind, "group", name, version)
+		WHERE c.cluster_id = $1
+		  AND c.kind = d.kind::capability_kind
+		  AND c."group" = d."group" AND c.name = d.name AND c.version = d.version
+		  AND c.deleted_at IS NULL`
+	tag, err := q.Exec(ctx, sql, clusterID, kinds, groups, names, versions)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 func (s *Store) SoftDelete(ctx context.Context, q db.Querier, clusterID string, item types.CapabilityItem) (bool, error) {
-	const sql = `UPDATE capabilities SET deleted_at = now()
-	             WHERE cluster_id = $1 AND kind = $2 AND "group" = $3 AND name = $4 AND version = $5
-	               AND deleted_at IS NULL`
-	tag, err := q.Exec(ctx, sql, clusterID, item.Kind, item.Group, item.Name, item.Version)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() > 0, nil
+	item.Action = types.CapabilityActionDelete
+	deleted, err := s.SoftDeleteBatch(ctx, q, clusterID, []types.CapabilityItem{item})
+	return deleted > 0, err
 }
 
-// SoftDeleteMissing marks every live capability not in keep as deleted
-// (full-sync semantics: the snapshot is authoritative).
+// SoftDeleteMissing marks every live capability not in keep as deleted in one
+// statement. Empty and nil keep sets explicitly mean an empty full snapshot.
 func (s *Store) SoftDeleteMissing(ctx context.Context, q db.Querier, clusterID string, keep []types.CapabilityItem) (int, error) {
-	const sel = `SELECT kind, "group", name, version FROM capabilities
-	             WHERE cluster_id = $1 AND deleted_at IS NULL`
-	rows, err := q.Query(ctx, sel, clusterID)
+	folded := foldCapabilityItems(keep)
+	kinds, groups, names, versions, _ := capabilityArrays(folded, "")
+	var (
+		tag pgconn.CommandTag
+		err error
+	)
+	if len(kinds) == 0 {
+		tag, err = q.Exec(ctx, `UPDATE capabilities SET deleted_at = now()
+			WHERE cluster_id = $1 AND deleted_at IS NULL`, clusterID)
+	} else {
+		const sql = `UPDATE capabilities AS c SET deleted_at = now()
+			WHERE c.cluster_id = $1 AND c.deleted_at IS NULL
+			  AND NOT EXISTS (
+				SELECT 1 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[]) AS k(kind, "group", name, version)
+				WHERE c.kind = k.kind::capability_kind
+				  AND c."group" = k."group" AND c.name = k.name AND c.version = k.version
+			  )`
+		tag, err = q.Exec(ctx, sql, clusterID, kinds, groups, names, versions)
+	}
 	if err != nil {
 		return 0, err
 	}
-	type key struct{ kind, group, name, version string }
-	keepSet := map[key]bool{}
-	for _, it := range keep {
-		keepSet[key{string(it.Kind), it.Group, it.Name, it.Version}] = true
-	}
-	var stale []key
-	for rows.Next() {
-		var k key
-		if err := rows.Scan(&k.kind, &k.group, &k.name, &k.version); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		if !keepSet[k] {
-			stale = append(stale, k)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for _, k := range stale {
-		const del = `UPDATE capabilities SET deleted_at = now()
-		             WHERE cluster_id = $1 AND kind = $2 AND "group" = $3 AND name = $4 AND version = $5
-		               AND deleted_at IS NULL`
-		if _, err := q.Exec(ctx, del, clusterID, k.kind, k.group, k.name, k.version); err != nil {
-			return 0, err
-		}
-	}
-	return len(stale), nil
+	return int(tag.RowsAffected()), nil
 }
 
-// List returns the live capabilities of a cluster (M2 Catalog read model).
+// List returns the live capabilities of a cluster.
 func (s *Store) List(ctx context.Context, q db.Querier, clusterID string) ([]types.Capability, error) {
 	const sql = `SELECT id, cluster_id, kind, name, "group", version, schema, ui_hints, management_mode,
 	                    first_seen_at, last_seen_at, deleted_at
@@ -98,14 +189,13 @@ func (s *Store) List(ctx context.Context, q db.Querier, clusterID string) ([]typ
 	return s.list(ctx, q, sql, clusterID)
 }
 
-// ListForOrg returns all live capabilities on the org's clusters in one
-// query, grouped by the caller using Capability.ClusterID.
+// ListForOrg returns all live capabilities on the org's clusters in one query.
 func (s *Store) ListForOrg(ctx context.Context, q db.Querier, orgID string) ([]types.Capability, error) {
 	const sql = `SELECT c.id, c.cluster_id, c.kind, c.name, c."group", c.version, c.schema, c.ui_hints, c.management_mode,
 	                    c.first_seen_at, c.last_seen_at, c.deleted_at
 	             FROM capabilities c JOIN clusters cl ON cl.id=c.cluster_id AND cl.org_id=$1
 	             WHERE c.deleted_at IS NULL
-	             ORDER BY c.cluster_id, c.kind, c."group", c.name, c.version`
+	             ORDER BY c.cluster_id, c.kind, "group", name, version`
 	return s.list(ctx, q, sql, orgID)
 }
 
@@ -127,28 +217,19 @@ func (s *Store) list(ctx context.Context, q db.Querier, sql string, args ...any)
 	return out, rows.Err()
 }
 
-func nullJSON(raw json.RawMessage) any {
-	if len(raw) == 0 {
-		return nil
-	}
-	return raw
-}
-
 // Service ingests capability updates with audit + outbox in one TX.
 type Service struct {
-	db    *db.DB
-	store *Store
-	audit *audit.Store
+	db      *db.DB
+	store   *Store
+	audit   *audit.Store
+	metrics Metrics
 }
 
 func NewService(d *db.DB, store *Store, auditStore *audit.Store) *Service {
 	return &Service{db: d, store: store, audit: auditStore}
 }
 
-// Ingest persists one incremental capability-update for a cluster: upserts,
-// deletes, checksum bookkeeping, audit + outbox. Framed full syncs do NOT
-// go through here — they use IngestChunk/FinalizeSync so an abandoned sync
-// can never delete live rows.
+// Ingest persists one incremental capability-update for a cluster.
 func (s *Service) Ingest(ctx context.Context, orgID, clusterID string, upd types.CapabilityIngest) error {
 	var upserted, deleted int
 	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
@@ -182,11 +263,8 @@ func (s *Service) Ingest(ctx context.Context, orgID, clusterID string, upd types
 	return nil
 }
 
-// IngestChunk applies one chunk of a framed full sync: upserts and deletes
-// only. Reconciliation (delete-missing), the state checksum, and
-// audit/outbox are deferred to FinalizeSync, so a stream drop mid-sync
-// leaves live capabilities untouched and the next handshake resyncs.
-// Returns the number of upserted items (for the aggregate audit record).
+// IngestChunk applies one chunk; reconciliation/checksum/audit wait for the
+// terminal chunk, preserving the existing framed full-sync contract.
 func (s *Service) IngestChunk(ctx context.Context, orgID, clusterID string, items []types.CapabilityItem) (int, error) {
 	var upserted int
 	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
@@ -200,11 +278,8 @@ func (s *Service) IngestChunk(ctx context.Context, orgID, clusterID string, item
 	return upserted, nil
 }
 
-// FinalizeSync completes a framed full sync on the terminal chunk:
-// soft-deletes every live capability absent from keep (the sync's
-// accumulated membership), stores the state checksum, and writes the
-// aggregate audit + outbox record. Idempotent: a duplicated terminal chunk
-// with the same membership and checksum converges to the same state.
+// FinalizeSync reconciles the full-sync keep set and writes one aggregate
+// audit/outbox pair in the same transaction.
 func (s *Service) FinalizeSync(ctx context.Context, orgID, clusterID string, keep []types.CapabilityItem, stateChecksum string, upserted int) (int, error) {
 	var deleted int
 	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
@@ -238,27 +313,53 @@ func (s *Service) FinalizeSync(ctx context.Context, orgID, clusterID string, kee
 	return deleted, nil
 }
 
-// applyItems upserts/deletes the items of one update within tx, returning
-// the upserted and deleted counts.
-func (s *Service) applyItems(ctx context.Context, tx pgx.Tx, clusterID string, items []types.CapabilityItem) (upserted, deleted int, err error) {
+func foldCapabilityItems(items []types.CapabilityItem) map[capabilityKey]types.CapabilityItem {
+	folded := make(map[capabilityKey]types.CapabilityItem, len(items))
 	for _, item := range items {
-		switch item.Action {
-		case types.CapabilityActionDelete:
-			ok, derr := s.store.SoftDelete(ctx, tx, clusterID, item)
-			if derr != nil {
-				return 0, 0, derr
-			}
-			if ok {
-				deleted++
-			}
-		default: // upsert (also the zero value)
-			if err := s.store.Upsert(ctx, tx, clusterID, item); err != nil {
-				return 0, 0, err
-			}
+		if item.Action != types.CapabilityActionDelete {
+			item.Action = types.CapabilityActionUpsert
+		}
+		folded[keyForItem(item)] = item
+	}
+	return folded
+}
+
+// applyItems folds duplicate keys before issuing at most one upsert and one
+// delete statement. Final actions on different keys are disjoint, so their
+// statement order cannot change the result.
+func (s *Service) applyItems(ctx context.Context, tx pgx.Tx, clusterID string, items []types.CapabilityItem) (upserted, deleted int, err error) {
+	started := time.Now()
+	statements := 0
+	defer func() { s.recordMetric(ctx, "apply_items", len(items), statements, started, err) }()
+	folded := foldCapabilityItems(items)
+	for _, key := range sortedCapabilityKeys(folded) {
+		if folded[key].Action == types.CapabilityActionUpsert {
 			upserted++
 		}
 	}
+	if upserted > 0 {
+		statements++
+		if err = s.store.UpsertBatch(ctx, tx, clusterID, items); err != nil {
+			return 0, 0, err
+		}
+	}
+	deleted, err = s.store.SoftDeleteBatch(ctx, tx, clusterID, items)
+	if deleted > 0 || hasCapabilityDelete(folded) {
+		statements++
+	}
+	if err != nil {
+		return 0, 0, err
+	}
 	return upserted, deleted, nil
+}
+
+func hasCapabilityDelete(items map[capabilityKey]types.CapabilityItem) bool {
+	for _, item := range items {
+		if item.Action == types.CapabilityActionDelete {
+			return true
+		}
+	}
+	return false
 }
 
 // List returns the live capabilities of a cluster.

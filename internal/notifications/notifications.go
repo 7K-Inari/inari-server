@@ -19,17 +19,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/cryptoenvelope"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 var (
-	ErrEndpointNotFound = errors.New("notification endpoint not found")
-	ErrInvalidKind      = errors.New("invalid endpoint kind (slack|webhook)")
-	ErrInvalidURL       = errors.New("endpoint URL must be http(s)")
-	ErrInvalidEvent     = errors.New("unknown event type in events filter")
-	ErrNameRequired     = errors.New("endpoint name is required")
+	ErrEndpointNotFound  = errors.New("notification endpoint not found")
+	ErrInvalidKind       = errors.New("invalid endpoint kind (slack|webhook)")
+	ErrInvalidURL        = errors.New("endpoint URL must be http(s)")
+	ErrInvalidEvent      = errors.New("unknown event type in events filter")
+	ErrNameRequired      = errors.New("endpoint name is required")
+	ErrSecretUnavailable = errors.New("notification secret cipher unavailable")
 )
 
 // maxAttempts caps RetryFailed redelivery.
@@ -103,15 +105,59 @@ func verificationEndpointSelected(payload json.RawMessage, endpointID string) bo
 }
 
 // Store is the PostgreSQL projection of notification state.
-type Store struct{}
+type Store struct{ cipher *cryptoenvelope.Cipher }
 
-func NewStore() *Store { return &Store{} }
+// NewStore accepts an optional initialized cipher. Without one, only secretless
+// endpoints are usable; HMAC-backed rows fail closed.
+func NewStore(ciphers ...*cryptoenvelope.Cipher) *Store {
+	s := &Store{}
+	if len(ciphers) > 0 {
+		s.cipher = ciphers[0]
+	}
+	return s
+}
 
-const endpointCols = `id, org_id, name, kind, url, secret, events, enabled, created_at`
+const endpointCols = `id, org_id, name, kind, url, secret_enc, secret_dek_enc, events, enabled, created_at`
 
-func scanEndpoint(row interface{ Scan(...any) error }) (*types.NotificationEndpoint, error) {
+func notificationSecretAAD(id string) []byte {
+	return []byte("notification_endpoints:" + id)
+}
+
+func (s *Store) encryptSecret(id, secret string) (secretEnc, dekEnc []byte, err error) {
+	if secret == "" {
+		return nil, nil, nil
+	}
+	if s.cipher == nil {
+		return nil, nil, ErrSecretUnavailable
+	}
+	plaintext := []byte(secret)
+	defer cryptoenvelope.Zero(plaintext)
+	return s.cipher.Encrypt(plaintext, notificationSecretAAD(id))
+}
+
+func (s *Store) decryptSecret(id string, secretEnc, dekEnc []byte) (string, error) {
+	if len(secretEnc) == 0 && len(dekEnc) == 0 {
+		return "", nil
+	}
+	if s.cipher == nil {
+		return "", ErrSecretUnavailable
+	}
+	plaintext, err := s.cipher.Decrypt(secretEnc, dekEnc, notificationSecretAAD(id))
+	if err != nil {
+		return "", err
+	}
+	defer cryptoenvelope.Zero(plaintext)
+	return string(plaintext), nil
+}
+
+func (s *Store) scanEndpoint(row interface{ Scan(...any) error }) (*types.NotificationEndpoint, error) {
 	var ep types.NotificationEndpoint
-	err := row.Scan(&ep.ID, &ep.OrgID, &ep.Name, &ep.Kind, &ep.URL, &ep.Secret, &ep.Events, &ep.Enabled, &ep.CreatedAt)
+	var secretEnc, dekEnc []byte
+	err := row.Scan(&ep.ID, &ep.OrgID, &ep.Name, &ep.Kind, &ep.URL, &secretEnc, &dekEnc, &ep.Events, &ep.Enabled, &ep.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	ep.Secret, err = s.decryptSecret(ep.ID, secretEnc, dekEnc)
 	if err != nil {
 		return nil, err
 	}
@@ -119,9 +165,13 @@ func scanEndpoint(row interface{ Scan(...any) error }) (*types.NotificationEndpo
 }
 
 func (s *Store) CreateEndpoint(ctx context.Context, q db.Querier, ep *types.NotificationEndpoint) error {
-	const sql = `INSERT INTO notification_endpoints (id, org_id, name, kind, url, secret, events, enabled)
-	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ` + endpointCols
-	out, err := scanEndpoint(q.QueryRow(ctx, sql, ep.ID, ep.OrgID, ep.Name, ep.Kind, ep.URL, ep.Secret, ep.Events, ep.Enabled))
+	secretEnc, dekEnc, err := s.encryptSecret(ep.ID, ep.Secret)
+	if err != nil {
+		return err
+	}
+	const sql = `INSERT INTO notification_endpoints (id, org_id, name, kind, url, secret_enc, secret_dek_enc, events, enabled)
+	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ` + endpointCols
+	out, err := s.scanEndpoint(q.QueryRow(ctx, sql, ep.ID, ep.OrgID, ep.Name, ep.Kind, ep.URL, secretEnc, dekEnc, ep.Events, ep.Enabled))
 	if err != nil {
 		return err
 	}
@@ -131,7 +181,7 @@ func (s *Store) CreateEndpoint(ctx context.Context, q db.Querier, ep *types.Noti
 
 func (s *Store) GetEndpoint(ctx context.Context, q db.Querier, id string) (*types.NotificationEndpoint, error) {
 	const sql = `SELECT ` + endpointCols + ` FROM notification_endpoints WHERE id = $1`
-	ep, err := scanEndpoint(q.QueryRow(ctx, sql, id))
+	ep, err := s.scanEndpoint(q.QueryRow(ctx, sql, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrEndpointNotFound
 	}
@@ -150,7 +200,7 @@ func (s *Store) ListEndpoints(ctx context.Context, q db.Querier, orgID string) (
 	defer rows.Close()
 	var out []types.NotificationEndpoint
 	for rows.Next() {
-		ep, err := scanEndpoint(rows)
+		ep, err := s.scanEndpoint(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -160,9 +210,13 @@ func (s *Store) ListEndpoints(ctx context.Context, q db.Querier, orgID string) (
 }
 
 func (s *Store) UpdateEndpoint(ctx context.Context, q db.Querier, ep *types.NotificationEndpoint) error {
-	const sql = `UPDATE notification_endpoints SET name=$2, url=$3, secret=$4, events=$5, enabled=$6
+	secretEnc, dekEnc, err := s.encryptSecret(ep.ID, ep.Secret)
+	if err != nil {
+		return err
+	}
+	const sql = `UPDATE notification_endpoints SET name=$2, url=$3, secret_enc=$4, secret_dek_enc=$5, events=$6, enabled=$7
 	             WHERE id=$1 RETURNING ` + endpointCols
-	out, err := scanEndpoint(q.QueryRow(ctx, sql, ep.ID, ep.Name, ep.URL, ep.Secret, ep.Events, ep.Enabled))
+	out, err := s.scanEndpoint(q.QueryRow(ctx, sql, ep.ID, ep.Name, ep.URL, secretEnc, dekEnc, ep.Events, ep.Enabled))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrEndpointNotFound
 	}

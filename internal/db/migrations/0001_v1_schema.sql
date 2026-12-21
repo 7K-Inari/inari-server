@@ -556,12 +556,17 @@ CREATE TABLE notification_endpoints (
     name       TEXT NOT NULL,
     kind       TEXT NOT NULL,
     url        TEXT NOT NULL,
-    secret     TEXT NOT NULL DEFAULT '',
+    secret_enc BYTEA,
+    secret_dek_enc BYTEA,
     events     TEXT[] NOT NULL DEFAULT '{}',
     enabled    BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (org_id, name),
-    UNIQUE (id, org_id)
+    UNIQUE (id, org_id),
+    CONSTRAINT notification_endpoints_secret_pair CHECK (
+        (secret_enc IS NULL AND secret_dek_enc IS NULL)
+        OR (secret_enc IS NOT NULL AND secret_dek_enc IS NOT NULL)
+    )
 );
 
 CREATE INDEX notification_endpoints_org_idx ON notification_endpoints (org_id);

@@ -106,6 +106,14 @@ func TestMigrateFreshBaseline(t *testing.T) {
 	if want := "id,org_id,event_type,payload,occurred_at"; outboxColumns != want {
 		t.Errorf("outbox columns = %q, want %q", outboxColumns, want)
 	}
+	var notificationColumns string
+	if err := database.Pool.QueryRow(ctx, `SELECT string_agg(column_name,',' ORDER BY ordinal_position)
+		FROM information_schema.columns WHERE table_schema='public' AND table_name='notification_endpoints'`).Scan(&notificationColumns); err != nil {
+		t.Fatal(err)
+	}
+	if want := "id,org_id,name,kind,url,secret_enc,secret_dek_enc,events,enabled,created_at"; notificationColumns != want {
+		t.Errorf("notification endpoint columns = %q, want encrypted columns %q", notificationColumns, want)
+	}
 	var bridgeIndex bool
 	if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes
 		WHERE schemaname='public' AND tablename='outbox' AND indexname='outbox_unpublished_idx')`).Scan(&bridgeIndex); err != nil {
@@ -124,6 +132,45 @@ func TestMigrateFreshBaseline(t *testing.T) {
 	}
 	if applied != 1 {
 		t.Fatalf("applied v1 rows = %d after second boot, want 1", applied)
+	}
+}
+
+func TestMigrateRejectsPlaintextNotificationSecretBaseline(t *testing.T) {
+	dsn := startPostgres(t)
+	name := fmt.Sprintf("plaintext_notification_%d", time.Now().UnixNano())
+	createDatabase(t, dsn("inari"), name)
+	ctx := context.Background()
+	database, err := Connect(ctx, dsn(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `ALTER TABLE notification_endpoints
+		DROP COLUMN secret_enc, DROP COLUMN secret_dek_enc,
+		ADD COLUMN secret TEXT NOT NULL DEFAULT ''`); err != nil {
+		t.Fatal(err)
+	}
+	canary := "legacy-plaintext-canary"
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO organizations(id,slug,display_name,keycloak_org_id)
+		VALUES('org:1','acme','Acme','kc-1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO notification_endpoints(id,org_id,name,kind,url,secret)
+		VALUES('nep:1','org:1','alerts','webhook','https://example.io',$1)`, canary); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx); !errors.Is(err, ErrUnsafeMigrationState) {
+		t.Fatalf("plaintext baseline migrate error = %v, want unsafe-schema rejection", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(ctx, `SELECT secret FROM notification_endpoints WHERE id='nep:1'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != canary {
+		t.Fatalf("legacy secret changed during rejected migration: got %q", stored)
 	}
 }
 

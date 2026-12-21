@@ -102,13 +102,14 @@ func unsafeMigrationStateError(reason string) error {
 // schemas. The fresh/idempotent migration tests keep this manifest in sync
 // with 0001_v1_schema.sql.
 type schemaSignature struct {
-	tables         string
-	outboxColumns  string
-	otherRelations string
-	sequences      string
-	enums          string
-	functions      string
-	triggers       string
+	tables                      string
+	outboxColumns               string
+	notificationEndpointColumns string
+	otherRelations              string
+	sequences                   string
+	enums                       string
+	functions                   string
+	triggers                    string
 }
 
 var recognizedV1SchemaSignature = schemaSignature{
@@ -182,8 +183,9 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"verification_suite_grants",
 		"verification_suite_releases",
 	}, ","),
-	outboxColumns: "id,org_id,event_type,payload,occurred_at",
-	sequences:     "outbox_id_seq",
+	outboxColumns:               "id,org_id,event_type,payload,occurred_at",
+	notificationEndpointColumns: "id,org_id,name,kind,url,secret_enc,secret_dek_enc,events,enabled,created_at",
+	sequences:                   "outbox_id_seq",
 	enums: "approval_policy:auto,peer,platform-admin," +
 		"capability_kind:crd,olm-csv,crossplane-xrd,crossplane-provider,kro-rgd,helm-release,cluster-addon,cluster-metadata," +
 		"catalog_source:discovered,curated,platform,template," +
@@ -204,6 +206,9 @@ func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, 
 		COALESCE((SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
 			FROM information_schema.columns
 			WHERE table_schema='public' AND table_name='outbox'), ''),
+		COALESCE((SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
+			FROM information_schema.columns
+			WHERE table_schema='public' AND table_name='notification_endpoints'), ''),
 		COALESCE((SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname, c.relkind)
 			FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname='public' AND c.relkind IN ('v','m','f')), ''),
@@ -227,7 +232,7 @@ func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, 
 			JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
 			JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname='public' AND NOT t.tgisinternal AND c.relname <> 'goose_db_version'), '')`).
-		Scan(&signature.tables, &signature.outboxColumns, &signature.otherRelations, &signature.sequences,
+		Scan(&signature.tables, &signature.outboxColumns, &signature.notificationEndpointColumns, &signature.otherRelations, &signature.sequences,
 			&signature.enums, &signature.functions, &signature.triggers)
 	return signature, err
 }

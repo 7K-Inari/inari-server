@@ -1,6 +1,8 @@
 package authz
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	openfga "github.com/openfga/go-sdk"
@@ -45,6 +47,27 @@ func TestModelOrganizationPermissionRelations(t *testing.T) {
 		if _, ok := rels[legacy]; ok {
 			t.Fatalf("legacy relation %q still on organization", legacy)
 		}
+	}
+}
+
+func TestModelV1ReleasePinAndGoldenDrift(t *testing.T) {
+	const prefix = "v1-sha256-"
+	if !strings.HasPrefix(ModelV1Version, prefix) || len(strings.TrimPrefix(ModelV1Version, prefix)) != 64 {
+		t.Fatalf("ModelV1Version = %q, want a full content hash", ModelV1Version)
+	}
+	if err := ValidateModelV1Release(); err != nil {
+		t.Fatalf("canonical model does not match release pin: %v", err)
+	}
+	first, err := MarshalModelV1Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := MarshalModelV1Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) == 0 || !bytes.Equal(first, second) {
+		t.Fatal("model export is not deterministic")
 	}
 }
 

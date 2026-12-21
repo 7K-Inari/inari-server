@@ -167,7 +167,17 @@ jobs:
         run: make export-openapi
       - name: spec is non-empty and complete
         run: go test ./cmd/export-openapi/
+      - name: export authorization model offline
+        run: make export-authz-model
+      - name: authorization model is deterministic and drift-free
+        run: |
+          make check-authz-model
+          go test ./cmd/export-authz-model ./internal/authz -run 'Test(ModelV1ReleasePinAndGoldenDrift|ExportAuthzModelDeterministic|ExportAuthzModelMatchesGolden)'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: openapi
           path: dist/openapi.yaml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: authz-model
+          path: dist/authz-model.json

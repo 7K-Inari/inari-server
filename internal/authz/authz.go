@@ -100,7 +100,9 @@ func (a *fgaAuthorizer) ListObjects(ctx context.Context, user, relation, objectT
 
 // OpenFGAStore implements Store against a running OpenFGA server.
 type OpenFGAStore struct {
-	client *client.OpenFgaClient
+	client       *client.OpenFgaClient
+	modelID      string
+	modelVersion string
 }
 
 // NewOpenFGAStore connects to OpenFGA, ensures the named store exists, and
@@ -111,6 +113,9 @@ func NewOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGASto
 		return nil, fmt.Errorf("authz: sdk client: %w", err)
 	}
 	s := &OpenFGAStore{client: c}
+	if err := ValidateModelV1Release(); err != nil {
+		return nil, err
+	}
 	if err := s.ensureStore(ctx, storeName); err != nil {
 		return nil, err
 	}
@@ -119,6 +124,12 @@ func NewOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGASto
 	}
 	return s, nil
 }
+
+// AuthorizationModelID returns the exact model selected during bootstrap.
+func (s *OpenFGAStore) AuthorizationModelID() string { return s.modelID }
+
+// AuthorizationModelVersion returns the content-pinned release version.
+func (s *OpenFGAStore) AuthorizationModelVersion() string { return s.modelVersion }
 
 func (s *OpenFGAStore) ensureStore(ctx context.Context, name string) error {
 	resp, err := s.client.ListStores(ctx).Execute()
@@ -135,14 +146,6 @@ func (s *OpenFGAStore) ensureStore(ctx context.Context, name string) error {
 		return fmt.Errorf("authz: create store: %w", err)
 	}
 	return s.client.SetStoreId(created.Id)
-}
-
-func (s *OpenFGAStore) ensureModel(ctx context.Context) error {
-	resp, err := s.client.WriteAuthorizationModel(ctx).Body(ModelV1()).Execute()
-	if err != nil {
-		return fmt.Errorf("authz: write model: %w", err)
-	}
-	return s.client.SetAuthorizationModelId(resp.AuthorizationModelId)
 }
 
 func (s *OpenFGAStore) Check(ctx context.Context, user, relation, object string) (bool, error) {
@@ -276,11 +279,11 @@ func isTupleMissingErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "does not exist")
 }
 
-// ModelV1 is the authorization model (ADR-0013): one organization relation
-// per permission-catalog slug, granted directly via team#member usersets.
-// The model is static — role CRUD rewrites tuples, never the model. Child
-// types derive from domain-matched permission relations through their
-// parent chain. Includes the global platform type (M1). Mirrors model.fga.
+// ModelV1 is the canonical authorization model (ADR-0013): one organization
+// relation per permission-catalog slug, granted directly via team#member
+// usersets. The model is static — role CRUD rewrites tuples, never the model.
+// Child types derive through parent chains. model.go owns its content-pinned
+// release lifecycle and deterministic JSON export.
 func ModelV1() client.ClientWriteAuthorizationModelRequest {
 	this := func() *map[string]any { m := map[string]any{}; return &m }
 	computed := func(rel string) openfga.Userset {

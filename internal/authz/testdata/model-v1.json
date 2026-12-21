@@ -1,0 +1,821 @@
+{
+  "version": "v1-sha256-557d0654c5f62630c7221ac48ed3ed6089d46b260702ac39d3ab6ce76b952752",
+  "sha256": "557d0654c5f62630c7221ac48ed3ed6089d46b260702ac39d3ab6ce76b952752",
+  "model": {
+    "schema_version": "1.1",
+    "type_definitions": [
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "deployer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "catalog_manage"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "catalog_item"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "operator": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "cloudaccounts_manage"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "cloud_account"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "kubectl": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "clusters_kubectl"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "operator": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "clusters_register"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "cluster"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "operator": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "fleet_manage"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "cluster_set"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "drift_event"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "invoke": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "extensions_invoke"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "extension"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "approvals_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "catalog_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "cloudaccounts_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "clusters_kubectl": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "clusters_register": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "deployments_create": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "extensions_invoke": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "extensions_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "fleet_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "policies_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "resourcetargets_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "secretstores_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_admin": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_identity_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_members_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_notifications_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_rbac_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_settings_write": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "tenant_teams_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "zones_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "approvals_manage": {
+            "this": {}
+          },
+          "catalog_manage": {
+            "this": {}
+          },
+          "cloudaccounts_manage": {
+            "this": {}
+          },
+          "clusters_kubectl": {
+            "this": {}
+          },
+          "clusters_register": {
+            "this": {}
+          },
+          "deployments_create": {
+            "this": {}
+          },
+          "extensions_invoke": {
+            "this": {}
+          },
+          "extensions_manage": {
+            "this": {}
+          },
+          "fleet_manage": {
+            "this": {}
+          },
+          "policies_manage": {
+            "this": {}
+          },
+          "resourcetargets_manage": {
+            "this": {}
+          },
+          "secretstores_manage": {
+            "this": {}
+          },
+          "tenant_admin": {
+            "this": {}
+          },
+          "tenant_identity_manage": {
+            "this": {}
+          },
+          "tenant_members_manage": {
+            "this": {}
+          },
+          "tenant_notifications_manage": {
+            "this": {}
+          },
+          "tenant_rbac_manage": {
+            "this": {}
+          },
+          "tenant_read": {
+            "this": {}
+          },
+          "tenant_settings_write": {
+            "this": {}
+          },
+          "tenant_teams_manage": {
+            "this": {}
+          },
+          "zones_manage": {
+            "this": {}
+          }
+        },
+        "type": "organization"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "org_creator": {
+              "directly_related_user_types": [
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "superuser": {
+              "directly_related_user_types": [
+                {
+                  "type": "user"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "org_creator": {
+            "union": {
+              "child": [
+                {
+                  "computedUserset": {
+                    "relation": "superuser"
+                  }
+                },
+                {
+                  "this": {}
+                }
+              ]
+            }
+          },
+          "superuser": {
+            "this": {}
+          }
+        },
+        "type": "platform"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "operator": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "policies_manage"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "policy_pack"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "cluster"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "editor": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "operator"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "viewer"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "resource_instance"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            },
+            "provision_grant": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "use_grant": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            },
+            "view_grant": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "manage": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "resourcetargets_manage"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "provision": {
+            "union": {
+              "child": [
+                {
+                  "computedUserset": {
+                    "relation": "manage"
+                  }
+                },
+                {
+                  "computedUserset": {
+                    "relation": "provision_grant"
+                  }
+                }
+              ]
+            }
+          },
+          "provision_grant": {
+            "this": {}
+          },
+          "use": {
+            "union": {
+              "child": [
+                {
+                  "computedUserset": {
+                    "relation": "manage"
+                  }
+                },
+                {
+                  "computedUserset": {
+                    "relation": "use_grant"
+                  }
+                }
+              ]
+            }
+          },
+          "use_grant": {
+            "this": {}
+          },
+          "view_grant": {
+            "this": {}
+          },
+          "viewer": {
+            "union": {
+              "child": [
+                {
+                  "computedUserset": {
+                    "relation": "manage"
+                  }
+                },
+                {
+                  "computedUserset": {
+                    "relation": "provision_grant"
+                  }
+                },
+                {
+                  "computedUserset": {
+                    "relation": "use_grant"
+                  }
+                },
+                {
+                  "computedUserset": {
+                    "relation": "view_grant"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "type": "resource_target"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "operator": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "deployments_create"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "rollout"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "member": {
+              "directly_related_user_types": [
+                {
+                  "type": "user"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "member": {
+            "this": {}
+          }
+        },
+        "type": "team"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "operator": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "zones_manage"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "viewer": {
+            "tupleToUserset": {
+              "computedUserset": {
+                "relation": "tenant_read"
+              },
+              "tupleset": {
+                "relation": "parent"
+              }
+            }
+          }
+        },
+        "type": "tenant_zone"
+      },
+      {
+        "type": "user"
+      }
+    ]
+  }
+}

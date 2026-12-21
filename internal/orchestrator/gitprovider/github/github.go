@@ -391,9 +391,15 @@ func (p *Provider) OpenPR(ctx context.Context, repo, base, title, body string, f
 		return &gitprovider.Result{CommitSHA: existing.Head.SHA, PRURL: existing.HTMLURL, Reused: true}, nil
 	}
 
-	sha, err := p.commitTree(ctx, owner, name, head, files, title)
+	sha, converged, err := p.convergedBranchHead(ctx, owner, name, head, files)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("gitprovider github: inspect existing PR branch: %w", err)
+	}
+	if !converged {
+		sha, err = p.commitTree(ctx, owner, name, head, files, title)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var pr struct {
 		HTMLURL string `json:"html_url"`
@@ -550,6 +556,78 @@ func (p *Provider) attribution() map[string]any {
 	return map[string]any{"author": id, "committer": id}
 }
 
+func (p *Provider) createTree(ctx context.Context, base, baseSHA string, files []gitprovider.File) (string, error) {
+	type treeEntry struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+		Type string `json:"type"`
+		SHA  string `json:"sha"`
+	}
+	entries := make([]treeEntry, 0, len(files))
+	for _, f := range files {
+		var blob struct {
+			SHA string `json:"sha"`
+		}
+		if _, err := p.do(ctx, http.MethodPost, base+"/git/blobs", map[string]string{
+			"content":  base64.StdEncoding.EncodeToString(f.Content),
+			"encoding": "base64",
+		}, &blob); err != nil {
+			return "", err
+		}
+		entries = append(entries, treeEntry{Path: f.Path, Mode: "100644", Type: "blob", SHA: blob.SHA})
+	}
+
+	treeReq := map[string]any{"tree": entries}
+	if baseSHA != "" {
+		treeReq["base_tree"] = baseSHA
+	}
+	var tree struct {
+		SHA string `json:"sha"`
+	}
+	if _, err := p.do(ctx, http.MethodPost, base+"/git/trees", treeReq, &tree); err != nil {
+		return "", err
+	}
+	return tree.SHA, nil
+}
+
+// convergedBranchHead returns an existing content-addressed branch head only
+// when applying files to that head produces exactly its current tree. Blob and
+// tree objects are content-addressed; no commit or ref is mutated by this probe.
+func (p *Provider) convergedBranchHead(ctx context.Context, owner, name, branch string, files []gitprovider.File) (string, bool, error) {
+	base := fmt.Sprintf("/repos/%s/%s", owner, name)
+	var ref struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	status, err := p.do(ctx, http.MethodGet, base+"/git/ref/heads/"+branch, nil, &ref)
+	if status == http.StatusNotFound || status == http.StatusConflict {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if ref.Object.SHA == "" {
+		return "", false, fmt.Errorf("gitprovider github: branch %s returned an empty head", branch)
+	}
+	var headCommit struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if _, err := p.do(ctx, http.MethodGet, base+"/git/commits/"+ref.Object.SHA, nil, &headCommit); err != nil {
+		return "", false, err
+	}
+	desiredTree, err := p.createTree(ctx, base, ref.Object.SHA, files)
+	if err != nil {
+		return "", false, err
+	}
+	if headCommit.Tree.SHA != "" && headCommit.Tree.SHA == desiredTree {
+		return ref.Object.SHA, true, nil
+	}
+	return "", false, nil
+}
+
 // commitTree creates blobs → tree → commit → ref update on branch, with
 // compare-and-swap semantics: the ref update never forces, so a racing
 // commit (concurrent cluster registrations, or an ops reconcile racing a
@@ -606,38 +684,12 @@ func (p *Provider) commitTreeOnce(ctx context.Context, owner, name, branch strin
 		baseSHA = ref.Object.SHA
 	}
 
-	type treeEntry struct {
-		Path string `json:"path"`
-		Mode string `json:"mode"`
-		Type string `json:"type"`
-		SHA  string `json:"sha"`
-	}
-	entries := make([]treeEntry, 0, len(files))
-	for _, f := range files {
-		var blob struct {
-			SHA string `json:"sha"`
-		}
-		if _, err := p.do(ctx, http.MethodPost, base+"/git/blobs", map[string]string{
-			"content":  base64.StdEncoding.EncodeToString(f.Content),
-			"encoding": "base64",
-		}, &blob); err != nil {
-			return "", false, err
-		}
-		entries = append(entries, treeEntry{Path: f.Path, Mode: "100644", Type: "blob", SHA: blob.SHA})
-	}
-
-	treeReq := map[string]any{"tree": entries}
-	if baseSHA != "" {
-		treeReq["base_tree"] = baseSHA
-	}
-	var tree struct {
-		SHA string `json:"sha"`
-	}
-	if _, err := p.do(ctx, http.MethodPost, base+"/git/trees", treeReq, &tree); err != nil {
+	treeSHA, err := p.createTree(ctx, base, baseSHA, files)
+	if err != nil {
 		return "", false, err
 	}
 
-	commitReq := map[string]any{"message": message, "tree": tree.SHA}
+	commitReq := map[string]any{"message": message, "tree": treeSHA}
 	for k, v := range p.attribution() {
 		commitReq[k] = v
 	}

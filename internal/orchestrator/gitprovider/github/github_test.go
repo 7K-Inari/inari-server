@@ -398,3 +398,93 @@ func TestOpenPRRecoversCreateConflictAfterWrite(t *testing.T) {
 		t.Fatalf("create-conflict recovery result=%+v lookups=%d, want reused PR after pre-write miss and post-conflict lookup", result, lookupCalls)
 	}
 }
+
+func TestOpenPRRetryAfterBranchWriteDoesNotRewrite(t *testing.T) {
+	postCalls := 0
+	commitCalls := 0
+	refWrites := 0
+	headSHA := "base123"
+	headTree := "base-tree"
+	p := testProvider(t, mux(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/git/ref/heads/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": headSHA}})
+		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
+			refWrites++
+			headSHA = "commit1"
+			headTree = "desired-tree"
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case strings.HasSuffix(r.URL.Path, "/git/blobs"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob1"})
+		case strings.HasSuffix(r.URL.Path, "/git/trees"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "desired-tree"})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/git/commits/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": headTree}})
+		case strings.HasSuffix(r.URL.Path, "/git/commits"):
+			commitCalls++
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit1"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls"):
+			_ = json.NewEncoder(w).Encode([]map[string]string{})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
+			postCalls++
+			if postCalls == 1 {
+				connection, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = connection.Close()
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"html_url": "https://github.com/acme/state/pull/1"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	files := []gitprovider.File{{Path: "x", Content: []byte("y")}}
+	if _, err := p.OpenPR(context.Background(), "acme/state", "main", "deploy x", "", files); err == nil {
+		t.Fatal("first call unexpectedly succeeded despite the lost PR response")
+	}
+	if _, err := p.OpenPR(context.Background(), "acme/state", "main", "deploy x", "", files); err != nil {
+		t.Fatal(err)
+	}
+	if commitCalls != 1 || refWrites != 1 {
+		t.Fatalf("retry after branch side effect performed commits=%d ref writes=%d; want 1/1", commitCalls, refWrites)
+	}
+}
+
+func TestOpenPRDivergentBranchDoesNotReuseHead(t *testing.T) {
+	commitCalls := 0
+	refWrites := 0
+	p := testProvider(t, mux(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/git/ref/heads/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "base123"}})
+		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
+			refWrites++
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case strings.HasSuffix(r.URL.Path, "/git/blobs"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob1"})
+		case strings.HasSuffix(r.URL.Path, "/git/trees"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "desired-tree"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/git/commits/base123"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": "divergent-tree"}})
+		case strings.HasSuffix(r.URL.Path, "/git/commits"):
+			commitCalls++
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit1"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls"):
+			_ = json.NewEncoder(w).Encode([]map[string]string{})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"html_url": "https://github.com/acme/state/pull/1"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	result, err := p.OpenPR(context.Background(), "acme/state", "main", "deploy x", "", []gitprovider.File{{Path: "x", Content: []byte("y")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.CommitSHA != "commit1" || commitCalls != 1 || refWrites != 1 {
+		t.Fatalf("divergent branch result=%+v commits=%d ref writes=%d; want new commit1 and 1/1", result, commitCalls, refWrites)
+	}
+}

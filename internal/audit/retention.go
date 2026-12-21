@@ -32,8 +32,14 @@ func (w *Worker) Prune(ctx context.Context, policy RetentionPolicy) (RetentionRe
 			return result, err
 		}
 	}
-	rows, err := w.database.Pool.Query(ctx, `SELECT id,event_type FROM outbox
-		WHERE occurred_at<$1 ORDER BY id LIMIT $2`, policy.Before, policy.Batch)
+	// Filter nonterminal rows before applying the batch bound. Otherwise the
+	// same oldest active page would be selected forever and starve all later
+	// terminal history. pruneEvent rechecks eligibility under the outbox lock.
+	rows, err := w.database.Pool.Query(ctx, `SELECT o.id,o.event_type FROM outbox o
+		WHERE o.occurred_at<$1 AND NOT EXISTS (
+			SELECT 1 FROM outbox_deliveries d
+			WHERE d.outbox_event_id=o.id AND d.status NOT IN ('delivered','dead_letter')
+		) ORDER BY o.id LIMIT $2`, policy.Before, policy.Batch)
 	if err != nil {
 		return result, fmt.Errorf("outbox: select retention: %w", err)
 	}

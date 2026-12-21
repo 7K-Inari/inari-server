@@ -273,8 +273,14 @@ func (s *Service) reconcileRepo(ctx context.Context, orgID string, repo *types.T
 			return fmt.Errorf("delete stale overlays: %w", err)
 		}
 	}
-	if (len(changed) > 0 || len(deletions) > 0) && (!reused || len(deletions) > 0) {
-		s.recordAudit(ctx, orgID, repo, len(members), len(changed), len(deletions))
+	wroteChanges := len(changed) > 0 && !reused
+	deletedDirect := len(deletions) > 0 && repo.CommitPolicy != types.CommitPolicyPullRequest
+	if wroteChanges || deletedDirect {
+		deletedCount := 0
+		if deletedDirect {
+			deletedCount = len(deletions)
+		}
+		s.recordAudit(ctx, orgID, repo, len(members), len(changed), deletedCount)
 	}
 
 	// Delivery gate: deliver only when the repo's committed state matches

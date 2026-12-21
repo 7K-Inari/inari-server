@@ -3,7 +3,6 @@ package audit
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -183,11 +182,14 @@ func (w *Worker) deliverHandler(ctx context.Context, handler NamedHandler) (int,
 		return 0, err
 	}
 	processed := 0
-	for _, claim := range claims {
+	for index, claim := range claims {
 		if claim.Recovered {
 			w.metrics.RecordRetry(ctx, handler.Name(), RetryClaimExpired)
 		}
-		if err := w.handleClaim(ctx, handler, claim); err != nil {
+		// Claims are executed serially, so renew the whole still-outstanding
+		// suffix. Otherwise a slow first handler can expire a later claim in
+		// the same live batch before that handler even starts.
+		if err := w.handleClaim(ctx, handler, claim, claims[index:]); err != nil {
 			return processed, err
 		}
 		processed++
@@ -198,7 +200,7 @@ func (w *Worker) deliverHandler(ctx context.Context, handler NamedHandler) (int,
 	return processed, nil
 }
 
-func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Claim) error {
+func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Claim, outstanding []Claim) error {
 	started := time.Now()
 	handlerCtx, cancel := context.WithCancel(ctx)
 	renewalLost := make(chan error, 1)
@@ -216,9 +218,14 @@ func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Cl
 			case <-handlerCtx.Done():
 				return
 			case <-ticker.C:
-				renewed, err := w.store.Renew(handlerCtx, []Claim{claim}, w.lease)
-				if err == nil && !renewed[claim.Token] {
-					err = errors.New("claim is no longer owned")
+				renewed, err := w.store.Renew(handlerCtx, outstanding, w.lease)
+				if err == nil {
+					for _, candidate := range outstanding {
+						if !renewed[candidate.Token] {
+							err = fmt.Errorf("claim %s/%d is no longer owned", candidate.HandlerName, candidate.Event.ID)
+							break
+						}
+					}
 				}
 				if err != nil {
 					if handlerCtx.Err() != nil {
@@ -234,10 +241,12 @@ func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Cl
 			}
 		}
 	}()
+	defer func() {
+		cancel()
+		<-renewalDone
+	}()
 
 	handlerErr := handler.Handle(handlerCtx, &claim.Event)
-	cancel()
-	<-renewalDone
 	select {
 	case err := <-renewalLost:
 		return fmt.Errorf("outbox: renew %s/%d: %w", handler.Name(), claim.Event.ID, err)

@@ -100,7 +100,15 @@ func TestDexPRReplayDoesNotDuplicateAudit(t *testing.T) {
 	if _, err := f.svc.db.Pool.Exec(ctx, `UPDATE tenant_git_repos SET commit_policy='pull_request' WHERE id='repo-1'`); err != nil {
 		t.Fatal(err)
 	}
-	event := clusterEvent(t, types.EventClusterRegistered, "c1", "prod-eu")
+	// PR policy cannot delete stale overlays. Their continued presence must
+	// not turn an otherwise reused PR into another rendered audit record.
+	if _, err := f.git.CommitFiles(ctx, "acme/acme-inari-state", "main", []gitprovider.File{
+		{Path: dexOverlayPath("stale"), Content: []byte("stale")},
+		{Path: argoConfigOverlayPath("stale"), Content: []byte("stale")},
+	}, "seed stale overlays"); err != nil {
+		t.Fatal(err)
+	}
+	event := clusterEvent(t, types.EventClusterDeleted, "stale", "stale")
 	if _, err := f.svc.db.Pool.Exec(ctx, `INSERT INTO outbox(org_id,event_type,payload) VALUES($1,$2,$3)`, event.OrgID, event.EventType, event.Payload); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +135,14 @@ func TestDexPRReplayDoesNotDuplicateAudit(t *testing.T) {
 	}
 	if audits != 1 {
 		t.Fatalf("render audits = %d, want 1 after replay", audits)
+	}
+	var filesDeleted int
+	if err := f.svc.db.Pool.QueryRow(ctx, `SELECT (payload->>'filesDeleted')::int FROM audit_events
+		WHERE action='clusterdex.rendered'`).Scan(&filesDeleted); err != nil {
+		t.Fatal(err)
+	}
+	if filesDeleted != 0 {
+		t.Fatalf("PR audit reported %d deleted files; PR policy performed no deletion", filesDeleted)
 	}
 }
 

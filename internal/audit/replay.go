@@ -62,7 +62,10 @@ func (w *Worker) ReplayAll(ctx context.Context, handlers []string, batch int) (R
 		if err != nil {
 			return total, err
 		}
-		if lastID == 0 || result.Selected < batch {
+		// Selected counts matching handler pairs, not scanned outbox rows.
+		// Continue to the durable end-of-selection so unmatched full pages
+		// cannot hide later matching events.
+		if lastID == 0 {
 			return total, nil
 		}
 		request.AfterID = lastID
@@ -160,8 +163,16 @@ func (w *Worker) selectReplayEvents(ctx context.Context, request ReplayRequest) 
 	return events, rows.Err()
 }
 
+type replayMetric struct {
+	handler string
+	result  string
+}
+
 func (w *Worker) replayEvent(ctx context.Context, event replayEvent, handlers []NamedHandler, result *ReplayResult) error {
-	return w.database.WithTx(ctx, func(tx pgx.Tx) error {
+	var pending ReplayResult
+	var metrics []replayMetric
+	failedHandler := ""
+	err := w.database.WithTx(ctx, func(tx pgx.Tx) error {
 		var eventType string
 		err := tx.QueryRow(ctx, `SELECT event_type FROM outbox WHERE id=$1 FOR UPDATE`, event.id).Scan(&eventType)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -174,7 +185,7 @@ func (w *Worker) replayEvent(ctx context.Context, event replayEvent, handlers []
 			if !handler.handles(eventType) {
 				continue
 			}
-			result.Selected++
+			pending.Selected++
 			tag, err := tx.Exec(ctx, `INSERT INTO outbox_deliveries (outbox_event_id,handler_name)
 				VALUES($1,$2)
 				ON CONFLICT (outbox_event_id,handler_name) DO UPDATE SET
@@ -182,16 +193,31 @@ func (w *Worker) replayEvent(ctx context.Context, event replayEvent, handlers []
 				leased_at=NULL,lease_expires_at=NULL,last_error='',completed_at=NULL,updated_at=now()
 				WHERE outbox_deliveries.status<>'claimed' OR outbox_deliveries.lease_expires_at<=now()`, event.id, handler.Name())
 			if err != nil {
+				failedHandler = handler.Name()
 				return err
 			}
 			if tag.RowsAffected() == 0 {
-				result.ActiveSkipped++
-				w.metrics.RecordReplay(ctx, handler.Name(), "active_skipped", 1)
+				pending.ActiveSkipped++
+				metrics = append(metrics, replayMetric{handler: handler.Name(), result: "active_skipped"})
 				continue
 			}
-			result.Requeued++
-			w.metrics.RecordReplay(ctx, handler.Name(), "requeued", 1)
+			pending.Requeued++
+			metrics = append(metrics, replayMetric{handler: handler.Name(), result: "requeued"})
 		}
 		return nil
 	})
+	if err != nil {
+		if failedHandler != "" {
+			w.metrics.RecordReplay(context.WithoutCancel(ctx), failedHandler, "failed", 1)
+		}
+		return err
+	}
+	// WithTx has committed: only now make the event's counters and success
+	// metrics externally visible. A later handler error cannot leak rolled-back
+	// requeue counts into operator results or observability.
+	result.add(pending)
+	for _, metric := range metrics {
+		w.metrics.RecordReplay(context.WithoutCancel(ctx), metric.handler, metric.result, 1)
+	}
+	return nil
 }

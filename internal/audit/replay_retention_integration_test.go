@@ -213,8 +213,8 @@ func TestRetentionPreservesActiveAndDeletesTerminalAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Deleted != 2 || result.SkippedActive != 1 {
-		t.Fatalf("retention result = %+v, want two deletions and one active skip", result)
+	if result.Deleted != 2 || result.SkippedActive != 0 {
+		t.Fatalf("retention result = %+v, want two deletions and no selected active rows", result)
 	}
 	var terminalExists, retryExists bool
 	if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM outbox WHERE id=$1),EXISTS(SELECT 1 FROM outbox WHERE id=$2)`, oldTerminal, oldRetry).Scan(&terminalExists, &retryExists); err != nil {
@@ -232,5 +232,104 @@ func TestRetentionPreservesActiveAndDeletesTerminalAtomically(t *testing.T) {
 	}
 	if n, err := worker.DeliverOnce(ctx); err != nil || n != 0 {
 		t.Fatalf("retained terminal history was replayed: n=%d err=%v", n, err)
+	}
+}
+
+func TestReplayAllScansPastUnmatchedBatch(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("filtered-replay-worker", types.EventTenantCreated)})
+	appendWorkerEvent(t, ctx, database, types.EventTeamCreated, map[string]string{"event": "unmatched-1"})
+	appendWorkerEvent(t, ctx, database, types.EventTeamCreated, map[string]string{"event": "unmatched-2"})
+	target := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "target"})
+	if n, err := worker.DeliverOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("initial delivery n=%d err=%v", n, err)
+	}
+	result, err := worker.ReplayAll(ctx, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Selected != 1 || result.Requeued != 1 {
+		t.Fatalf("ReplayAll stopped before matching event %d: %+v", target, result)
+	}
+	if n, err := worker.DeliverOnce(ctx); err != nil || n != 1 || recorder.count() != 2 {
+		t.Fatalf("replayed delivery n=%d calls=%d err=%v, want 1/2", n, recorder.count(), err)
+	}
+}
+
+func TestRetentionScansPastNonterminalPrefix(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	active := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"state": "active"})
+	terminal := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"state": "terminal"})
+	recorder := &workerRecorder{}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("paged-retention-worker", types.EventTenantCreated)})
+	if _, err := database.Pool.Exec(ctx, `UPDATE outbox_deliveries
+		SET status='retry',next_attempt_at=now()+interval '1 day' WHERE outbox_event_id=$1`, active); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := worker.DeliverOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("terminal setup delivery n=%d err=%v", n, err)
+	}
+	result, err := worker.Prune(ctx, audit.RetentionPolicy{Before: time.Now().Add(time.Hour), Batch: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deleted != 1 || result.SkippedActive != 0 {
+		t.Fatalf("retention did not scan past the nonterminal prefix: %+v", result)
+	}
+	var activeExists, terminalExists bool
+	if err := database.Pool.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM outbox WHERE id=$1),EXISTS(SELECT 1 FROM outbox WHERE id=$2)`, active, terminal).
+		Scan(&activeExists, &terminalExists); err != nil {
+		t.Fatal(err)
+	}
+	if !activeExists || terminalExists {
+		t.Fatalf("retention rows: active exists=%t terminal exists=%t; want true/false", activeExists, terminalExists)
+	}
+}
+
+func TestReplayFailureDoesNotPublishRolledBackResults(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	first := &workerRecorder{}
+	second := &workerRecorder{}
+	metrics := newRecordingMetrics()
+	worker := newWorker(t, database, []audit.NamedHandler{
+		first.handler("replay-first", types.EventTenantCreated),
+		second.handler("replay-second", types.EventTenantCreated),
+	}, audit.WithWorkerMetrics(metrics))
+	id := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "atomic"})
+	if n, err := worker.DeliverOnce(ctx); err != nil || n != 2 {
+		t.Fatalf("initial delivery n=%d err=%v", n, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `CREATE FUNCTION fail_second_replay() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.handler_name='replay-second' THEN RAISE EXCEPTION 'forced second-handler failure'; END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER fail_second_replay BEFORE UPDATE ON outbox_deliveries
+		FOR EACH ROW EXECUTE FUNCTION fail_second_replay()`); err != nil {
+		t.Fatal(err)
+	}
+	result, err := worker.Replay(ctx, audit.ReplayRequest{EventIDs: []int64{id}, Limit: 1})
+	if err == nil {
+		t.Fatal("second-handler failure was not returned")
+	}
+	if result.Selected != 0 || result.Requeued != 0 || result.ActiveSkipped != 0 || result.Failed != 1 {
+		t.Fatalf("rolled-back replay result = %+v, want only Failed=1", result)
+	}
+	if len(metrics.replay) != 1 || metrics.replay["replay-second/failed"] != 1 {
+		t.Fatalf("rolled-back replay metrics = %+v, want only replay-second/failed=1", metrics.replay)
+	}
+	var nonterminal, attempts int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status<>'delivered'),
+		COALESCE(sum(attempts),0) FROM outbox_deliveries WHERE outbox_event_id=$1`, id).
+		Scan(&nonterminal, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if nonterminal != 0 || attempts != 2 {
+		t.Fatalf("rollback changed delivery state: nonterminal=%d total attempts=%d, want 0/2", nonterminal, attempts)
 	}
 }

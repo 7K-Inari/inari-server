@@ -146,6 +146,45 @@ func TestWorkerRenewsLongHandlerClaim(t *testing.T) {
 	}
 }
 
+func TestWorkerRenewsAllOutstandingBatchClaims(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{}
+	recorder.fn = func(context.Context, *types.OutboxEvent) error {
+		if recorder.count() == 1 {
+			time.Sleep(350 * time.Millisecond)
+		}
+		return nil
+	}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("batch-renewal-worker", types.EventTenantCreated)},
+		audit.WithWorkerBatch(2), audit.WithWorkerLease(120*time.Millisecond), audit.WithWorkerListener(false))
+	first := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "first"})
+	second := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "second"})
+	if n, err := worker.DeliverOnce(ctx); err != nil || n != 2 {
+		t.Fatalf("batch delivery n=%d err=%v, want two delivered claims", n, err)
+	}
+	rows, err := database.Pool.Query(ctx, `SELECT outbox_event_id,status,attempts FROM outbox_deliveries
+		WHERE outbox_event_id=ANY($1::bigint[]) ORDER BY outbox_event_id`, []int64{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var status string
+		var attempts int
+		if err := rows.Scan(&id, &status, &attempts); err != nil {
+			t.Fatal(err)
+		}
+		if status != "delivered" || attempts != 1 {
+			t.Errorf("claim %d has status=%s attempts=%d, want delivered/1", id, status, attempts)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkerRunCancellationReleasesClaim(t *testing.T) {
 	ctx := context.Background()
 	database := workerDB(t)

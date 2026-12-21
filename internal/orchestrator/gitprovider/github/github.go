@@ -352,12 +352,45 @@ func (p *Provider) CommitFiles(ctx context.Context, repo, branch string, files [
 	return &gitprovider.Result{CommitSHA: sha}, nil
 }
 
+type existingPullRequest struct {
+	HTMLURL string `json:"html_url"`
+	Head    struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+}
+
+func (p *Provider) findOpenPullRequest(ctx context.Context, owner, name, head, base string) (*existingPullRequest, error) {
+	var existing []existingPullRequest
+	query := url.Values{}
+	query.Set("state", "open")
+	query.Set("head", owner+":"+head)
+	query.Set("base", base)
+	if _, err := p.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/pulls?%s", owner, name, query.Encode()), nil, &existing); err != nil {
+		return nil, err
+	}
+	if len(existing) == 0 {
+		return nil, nil
+	}
+	if len(existing) != 1 {
+		return nil, fmt.Errorf("gitprovider github: found %d open PRs for %s/%s head %s base %s", len(existing), owner, name, head, base)
+	}
+	return &existing[0], nil
+}
+
 func (p *Provider) OpenPR(ctx context.Context, repo, base, title, body string, files []gitprovider.File) (*gitprovider.Result, error) {
 	owner, name, err := splitRepo(repo)
 	if err != nil {
 		return nil, err
 	}
 	head := gitprovider.PRHead(repo, base, title, files)
+	existing, err := p.findOpenPullRequest(ctx, owner, name, head, base)
+	if err != nil {
+		return nil, fmt.Errorf("gitprovider github: find existing PR before write: %w", err)
+	}
+	if existing != nil {
+		return &gitprovider.Result{CommitSHA: existing.Head.SHA, PRURL: existing.HTMLURL, Reused: true}, nil
+	}
+
 	sha, err := p.commitTree(ctx, owner, name, head, files, title)
 	if err != nil {
 		return nil, err
@@ -375,20 +408,17 @@ func (p *Provider) OpenPR(ctx context.Context, repo, base, title, body string, f
 	if !errors.As(createErr, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
 		return nil, createErr
 	}
-	var existing []struct {
-		HTMLURL string `json:"html_url"`
-	}
-	query := url.Values{}
-	query.Set("state", "open")
-	query.Set("head", owner+":"+head)
-	query.Set("base", base)
-	if _, err := p.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/pulls?%s", owner, name, query.Encode()), nil, &existing); err != nil {
+	existing, err = p.findOpenPullRequest(ctx, owner, name, head, base)
+	if err != nil {
 		return nil, fmt.Errorf("gitprovider github: find existing PR after create conflict: %w", err)
 	}
-	if len(existing) != 1 {
+	if existing == nil {
 		return nil, createErr
 	}
-	return &gitprovider.Result{CommitSHA: sha, PRURL: existing[0].HTMLURL, Reused: true}, nil
+	if existing.Head.SHA != "" {
+		sha = existing.Head.SHA
+	}
+	return &gitprovider.Result{CommitSHA: sha, PRURL: existing.HTMLURL, Reused: true}, nil
 }
 
 // maxCommitAttempts bounds the compare-and-swap retry when a concurrent

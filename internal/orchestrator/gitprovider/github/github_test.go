@@ -289,6 +289,8 @@ func TestOpenPR(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "tree1"})
 		case strings.HasSuffix(r.URL.Path, "/git/commits"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit1"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls"):
+			_ = json.NewEncoder(w).Encode([]map[string]string{})
 		case strings.HasSuffix(r.URL.Path, "/pulls"):
 			prCreated = true
 			_ = json.NewEncoder(w).Encode(map[string]string{"html_url": "https://github.com/acme/state/pull/1"})
@@ -308,27 +310,39 @@ func TestOpenPR(t *testing.T) {
 func TestOpenPRReusesExistingOnReplay(t *testing.T) {
 	createCalls := 0
 	lookupCalls := 0
+	commitCalls := 0
+	refWrites := 0
+	prExists := false
 	p := testProvider(t, mux(t, nil, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "/git/ref/heads/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "base123"}})
+		case strings.Contains(r.URL.Path, "/git/refs/heads/"):
+			refWrites++
+			_ = json.NewEncoder(w).Encode(map[string]any{})
 		case strings.HasSuffix(r.URL.Path, "/git/blobs"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob1"})
 		case strings.HasSuffix(r.URL.Path, "/git/trees"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "tree1"})
 		case strings.HasSuffix(r.URL.Path, "/git/commits"):
+			commitCalls++
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit1"})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
 			createCalls++
-			if createCalls > 1 {
+			if prExists {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				_ = json.NewEncoder(w).Encode(map[string]string{"message": "A pull request already exists"})
 				return
 			}
+			prExists = true
 			_ = json.NewEncoder(w).Encode(map[string]string{"html_url": "https://github.com/acme/state/pull/1"})
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls"):
 			lookupCalls++
-			_ = json.NewEncoder(w).Encode([]map[string]string{{"html_url": "https://github.com/acme/state/pull/1"}})
+			if !prExists {
+				_ = json.NewEncoder(w).Encode([]map[string]string{})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"html_url": "https://github.com/acme/state/pull/1", "head": map[string]string{"sha": "commit1"}}})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{})
 		}
@@ -342,7 +356,45 @@ func TestOpenPRReusesExistingOnReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.Reused || second.PRURL != first.PRURL || createCalls != 2 || lookupCalls != 1 {
-		t.Fatalf("replay result = %+v, create calls = %d, lookup calls = %d", second, createCalls, lookupCalls)
+	if !second.Reused || second.PRURL != first.PRURL || second.CommitSHA != first.CommitSHA {
+		t.Fatalf("replay result = first %+v second %+v", first, second)
+	}
+	if createCalls != 1 || lookupCalls != 2 || commitCalls != 1 || refWrites != 1 {
+		t.Fatalf("replay writes: create=%d lookups=%d commits=%d refs=%d; want 1/2/1/1", createCalls, lookupCalls, commitCalls, refWrites)
+	}
+}
+
+func TestOpenPRRecoversCreateConflictAfterWrite(t *testing.T) {
+	lookupCalls := 0
+	p := testProvider(t, mux(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/git/ref/heads/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "base123"}})
+		case strings.HasSuffix(r.URL.Path, "/git/blobs"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob1"})
+		case strings.HasSuffix(r.URL.Path, "/git/trees"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "tree1"})
+		case strings.HasSuffix(r.URL.Path, "/git/commits"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit1"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls"):
+			lookupCalls++
+			if lookupCalls == 1 {
+				_ = json.NewEncoder(w).Encode([]map[string]string{})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"html_url": "https://github.com/acme/state/pull/1", "head": map[string]string{"sha": "commit1"}}})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "A pull request already exists"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	result, err := p.OpenPR(context.Background(), "acme/state", "main", "deploy x", "", []gitprovider.File{{Path: "x", Content: []byte("y")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Reused || result.PRURL != "https://github.com/acme/state/pull/1" || lookupCalls != 2 {
+		t.Fatalf("create-conflict recovery result=%+v lookups=%d, want reused PR after pre-write miss and post-conflict lookup", result, lookupCalls)
 	}
 }

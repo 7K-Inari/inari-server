@@ -141,6 +141,7 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"feature_flags",
 		"identity_clients",
 		"idp_brokers",
+		"keycloak_lifecycle_intents",
 		"leader_leases",
 		"memberships",
 		"notification_deliveries",

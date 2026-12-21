@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -68,12 +69,14 @@ var DefaultTeams = []struct {
 }
 
 var (
-	ErrSlugTaken     = errors.New("tenant slug already exists")
-	ErrOrgNotFound   = errors.New("organization not found")
-	ErrUserNotFound  = errors.New("user not found")
-	ErrTeamNotFound  = errors.New("team not found")
-	ErrTeamNameTaken = errors.New("team name already exists in tenant")
-	ErrDefaultTeam   = errors.New("default teams cannot be modified")
+	ErrSlugTaken           = errors.New("tenant slug already exists")
+	ErrOrgNotFound         = errors.New("organization not found")
+	ErrUserNotFound        = errors.New("user not found")
+	ErrTeamNotFound        = errors.New("team not found")
+	ErrGroupNotFound       = errors.New("keycloak group not found")
+	ErrTeamDeletionPending = errors.New("team deletion reconciliation is pending")
+	ErrTeamNameTaken       = errors.New("team name already exists in tenant")
+	ErrDefaultTeam         = errors.New("default teams cannot be modified")
 	// ErrMembersTeamInUse rejects deleting the "members" team while a
 	// brokered IdP exists: its Hardcoded Group mapper targets the team's
 	// Keycloak group, so deletion would break brokered logins (ADR-0004).
@@ -944,12 +947,31 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 		RoleName:          role.Name,
 		KeycloakGroupPath: GroupPath(slug, name),
 	}
+	pending, err := s.store.HasPendingGroupIntent(ctx, s.db.Pool, team.KeycloakGroupPath)
+	if err != nil {
+		return nil, err
+	}
+	if pending {
+		return nil, ErrTeamDeletionPending
+	}
 	// The Keycloak group is created first (idempotent by path); the DB tx
-	// then records the projection + audit + outbox atomically.
-	if _, err := s.idp.CreateGroup(ctx, team.KeycloakGroupPath); err != nil {
+	// then records the projection + audit + outbox atomically. The tombstone
+	// check is repeated under the org lock to close create/delete races.
+	groupID, err := s.idp.CreateGroup(ctx, team.KeycloakGroupPath)
+	if err != nil {
 		return nil, fmt.Errorf("tenancy: create group %s: %w", team.KeycloakGroupPath, err)
 	}
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+			return err
+		}
+		pending, err := s.store.HasPendingGroupIntent(ctx, tx, team.KeycloakGroupPath)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return ErrTeamDeletionPending
+		}
 		if err := s.store.CreateTeam(ctx, tx, team); err != nil {
 			return err
 		}
@@ -964,6 +986,11 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 			RoleID: role.ID, RoleName: role.Name, Permissions: role.Permissions,
 		})
 	})
+	if errors.Is(err, ErrTeamDeletionPending) {
+		if deleter, ok := s.idp.(groupIDDeleter); ok {
+			_ = deleter.DeleteGroupByID(ctx, groupID)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1101,6 +1128,16 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 	if err != nil {
 		return err
 	}
+	resolver, ok := s.idp.(groupIDResolver)
+	if !ok {
+		return errors.New("tenancy: identity provider cannot resolve group ids")
+	}
+	expectedGroupID, err := resolver.GroupID(ctx, existing.KeycloakGroupPath)
+	if errors.Is(err, ErrGroupNotFound) {
+		expectedGroupID = ""
+	} else if err != nil {
+		return fmt.Errorf("tenancy: resolve group for deletion %s: %w", existing.KeycloakGroupPath, err)
+	}
 	var deleted *types.Team
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
@@ -1127,19 +1164,22 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 		}); err != nil {
 			return err
 		}
-		return audit.AppendOutbox(ctx, tx, org.ID, types.EventTeamDeleted, types.TeamCreatedPayload{
+		if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventTeamDeleted, types.TeamCreatedPayload{
 			OrgID: org.ID, TeamID: deleted.ID, Name: deleted.Name,
 			RoleID: role.ID, RoleName: role.Name, Permissions: role.Permissions, TargetGrants: targetGrants,
+		}); err != nil {
+			return err
+		}
+		return s.store.CreateDeleteGroupIntent(ctx, tx, &KeycloakLifecycleIntent{
+			OrgID: org.ID, SubjectID: deleted.ID, ResourcePath: deleted.KeycloakGroupPath, ExpectedResourceID: expectedGroupID,
 		})
 	})
 	if err != nil {
 		return err
 	}
-	// Keycloak removal after commit; idempotent (404-tolerant).
-	if err := s.idp.DeleteGroup(ctx, deleted.KeycloakGroupPath); err != nil {
-		return fmt.Errorf("tenancy: delete group %s: %w", deleted.KeycloakGroupPath, err)
-	}
-	return nil
+	// The committed tombstone remains retryable if this immediate side effect fails.
+	_, err = s.ReconcileKeycloakIntent(ctx, "delete-team", 30*time.Second)
+	return err
 }
 
 // HasPermission reports whether the user holds any role containing the

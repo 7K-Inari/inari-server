@@ -56,6 +56,38 @@ CREATE TABLE memberships (
         REFERENCES teams(id, org_id) ON DELETE CASCADE
 );
 
+CREATE TABLE keycloak_lifecycle_intents (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    kind                TEXT NOT NULL CHECK (kind = 'delete_group'),
+    org_id              TEXT NOT NULL,
+    subject_id          TEXT NOT NULL,
+    resource_path       TEXT NOT NULL,
+    expected_resource_id TEXT NOT NULL DEFAULT '',
+    payload             JSONB NOT NULL DEFAULT '{}',
+    state               TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','claimed','completed')),
+    attempts            INT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claim_token         UUID,
+    leased_by           TEXT,
+    lease_expires_at    TIMESTAMPTZ,
+    last_error          TEXT NOT NULL DEFAULT '',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at        TIMESTAMPTZ,
+    UNIQUE (kind, subject_id),
+    CONSTRAINT keycloak_intent_terminal_fields CHECK (
+        (state = 'completed' AND completed_at IS NOT NULL)
+        OR (state <> 'completed' AND completed_at IS NULL)
+    )
+);
+
+CREATE UNIQUE INDEX keycloak_lifecycle_intents_active_path_idx
+    ON keycloak_lifecycle_intents (kind, resource_path) WHERE state <> 'completed';
+CREATE INDEX keycloak_lifecycle_intents_eligible_idx
+    ON keycloak_lifecycle_intents (next_attempt_at, id) WHERE state = 'pending';
+CREATE INDEX keycloak_lifecycle_intents_retention_idx
+    ON keycloak_lifecycle_intents (completed_at, id) WHERE state = 'completed';
+
 -- Audit and outbox rows deliberately have no organization FK: archival,
 -- retention and replay own their lifetime independently of tenant cascades.
 CREATE TABLE audit_events (

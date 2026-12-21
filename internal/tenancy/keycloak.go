@@ -324,7 +324,7 @@ func (k *KeycloakAdmin) findChildGroup(ctx context.Context, parentID, name strin
 			return g.ID, nil
 		}
 	}
-	return "", fmt.Errorf("keycloak: group %q not found after conflict", name)
+	return "", fmt.Errorf("%w: %s", ErrGroupNotFound, name)
 }
 
 func (k *KeycloakAdmin) ListOrganizations(ctx context.Context, userID string) ([]string, error) {
@@ -1175,23 +1175,36 @@ func (k *KeycloakAdmin) RemoveGroupMember(ctx context.Context, groupPath, userID
 	return nil
 }
 
-// DeleteGroup removes the group at path a/b/c. Idempotent: an unresolvable
-// path means the group is already gone.
-func (k *KeycloakAdmin) DeleteGroup(ctx context.Context, groupPath string) error {
-	gid, err := k.resolveGroupID(ctx, groupPath)
-	if err != nil {
-		// Resolution failure means the path (or a parent) is gone already.
-		return nil
+func (k *KeycloakAdmin) GroupID(ctx context.Context, groupPath string) (string, error) {
+	return k.resolveGroupID(ctx, groupPath)
+}
+
+func (k *KeycloakAdmin) DeleteGroupByID(ctx context.Context, groupID string) error {
+	if groupID == "" {
+		return errors.New("keycloak: group id is required")
 	}
-	resp, err := k.do(ctx, http.MethodDelete, "/groups/"+gid, nil)
+	resp, err := k.do(ctx, http.MethodDelete, "/groups/"+groupID, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-		return fmt.Errorf("keycloak: delete group: status %d", resp.StatusCode)
+		return fmt.Errorf("keycloak: delete group by id: status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// DeleteGroup removes the group at path a/b/c. Only confirmed absence is
+// idempotent; authorization, transport, and server failures remain errors.
+func (k *KeycloakAdmin) DeleteGroup(ctx context.Context, groupPath string) error {
+	gid, err := k.resolveGroupID(ctx, groupPath)
+	if errors.Is(err, ErrGroupNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return k.DeleteGroupByID(ctx, gid)
 }
 
 // ListGroupMembers returns the Keycloak user ids of the group at path

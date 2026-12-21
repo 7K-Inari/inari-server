@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
@@ -126,6 +127,19 @@ func ParseOrganizations(raw json.RawMessage) ([]string, error) {
 	return nil, fmt.Errorf("authn: unrecognized organization claim shape")
 }
 
+const maxAccessTokenLifetime = 300 * time.Second
+
+func validateAccessTokenLifetime(claims Claims) error {
+	if claims.IssuedAt == nil || claims.ExpiresAt == nil {
+		return errors.New("authn: token iat and exp are required")
+	}
+	lifetime := claims.ExpiresAt.Time.Sub(claims.IssuedAt.Time)
+	if lifetime <= 0 || lifetime > maxAccessTokenLifetime {
+		return fmt.Errorf("authn: token lifetime must be between 1 and %d seconds", int(maxAccessTokenLifetime/time.Second))
+	}
+	return nil
+}
+
 func (v *OIDCValidator) Validate(ctx context.Context, rawToken string) (*Identity, error) {
 	idToken, err := v.verifier.Verify(ctx, rawToken)
 	if err != nil {
@@ -134,6 +148,9 @@ func (v *OIDCValidator) Validate(ctx context.Context, rawToken string) (*Identit
 	var claims Claims
 	if err := idToken.Claims(&claims); err != nil {
 		return nil, fmt.Errorf("authn: claims decode: %w", err)
+	}
+	if err := validateAccessTokenLifetime(claims); err != nil {
+		return nil, err
 	}
 	orgs, err := ParseOrganizations(claims.Organization)
 	if err != nil {

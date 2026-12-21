@@ -852,8 +852,8 @@ func run() error {
 		}
 		if cfg.WebhookBaseURL != "" {
 			gitReposSvc.WithWebhookProvisioner(gitwebhook.NewProvisioner(secretStore, cfg.WebhookBaseURL))
-			// Repos created outside gitrepos.Register (TZF baseline upsert,
-			// legacy git-config mirror), pre-webhook rows, and failed
+			// Repos created outside gitrepos.Register (TZF/effective-config
+			// baseline upserts), pre-webhook rows, and failed
 			// registration-time provisions get their hooks from the
 			// leader-leased sweeper — without one, PR-policy workloads on
 			// those repos could never be finalized post-merge.

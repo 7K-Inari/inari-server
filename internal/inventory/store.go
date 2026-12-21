@@ -158,25 +158,32 @@ func (s *Store) Delete(ctx context.Context, q db.Querier, id string) error {
 	return nil
 }
 
-// ApplyStatus updates health/sync/message/state from an agent status-update.
-// Returns the updated instance and whether it matched an existing row.
+// ApplyStatus locks the matching row and distinguishes unmatched, changed,
+// and matched-but-unchanged reports. The caller holds the transaction so the
+// comparison and any audit/outbox write share the same serialization point.
 func (s *Store) ApplyStatus(ctx context.Context, q db.Querier, clusterID string, ref types.ResourceRef,
-	health, syncState, message string, state types.InstanceState) (*types.ResourceInstance, bool, error) {
-	const sql = `UPDATE resource_instances
-	             SET health = $3, sync_state = $4, status_message = $5, state = $6, updated_at = now()
-	             WHERE cluster_id = $1
-	               AND resource_ref->>'kind' = $2
-	               AND resource_ref->>'name' = $7
-	               AND COALESCE(resource_ref->>'namespace','') = $8
-	             RETURNING ` + instanceCols
-	it, err := scanInstance(q.QueryRow(ctx, sql, clusterID, ref.Kind, health, syncState, message, state, ref.Name, ref.Namespace))
+	health, syncState, message string, state types.InstanceState) (*types.ResourceInstance, bool, bool, error) {
+	it, err := scanInstance(q.QueryRow(ctx, `SELECT `+instanceCols+` FROM resource_instances
+		WHERE cluster_id = $1
+		  AND resource_ref->>'kind' = $2
+		  AND resource_ref->>'name' = $3
+		  AND COALESCE(resource_ref->>'namespace','') = $4
+		FOR UPDATE`, clusterID, ref.Kind, ref.Name, ref.Namespace))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	return it, true, nil
+	changed := it.Health != health || it.SyncState != syncState || it.StatusMessage != message || it.State != state
+	if !changed {
+		return it, true, false, nil
+	}
+	const sql = `UPDATE resource_instances
+	             SET health = $2, sync_state = $3, status_message = $4, state = $5, updated_at = now()
+	             WHERE id = $1 RETURNING ` + instanceCols
+	it, err = scanInstance(q.QueryRow(ctx, sql, it.ID, health, syncState, message, state))
+	return it, true, true, err
 }
 
 // MarkDeployed records the git outcome of a deploy/upgrade. repoID records
@@ -219,30 +226,51 @@ func (s *Store) MarkSpecUpdated(ctx context.Context, q db.Querier, id string, sp
 	return nil
 }
 
-// ApplyAppStatus updates an instance from its backing ArgoCD Application
-// (matched by ID). The app is the source of truth for app-backed instances,
-// so state always follows it (a bogus healthy can be corrected on the next
-// update); the message always updates so sync/render errors reach the
-// console.
-func (s *Store) ApplyAppStatus(ctx context.Context, q db.Querier, id, health, syncState, message string, state types.InstanceState) error {
-	return s.ApplyAppStatusWithRevision(ctx, q, id, health, syncState, message, state, "", "", "", time.Time{})
-}
-
-// ApplyAppStatusWithRevision additionally records the exact deployed source
-// revision and ArgoCD operation identity used by verification triggers.
-func (s *Store) ApplyAppStatusWithRevision(ctx context.Context, q db.Querier, id, health, syncState, message string, state types.InstanceState,
-	observedRevision, operationID, operationPhase string, finishedAt time.Time) error {
+// ApplyAppStatusWithRevision locks an org/cluster-scoped app-backed instance
+// and compares every verification-significant field before writing.
+func (s *Store) ApplyAppStatusWithRevision(ctx context.Context, q db.Querier, orgID, clusterID, id, health, syncState, message string, state types.InstanceState,
+	observedRevision, operationID, operationPhase string, finishedAt time.Time) (*types.ResourceInstance, bool, bool, error) {
+	it, err := scanInstance(q.QueryRow(ctx, `SELECT `+instanceCols+` FROM resource_instances
+		WHERE id = $1 AND org_id = $2 AND cluster_id = $3 FOR UPDATE`, id, orgID, clusterID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		upper := strings.ToUpper(id)
+		if upper == id {
+			return nil, false, false, nil
+		}
+		id = upper
+		it, err = scanInstance(q.QueryRow(ctx, `SELECT `+instanceCols+` FROM resource_instances
+			WHERE id = $1 AND org_id = $2 AND cluster_id = $3 FOR UPDATE`, id, orgID, clusterID))
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, false, nil
+	}
+	if err != nil {
+		return nil, false, false, err
+	}
 	var finished *time.Time
 	if !finishedAt.IsZero() {
 		finished = &finishedAt
+	}
+	changed := it.Health != health || it.SyncState != syncState || it.StatusMessage != message || it.State != state ||
+		it.ObservedRevision != observedRevision || it.SyncOperationID != operationID || it.SyncOperationPhase != operationPhase ||
+		!sameStatusTime(it.OperationFinishedAt, finished)
+	if !changed {
+		return it, true, false, nil
 	}
 	const sql = `UPDATE resource_instances
 	             SET health = $2, sync_state = $3, status_message = $4, state = $5,
 	                 observed_revision = $6, sync_operation_id = $7, sync_operation_phase = $8,
 	                 operation_finished_at = $9, updated_at = now()
-	             WHERE id = $1`
-	_, err := q.Exec(ctx, sql, id, health, syncState, message, state, observedRevision, operationID, operationPhase, finished)
-	return err
+	             WHERE id = $1 RETURNING ` + instanceCols
+	it, err = scanInstance(q.QueryRow(ctx, sql, id, health, syncState, message, state, observedRevision, operationID, operationPhase, finished))
+	return it, true, true, err
+}
+
+func sameStatusTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }
 
 // MarkFailed moves an instance out of deploying/upgrading into failed with
@@ -1182,18 +1210,27 @@ func (s *Store) SetClusterAddonState(ctx context.Context, q db.Querier, orgID, i
 	return nil
 }
 
-// ApplyAddonAppStatus folds an ArgoCD Application(/ApplicationSet) status
-// into the addon row's health/sync columns.
-func (s *Store) ApplyAddonAppStatus(ctx context.Context, q db.Querier, id, health, syncState string) error {
-	tag, err := q.Exec(ctx, `UPDATE cluster_addons SET health = $2, sync = $3, updated_at = now()
-		WHERE id = $1`, id, health, syncState)
+// ApplyAddonAppStatus locks a correctly scoped addon row and suppresses
+// identical health/sync reports. Fleet rows accept any cluster in the same
+// org; cluster-scoped rows require the reporting cluster.
+func (s *Store) ApplyAddonAppStatus(ctx context.Context, q db.Querier, orgID, clusterID, id, health, syncState string) (*types.ClusterAddon, bool, bool, error) {
+	addon, err := scanClusterAddon(q.QueryRow(ctx, `SELECT `+clusterAddonCols+` FROM cluster_addons
+		WHERE org_id = $1 AND id = $2 AND (scope = 'fleet' OR cluster_id = $3)
+		FOR UPDATE`, orgID, id, clusterID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, false, nil
+	}
 	if err != nil {
-		return err
+		return nil, false, false, err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrAddonNotFound
+	changed := addon.Health != health || addon.Sync != syncState
+	if !changed {
+		return addon, true, false, nil
 	}
-	return nil
+	const sql = `UPDATE cluster_addons SET health = $2, sync = $3, updated_at = now()
+		WHERE id = $1 RETURNING ` + clusterAddonCols
+	addon, err = scanClusterAddon(q.QueryRow(ctx, sql, id, health, syncState))
+	return addon, true, true, err
 }
 
 // BaselineRepoSelector resolves the repo selector an addon deploy should

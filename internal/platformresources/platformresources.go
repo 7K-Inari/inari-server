@@ -28,9 +28,10 @@ import (
 
 // Service manages desired state and serves platform resource queries.
 type Service struct {
-	db    *db.DB
-	store *Store
-	audit *audit.Store
+	db      *db.DB
+	store   *Store
+	audit   *audit.Store
+	metrics Metrics
 
 	queue    CommandQueue
 	clusters ClusterLister
@@ -347,7 +348,7 @@ func (s *Service) ApplyStatus(ctx context.Context, clusterID string, upd StatusU
 		return false, nil
 	}
 	status := deriveStatus(upd.Health)
-	var matched bool
+	var matched, changed bool
 	var r *types.PlatformResource
 	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -355,8 +356,8 @@ func (s *Service) ApplyStatus(ctx context.Context, clusterID string, upd StatusU
 		if !upd.ObservedAt.IsZero() {
 			observedAt = &upd.ObservedAt
 		}
-		r, matched, err = s.store.ApplyStatus(ctx, tx, kind, upd.Resource.Name, status, upd.Message, observedAt)
-		if err != nil || !matched {
+		r, matched, changed, err = s.store.ApplyStatus(ctx, tx, kind, upd.Resource.Name, status, upd.Message, observedAt)
+		if err != nil || !matched || !changed {
 			return err
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
@@ -372,5 +373,6 @@ func (s *Service) ApplyStatus(ctx context.Context, clusterID string, upd StatusU
 	if err != nil {
 		return false, fmt.Errorf("platformresources: apply status: %w", err)
 	}
+	s.recordStatus(ctx, kind, matched, changed)
 	return matched, nil
 }

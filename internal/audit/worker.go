@@ -2,9 +2,12 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +26,11 @@ func WithWorkerBatch(batch int) WorkerOption { return func(w *Worker) { w.batch 
 // WithWorkerLease sets the claim lease duration.
 func WithWorkerLease(lease time.Duration) WorkerOption { return func(w *Worker) { w.lease = lease } }
 
+// WithWorkerPollInterval sets the bounded fallback polling interval.
+func WithWorkerPollInterval(interval time.Duration) WorkerOption {
+	return func(w *Worker) { w.interval = interval }
+}
+
 // WithJitterSource replaces the random source, primarily for deterministic tests.
 func WithJitterSource(source func() float64) WorkerOption {
 	return func(w *Worker) { w.jitter = source }
@@ -30,6 +38,11 @@ func WithJitterSource(source func() float64) WorkerOption {
 
 // WithWorkerMetrics installs the module-local metrics sink.
 func WithWorkerMetrics(metrics Metrics) WorkerOption { return func(w *Worker) { w.metrics = metrics } }
+
+// WithWorkerListener controls the optional LISTEN/NOTIFY wakeup optimization.
+func WithWorkerListener(enabled bool) WorkerOption {
+	return func(w *Worker) { w.listenerEnabled = enabled }
+}
 
 // WithBeforeOutcome installs a fault-injection hook used by crash-recovery tests.
 // Returning an error abandons the claim without recording an outcome.
@@ -39,16 +52,18 @@ func WithBeforeOutcome(hook func(Claim) error) WorkerOption {
 
 // Worker dispatches outbox events through per-handler PostgreSQL delivery rows.
 type Worker struct {
-	database      *db.DB
-	store         *DeliveryStore
-	interval      time.Duration
-	batch         int
-	lease         time.Duration
-	instance      string
-	handlers      []NamedHandler
-	metrics       Metrics
-	jitter        func() float64
-	beforeOutcome func(Claim) error
+	database        *db.DB
+	store           *DeliveryStore
+	interval        time.Duration
+	batch           int
+	lease           time.Duration
+	instance        string
+	handlers        []NamedHandler
+	metrics         Metrics
+	jitter          func() float64
+	beforeOutcome   func(Claim) error
+	listenerEnabled bool
+	wake            map[string]chan struct{}
 }
 
 // NewWorker constructs and backfills a PostgreSQL worker. It is not connected to a broker.
@@ -57,14 +72,16 @@ func NewWorker(ctx context.Context, database *db.DB, interval time.Duration, han
 		return nil, fmt.Errorf("outbox: database is required")
 	}
 	w := &Worker{
-		database: database,
-		interval: interval,
-		batch:    32,
-		lease:    30 * time.Second,
-		instance: uuid.NewString(),
-		handlers: handlers,
-		metrics:  noopMetrics{},
-		jitter:   rand.Float64,
+		database:        database,
+		interval:        interval,
+		batch:           32,
+		lease:           30 * time.Second,
+		instance:        uuid.NewString(),
+		handlers:        handlers,
+		metrics:         noopMetrics{},
+		jitter:          rand.Float64,
+		listenerEnabled: true,
+		wake:            map[string]chan struct{}{},
 	}
 	for _, opt := range opts {
 		opt(w)
@@ -88,6 +105,7 @@ func NewWorker(ctx context.Context, database *db.DB, interval time.Duration, han
 			return nil, fmt.Errorf("outbox: duplicate handler name %q", handler.Name())
 		}
 		seen[handler.Name()] = true
+		w.wake[handler.Name()] = make(chan struct{}, 1)
 	}
 	for _, handler := range handlers {
 		if err := w.provision(ctx, handler); err != nil {
@@ -167,6 +185,9 @@ func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Cl
 					err = errors.New("claim is no longer owned")
 				}
 				if err != nil {
+					if handlerCtx.Err() != nil {
+						return
+					}
 					select {
 					case renewalLost <- err:
 					default:
@@ -221,6 +242,116 @@ func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Cl
 	}
 	w.metrics.RecordDelivery(context.WithoutCancel(ctx), handler.Name(), outcome, time.Since(started))
 	return nil
+}
+
+// Run starts per-handler workers and one optional notification listener until ctx is cancelled.
+func (w *Worker) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	if w.listenerEnabled {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.listenLoop(ctx)
+		}()
+	}
+	for _, handler := range w.handlers {
+		handler := handler
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.runHandler(ctx, handler)
+		}()
+	}
+	wg.Wait()
+}
+
+func (w *Worker) runHandler(ctx context.Context, handler NamedHandler) {
+	for ctx.Err() == nil {
+		if _, err := w.deliverHandler(ctx, handler); err != nil && ctx.Err() == nil {
+			slog.Warn("outbox: worker pass failed", "handler", handler.Name(), "error", err)
+		}
+		timer := time.NewTimer(w.interval)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return
+		case <-w.wake[handler.Name()]:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+		}
+	}
+}
+
+func (w *Worker) listenLoop(ctx context.Context) {
+	for ctx.Err() == nil {
+		connection, err := w.database.Pool.Acquire(ctx)
+		if err != nil {
+			if !sleepWorker(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+		_, err = connection.Exec(ctx, `LISTEN `+db.OutboxEventsChannel)
+		if err == nil {
+			w.wakeAll()
+			for ctx.Err() == nil {
+				notification, waitErr := connection.Conn().WaitForNotification(ctx)
+				if waitErr != nil {
+					break
+				}
+				var hint struct {
+					EventID   int64  `json:"eventId"`
+					EventType string `json:"eventType"`
+				}
+				if json.Unmarshal([]byte(notification.Payload), &hint) != nil || hint.EventID <= 0 || hint.EventType == "" {
+					continue
+				}
+				for _, handler := range w.handlers {
+					if handler.handles(hint.EventType) {
+						w.signal(handler.Name())
+					}
+				}
+			}
+		}
+		connection.Release()
+		if ctx.Err() == nil && !sleepWorker(ctx, time.Second) {
+			return
+		}
+	}
+}
+
+func (w *Worker) signal(handler string) {
+	select {
+	case w.wake[handler] <- struct{}{}:
+	default:
+	}
+}
+
+func (w *Worker) wakeAll() {
+	for _, handler := range w.handlers {
+		w.signal(handler.Name())
+	}
+}
+
+func sleepWorker(ctx context.Context, duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func truncateDeliveryError(message string) string {

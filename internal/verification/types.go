@@ -158,35 +158,34 @@ type RBACRule struct {
 
 // SuiteGrant authorizes exactly one suite digest and profile.
 type SuiteGrant struct {
-	ID                           string     `json:"id,omitempty"`
-	OrgID                        string     `json:"orgId,omitempty"`
-	EnvironmentPolicyID          string     `json:"environmentPolicyId,omitempty"`
-	SuiteReleaseID               string     `json:"suiteReleaseId"`
-	SuiteDigest                  string     `json:"suiteDigest"`
-	Profile                      string     `json:"profile"`
-	Revision                     int64      `json:"grantRevision"`
-	AppItemID                    string     `json:"appItemId,omitempty"`
-	AppVersionRange              string     `json:"appVersionRange,omitempty"`
-	ParameterContract            string     `json:"parameterContract"`
-	SideEffect                   string     `json:"sideEffects"`
-	ServiceAccountName           string     `json:"serviceAccountName"`
-	ServiceAccountNamespace      string     `json:"serviceAccountNamespace"`
-	RBACPolicyDigest             string     `json:"rbacPolicyDigest"`
-	AllowedRBAC                  []RBACRule `json:"allowedRbac"`
-	EgressPolicyRef              string     `json:"egressPolicyRef"`
-	FixtureNamespace             string     `json:"fixtureNamespace,omitempty"`
-	CleanupRequired              bool       `json:"cleanupRequired"`
-	ApproverTeamIDs              []string   `json:"approverTeamIds,omitempty"`
-	RequirePerRunApproval        bool       `json:"requirePerRunApproval"`
-	ChangeWindow                 string     `json:"changeWindow,omitempty"`
-	MaxTimeout                   string     `json:"maxTimeout"`
-	MaxActive                    int        `json:"maxActive"`
-	MaxPending                   int        `json:"maxPending"`
-	MaxResultBytes               int        `json:"maxResultBytes"`
-	ArgoUIBaseURL                string     `json:"argoUiBaseUrl,omitempty"`
-	LegacyNonProductionException bool       `json:"legacyNonProductionException,omitempty"`
-	ExpiresAt                    *time.Time `json:"expiresAt,omitempty"`
-	RevokedAt                    *time.Time `json:"revokedAt,omitempty"`
+	ID                      string     `json:"id,omitempty"`
+	OrgID                   string     `json:"orgId,omitempty"`
+	EnvironmentPolicyID     string     `json:"environmentPolicyId,omitempty"`
+	SuiteReleaseID          string     `json:"suiteReleaseId"`
+	SuiteDigest             string     `json:"suiteDigest"`
+	Profile                 string     `json:"profile"`
+	Revision                int64      `json:"grantRevision"`
+	AppItemID               string     `json:"appItemId,omitempty"`
+	AppVersionRange         string     `json:"appVersionRange,omitempty"`
+	ParameterContract       string     `json:"parameterContract"`
+	SideEffect              string     `json:"sideEffects"`
+	ServiceAccountName      string     `json:"serviceAccountName"`
+	ServiceAccountNamespace string     `json:"serviceAccountNamespace"`
+	RBACPolicyDigest        string     `json:"rbacPolicyDigest"`
+	AllowedRBAC             []RBACRule `json:"allowedRbac"`
+	EgressPolicyRef         string     `json:"egressPolicyRef"`
+	FixtureNamespace        string     `json:"fixtureNamespace,omitempty"`
+	CleanupRequired         bool       `json:"cleanupRequired"`
+	ApproverTeamIDs         []string   `json:"approverTeamIds,omitempty"`
+	RequirePerRunApproval   bool       `json:"requirePerRunApproval"`
+	ChangeWindow            string     `json:"changeWindow,omitempty"`
+	MaxTimeout              string     `json:"maxTimeout"`
+	MaxActive               int        `json:"maxActive"`
+	MaxPending              int        `json:"maxPending"`
+	MaxResultBytes          int        `json:"maxResultBytes"`
+	ArgoUIBaseURL           string     `json:"argoUiBaseUrl,omitempty"`
+	ExpiresAt               *time.Time `json:"expiresAt,omitempty"`
+	RevokedAt               *time.Time `json:"revokedAt,omitempty"`
 }
 
 // Run is the durable public execution state.

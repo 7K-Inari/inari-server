@@ -51,12 +51,11 @@ type GateStatus struct {
 
 // SuiteAdmissionInput is accepted only from platform management routes.
 type SuiteAdmissionInput struct {
-	OrgID                        string                               `json:"-"`
-	SourceID                     string                               `json:"sourceId"`
-	Descriptor                   artifactadmission.ArtifactDescriptor `json:"descriptor"`
-	Environment                  trustedsource.Environment            `json:"environment"`
-	Profile                      string                               `json:"profile"`
-	LegacyNonProductionException bool                                 `json:"legacyNonProductionException,omitempty"`
+	OrgID       string                               `json:"-"`
+	SourceID    string                               `json:"sourceId"`
+	Descriptor  artifactadmission.ArtifactDescriptor `json:"descriptor"`
+	Environment trustedsource.Environment            `json:"environment"`
+	Profile     string                               `json:"profile"`
 }
 
 // SuitePreview is a read-only admission result.
@@ -104,7 +103,7 @@ func (s *Service) PreviewSuite(ctx context.Context, input SuiteAdmissionInput) (
 	if err != nil {
 		return nil, err
 	}
-	release, err := ParseSuiteArtifact(admitted, input.Profile, input.Environment, input.LegacyNonProductionException, s.now())
+	release, err := ParseSuiteArtifact(admitted, input.Profile, input.Environment, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -119,9 +118,6 @@ func (s *Service) PreviewSuite(ctx context.Context, input SuiteAdmissionInput) (
 		return nil, err
 	}
 	preview := &SuitePreview{Release: release, Gate: s.GateStatus(), SideEffectsPerformed: 0}
-	if release.LegacyException {
-		preview.Warnings = append(preview.Warnings, "legacy_eligibility_exception: exact signed artifact-bound non-production/non-evidence exception")
-	}
 	return preview, nil
 }
 

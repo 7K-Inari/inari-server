@@ -84,27 +84,26 @@ func admittedSuite(mutate ...func(*catalog.AdmittedSmokeSuite)) *catalog.Admitte
 }
 
 func TestParseSuiteArtifact(t *testing.T) {
-	got, err := verification.ParseSuiteArtifact(admittedSuite(), verification.ProfileStage, trustedsource.EnvironmentStaging, false, time.Now())
+	got, err := verification.ParseSuiteArtifact(admittedSuite(), verification.ProfileStage, trustedsource.EnvironmentStaging, time.Now())
 	if err != nil {
 		t.Fatalf("valid suite rejected: %v", err)
 	}
 	if got == nil || got.SuiteDigest != digestC || got.Suite.Target.Component != "packages/web" || got.Eligibility != "application" || got.ContentDigest == "" {
 		t.Fatalf("unexpected release: %#v", got)
 	}
-	if _, err := verification.ParseSuiteArtifact(admittedSuite(func(a *catalog.AdmittedSmokeSuite) { a.Descriptor.Component = "other" }), verification.ProfileStage, trustedsource.EnvironmentStaging, false, time.Now()); err == nil || !strings.Contains(err.Error(), "component") {
+	if _, err := verification.ParseSuiteArtifact(admittedSuite(func(a *catalog.AdmittedSmokeSuite) { a.Descriptor.Component = "other" }), verification.ProfileStage, trustedsource.EnvironmentStaging, time.Now()); err == nil || !strings.Contains(err.Error(), "component") {
 		t.Fatalf("component mismatch error = %v", err)
 	}
-	legacy := admittedSuite(func(a *catalog.AdmittedSmokeSuite) { a.Evidence.TestEvidence = &trustedsource.TestEvidence{} })
-	if _, err := verification.ParseSuiteArtifact(legacy, verification.ProfileStage, trustedsource.EnvironmentStaging, false, time.Now()); err == nil || !strings.Contains(err.Error(), trustedsource.CodeSuiteEligibilityUnknown) {
-		t.Fatalf("legacy staging error = %v", err)
-	}
-	if _, err := verification.ParseSuiteArtifact(legacy, verification.ProfileStage, trustedsource.EnvironmentDevelopment, true, time.Now()); err != nil {
-		t.Fatalf("exact artifact-bound development legacy exception rejected: %v", err)
+	missingEvidence := admittedSuite(func(a *catalog.AdmittedSmokeSuite) { a.Evidence.TestEvidence = &trustedsource.TestEvidence{} })
+	for _, environment := range []trustedsource.Environment{trustedsource.EnvironmentDevelopment, trustedsource.EnvironmentStaging, trustedsource.EnvironmentProduction} {
+		if _, err := verification.ParseSuiteArtifact(missingEvidence, verification.ProfileStage, environment, time.Now()); err == nil || !strings.Contains(err.Error(), trustedsource.CodeSuiteEligibilityUnknown) {
+			t.Fatalf("missing evidence in %s error = %v, want fail closed", environment, err)
+		}
 	}
 	multipleDocuments := admittedSuite(func(a *catalog.AdmittedSmokeSuite) {
 		a.Evidence.Files["suite.yaml"] = []byte(validSuiteYAML + "---\nsuiteSchema: inari.smoke.v1\n")
 	})
-	if _, err := verification.ParseSuiteArtifact(multipleDocuments, verification.ProfileStage, trustedsource.EnvironmentStaging, false, time.Now()); err == nil || !strings.Contains(err.Error(), "multiple YAML documents") {
+	if _, err := verification.ParseSuiteArtifact(multipleDocuments, verification.ProfileStage, trustedsource.EnvironmentStaging, time.Now()); err == nil || !strings.Contains(err.Error(), "multiple YAML documents") {
 		t.Fatalf("multiple suite documents error = %v", err)
 	}
 }

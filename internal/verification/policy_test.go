@@ -129,7 +129,6 @@ func TestGrantProductionGuardrails(t *testing.T) {
 			g.RequirePerRunApproval = true
 			g.ApproverTeamIDs = []string{"security"}
 		}, environment: production, want: "changeWindow"},
-		{name: "legacy exception denied in production", mutate: func(g *verification.SuiteGrant) { g.LegacyNonProductionException = true }, environment: production, want: "non-production"},
 		{name: "arbitrary public logs URL", mutate: func(g *verification.SuiteGrant) { g.ArgoUIBaseURL = "http://argo.example" }, want: "https"},
 	}
 	for _, tt := range tests {

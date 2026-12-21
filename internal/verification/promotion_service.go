@@ -134,7 +134,7 @@ func (s *Service) PreviewPromotion(ctx context.Context, orgID, targetInstanceID,
 			if err != nil {
 				return nil, err
 			}
-			if release.ID != grant.SuiteReleaseID || release.Eligibility != "application" || release.LegacyException || release.Unsigned {
+			if release.ID != grant.SuiteReleaseID || release.Eligibility != "application" || release.Unsigned {
 				decision.Allowed, decision.ReasonCode = false, "suite_ci_only"
 			}
 		}

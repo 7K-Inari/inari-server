@@ -62,6 +62,5 @@ type SuiteRelease struct {
 	EvidenceDigest     string                               `json:"evidenceDigest,omitempty"`
 	EvidenceFinishedAt time.Time                            `json:"evidenceFinishedAt,omitempty"`
 	Eligibility        string                               `json:"eligibility"`
-	LegacyException    bool                                 `json:"legacyException,omitempty"`
 	AdmittedAt         time.Time                            `json:"admittedAt"`
 }

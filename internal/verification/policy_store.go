@@ -18,7 +18,7 @@ var (
 )
 
 const suiteReleaseCols = `id, org_id, source_id, suite_digest, descriptor, normalized_suite, workflow_template,
-	content_digest, evidence_digest, source_fingerprint, eligibility, trust_tier, unsigned, legacy_exception, admitted_at`
+	content_digest, evidence_digest, source_fingerprint, eligibility, trust_tier, unsigned, admitted_at`
 
 func (s *Store) CreateSuiteRelease(ctx context.Context, q db.Querier, release *SuiteRelease) (bool, error) {
 	descriptor, err := json.Marshal(release.Descriptor)
@@ -31,11 +31,11 @@ func (s *Store) CreateSuiteRelease(ctx context.Context, q db.Querier, release *S
 	}
 	tag, err := q.Exec(ctx, `INSERT INTO verification_suite_releases
 		(id, org_id, source_id, suite_digest, descriptor, normalized_suite, workflow_template, content_digest,
-		 evidence_digest, source_fingerprint, eligibility, trust_tier, unsigned, legacy_exception, admitted_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT(org_id,suite_digest) DO NOTHING`,
+		 evidence_digest, source_fingerprint, eligibility, trust_tier, unsigned, admitted_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(org_id,suite_digest) DO NOTHING`,
 		release.ID, release.OrgID, release.SourceID, release.SuiteDigest, descriptor, normalized, release.WorkflowTemplate,
 		release.ContentDigest, release.EvidenceDigest, release.SourceFingerprint, release.Eligibility,
-		string(release.TrustTier), release.Unsigned, release.LegacyException, release.AdmittedAt)
+		string(release.TrustTier), release.Unsigned, release.AdmittedAt)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -45,7 +45,7 @@ func scanSuiteRelease(row pgx.Row) (*SuiteRelease, error) {
 	var trustTier string
 	err := row.Scan(&release.ID, &release.OrgID, &release.SourceID, &release.SuiteDigest, &descriptor, &normalized,
 		&release.WorkflowTemplate, &release.ContentDigest, &release.EvidenceDigest, &release.SourceFingerprint,
-		&release.Eligibility, &trustTier, &release.Unsigned, &release.LegacyException, &release.AdmittedAt)
+		&release.Eligibility, &trustTier, &release.Unsigned, &release.AdmittedAt)
 	if err != nil {
 		return nil, err
 	}

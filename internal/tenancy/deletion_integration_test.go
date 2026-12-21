@@ -21,6 +21,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/types"
+	"github.com/jackc/pgx/v5"
 )
 
 // fakeGate captures the lifecycle approval request and returns a fixed id.
@@ -860,6 +861,54 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 	}
 	if finalEvents != 1 {
 		t.Fatalf("tenant.deleted events = %d after terminal replay, want 1", finalEvents)
+	}
+
+	// Operator audit archival must not erase the affirmative terminal marker
+	// used by replay. Once archived, the same approval can still complete as a
+	// no-op and the terminal outbox history becomes eligible for normal pruning.
+	if err := database.WithTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL audit.allow_delete='on'`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_archive
+			SELECT * FROM audit_events WHERE org_id=$1 AND action='tenant.deleted'`, org.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE org_id=$1 AND action='tenant.deleted'`, org.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loader.available = false
+	result, err = survivor.Replay(ctx, audit.ReplayRequest{EventIDs: []int64{eventID}, Limit: 1})
+	if err != nil || result.Requeued != 1 {
+		t.Fatalf("archived terminal trigger replay = %+v, %v", result, err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, survivor); err != nil {
+		t.Fatalf("archived terminal marker was not honored: %v", err)
+	}
+	if metrics.delivered != 3 {
+		t.Fatalf("archived terminal replay metrics = delivered %d, want 3", metrics.delivered)
+	}
+	pruned, err := survivor.Prune(ctx, audit.RetentionPolicy{Before: time.Now().Add(time.Hour), Batch: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned.Deleted != 2 {
+		t.Fatalf("terminal approval/final-event prune = %+v, want two events", pruned)
+	}
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE org_id=$1`, org.ID).Scan(&finalEvents); err != nil {
+		t.Fatal(err)
+	}
+	if finalEvents != 0 {
+		t.Fatalf("terminal outbox rows remaining = %d, want 0", finalEvents)
+	}
+	var archivedMarkers int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_archive WHERE org_id=$1 AND action='tenant.deleted'`, org.ID).Scan(&archivedMarkers); err != nil {
+		t.Fatal(err)
+	}
+	if archivedMarkers != 1 {
+		t.Fatalf("operator-owned archived marker count = %d, want 1", archivedMarkers)
 	}
 }
 

@@ -2,6 +2,7 @@ package agentfleet
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -43,6 +44,14 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) (string,
 	return strings.TrimSpace(string(output)), nil
 }
 
+func exactHex(value string, bytes int) bool {
+	if len(value) != bytes*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
 func ValidatePreflight(cfg PreflightConfig) error {
 	var missing []string
 	if cfg.ExpectedContext == "" {
@@ -51,7 +60,7 @@ func ValidatePreflight(cfg PreflightConfig) error {
 	if cfg.ExpectedNamespace != ExpectedNamespace || cfg.ExpectedIngress != ExpectedIngress {
 		missing = append(missing, "disposable target")
 	}
-	if cfg.BaselineSHA == "" || !strings.HasPrefix(cfg.BaselineImageDigest, "sha256:") {
+	if !exactHex(cfg.BaselineSHA, 20) || !strings.HasPrefix(cfg.BaselineImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(cfg.BaselineImageDigest, "sha256:"), 32) {
 		missing = append(missing, "baseline SHA/digest")
 	}
 	checks := []struct {

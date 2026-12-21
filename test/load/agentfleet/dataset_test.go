@@ -120,6 +120,36 @@ func TestGenerateFleetNormalizesBurstRatesToReplayCycles(t *testing.T) {
 	}
 }
 
+func TestGenerateFleetUsesActualGeneratedStatusBurstSize(t *testing.T) {
+	shape := validCapturedShape()
+	// Two captured resource templates are expanded to the approved 50 instances
+	// per agent. The rate calculation must use that real replay fan-out, not the
+	// number of templates in the capture.
+	shape.Statuses = shape.Statuses[:2]
+	shape.Samples = []EventSample{
+		{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: shape.StartedAt, Items: 1},
+		{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: shape.StartedAt.Add(450 * time.Second), Items: 1},
+	}
+	for i := 0; i < 100; i++ {
+		at := shape.StartedAt.Add(time.Duration(i%2*450) * time.Second)
+		shape.Samples = append(shape.Samples, EventSample{Type: "EVENT_TYPE_STATUS_UPDATE", At: at, Items: 1})
+	}
+	shape = sealCapturedShape(shape)
+	fixture, err := GenerateFleet(shape, "e2e-run-load", "org:e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fixture.Dataset.StatusIntervalSeconds; got != 450 {
+		t.Fatalf("status cycle interval = %v, want 450 for the generated 50-resource burst", got)
+	}
+}
+
+func TestGenerateFleetRejectsUnsafeRunID(t *testing.T) {
+	if _, err := GenerateFleet(validCapturedShape(), "e2e-../outside-load", "org:e2e"); err == nil {
+		t.Fatal("run ID with path traversal passed")
+	}
+}
+
 func TestGenerateFleetRejectsUnprovenShape(t *testing.T) {
 	shape := validCapturedShape()
 	shape.Source = "offline-test"

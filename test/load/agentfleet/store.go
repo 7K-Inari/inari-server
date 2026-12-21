@@ -94,8 +94,8 @@ func AssertFixture(ctx context.Context, database *db.DB, fixture *FleetFixture) 
 		perCluster[clusterID] = count
 	}
 	for _, clusterID := range clusterIDs {
-		if perCluster[clusterID] != 50 {
-			return fmt.Errorf("agentfleet: cluster %s has %d instances, want 50", clusterID, perCluster[clusterID])
+		if perCluster[clusterID] != liveInstancesPerAgent {
+			return fmt.Errorf("agentfleet: cluster %s has %d instances, want %d", clusterID, perCluster[clusterID], liveInstancesPerAgent)
 		}
 	}
 	return rows.Err()

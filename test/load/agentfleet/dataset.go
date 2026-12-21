@@ -90,6 +90,20 @@ type CapturedShape struct {
 	Samples      []EventSample    `json:"samples"`
 }
 
+const liveInstancesPerAgent = 50
+
+func validRunID(runID string) bool {
+	if len(runID) == 0 || len(runID) > 128 || !strings.HasPrefix(runID, "e2e-") || !strings.Contains(runID, "-load") {
+		return false
+	}
+	for _, r := range runID {
+		if r != '-' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // FleetFixture contains both simulator JSON and real store entities.
 type FleetFixture struct {
 	Dataset   Dataset
@@ -129,7 +143,7 @@ func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, err
 	if len(shape.Capabilities) == 0 || len(shape.Statuses) == 0 {
 		return nil, errors.New("agentfleet: shape needs capability and status distributions")
 	}
-	if !strings.HasPrefix(runID, "e2e-") || !strings.Contains(runID, "-load") || orgID == "" {
+	if !validRunID(runID) || orgID == "" {
 		return nil, errors.New("agentfleet: invalid run ID or organization")
 	}
 
@@ -137,7 +151,7 @@ func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, err
 	if err != nil {
 		return nil, err
 	}
-	statusInterval, err := empiricalCycleInterval(shape, "EVENT_TYPE_STATUS_UPDATE", len(shape.Statuses))
+	statusInterval, err := empiricalCycleInterval(shape, "EVENT_TYPE_STATUS_UPDATE", liveInstancesPerAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +179,7 @@ func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, err
 			KeycloakClientID: "cluster-" + clusterID,
 			Labels:           map[string]string{"agentfleet/run-id": runID},
 		})
-		for j := 0; j < 50; j++ {
+		for j := 0; j < liveInstancesPerAgent; j++ {
 			template := shape.Statuses[(i*50+j)%len(shape.Statuses)]
 			instanceID := deterministicULID(fmt.Sprintf("%s/%s/%02d", runID, clusterID, j))
 			instanceUID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(runID+"/"+instanceID)).String()

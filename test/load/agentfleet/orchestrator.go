@@ -63,7 +63,7 @@ type Orchestrator struct {
 	cleanupResult   CleanupEvidence
 }
 
-func (o *Orchestrator) RunBaseline(ctx context.Context) error {
+func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
 	if err := o.validate(); err != nil {
 		return err
 	}
@@ -76,10 +76,18 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 	if err := o.runApprovedCommand(ctx, o.opts.BackupCommand); err != nil {
 		return err
 	}
+	defer func() {
+		if o.cleanupDone {
+			return
+		}
+		evidence := o.cleanup(context.Background())
+		if !evidence.Complete() {
+			retErr = errors.Join(retErr, errors.New("agentfleet: cleanup/restoration is incomplete"))
+		}
+	}()
 	if err := o.runApprovedCommand(ctx, o.opts.SuspendResetCommand); err != nil {
 		return err
 	}
-	defer func() { _ = o.runApprovedCommand(context.Background(), o.opts.ResumeResetCommand) }()
 
 	shapePath := o.opts.ShapePath
 	if shapePath == "" {
@@ -112,8 +120,6 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 		}
 		return err
 	}
-	defer func() { _ = o.cleanup(context.Background()) }()
-
 	manifest := o.manifest()
 	for _, scenario := range ApprovedScenarios() {
 		if scenario.ID == "S5" {
@@ -197,13 +203,13 @@ func (o *Orchestrator) validate() error {
 	if err := ValidatePreflight(o.opts.Preflight); err != nil {
 		return err
 	}
-	if o.opts.RunID == "" || o.opts.OrgID == "" || o.opts.ArtifactRoot == "" || o.opts.DSN == "" || o.opts.SimulatorImage == "" {
+	if !validRunID(o.opts.RunID) || o.opts.OrgID == "" || o.opts.ArtifactRoot == "" || o.opts.DSN == "" || o.opts.SimulatorImage == "" {
 		return errors.New("agentfleet: run ID, org, artifact root, DSN and simulator image are required")
 	}
 	if o.opts.BackupCommand == "" || o.opts.SuspendResetCommand == "" || o.opts.ResumeResetCommand == "" || o.opts.JanitorCommand == "" {
 		return errors.New("agentfleet: approved backup/reset/janitor commands are required")
 	}
-	if o.opts.HarnessSHAs["inari-agent"] == "" || o.opts.HarnessSHAs["inari-server"] == "" {
+	if !exactHex(o.opts.HarnessSHAs["inari-agent"], 20) || !exactHex(o.opts.HarnessSHAs["inari-server"], 20) {
 		return errors.New("agentfleet: exact agent/server harness SHAs are required")
 	}
 	if o.opts.ExternalArtifactBase == "" {
@@ -283,7 +289,7 @@ func (o *Orchestrator) runApprovedCommand(ctx context.Context, path string) erro
 	if path == "" {
 		return errors.New("agentfleet: approved command path is empty")
 	}
-	if _, err := exec.CommandContext(ctx, path).CombinedOutput(); err != nil {
+	if _, err := o.runner().Run(ctx, path); err != nil {
 		return fmt.Errorf("agentfleet: approved command %s failed: %w", filepath.Base(path), err)
 	}
 	return nil
@@ -1147,6 +1153,12 @@ func (o *Orchestrator) performCleanup(ctx context.Context) CleanupEvidence {
 	evidence := CleanupEvidence{GeneratorsStopped: true}
 	if o.fixture == nil {
 		evidence.Residuals = append(evidence.Residuals, "fixture metadata unavailable")
+		if err := o.runApprovedCommand(ctx, o.opts.ResumeResetCommand); err != nil {
+			evidence.Residuals = append(evidence.Residuals, "reset resume command failed")
+		}
+		o.verifyRestoration(ctx, &evidence)
+		_, healthErr := o.runner().Run(ctx, "kubectl", "--namespace", ExpectedNamespace, "rollout", "status", "deployment/inari-server", "--timeout=3m")
+		evidence.FinalHealth = healthErr == nil
 		return evidence
 	}
 	for _, resource := range []string{"deployment", "testrun", "secret", "configmap"} {
@@ -1180,7 +1192,8 @@ func (o *Orchestrator) performCleanup(ctx context.Context) CleanupEvidence {
 		evidence.Residuals = append(evidence.Residuals, "reset resume command failed")
 	}
 	o.verifyRestoration(ctx, &evidence)
-	evidence.FinalHealth = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "rollout", "status", "deployment/inari-server", "--timeout=3m").Run() == nil
+	_, healthErr := o.runner().Run(ctx, "kubectl", "--namespace", ExpectedNamespace, "rollout", "status", "deployment/inari-server", "--timeout=3m")
+	evidence.FinalHealth = healthErr == nil
 	if o.opts.JanitorCommand == "" || o.runApprovedCommand(ctx, o.opts.JanitorCommand) != nil {
 		evidence.Residuals = append(evidence.Residuals, "janitor/decommission cleanup failed")
 	}

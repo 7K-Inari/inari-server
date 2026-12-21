@@ -9,7 +9,7 @@ import (
 func validPreflight() PreflightConfig {
 	return PreflightConfig{
 		ExpectedContext: "disposable-e2e", ExpectedNamespace: "inari-e2e", ExpectedIngress: "inari-e2e.7kgroup.org",
-		BaselineSHA: "0123456789abcdef", BaselineImageDigest: "sha256:abc",
+		BaselineSHA: strings.Repeat("0", 40), BaselineImageDigest: "sha256:" + strings.Repeat("1", 64),
 		CapacityApproved: true, PgStatStatements: true, NativeOpenFGAMetrics: true, PrometheusCNPG: true,
 		ResetOwnerApproved: true, BackupVerified: true, JanitorOwnerApproved: true, NoCompetingLoad: true,
 		TokenTTLProven: true, BruteForceOff: true,
@@ -51,6 +51,19 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		return "inari-e2e.7kgroup.org\n", nil
 	}
 	return "inari-e2e\n", nil
+}
+
+func TestValidatePreflightRejectsMalformedBaselineIdentity(t *testing.T) {
+	cfg := validPreflight()
+	cfg.BaselineSHA = "not-a-full-sha"
+	if err := ValidatePreflight(cfg); err == nil {
+		t.Fatal("malformed baseline SHA passed")
+	}
+	cfg = validPreflight()
+	cfg.BaselineImageDigest = "sha256:not-a-full-digest"
+	if err := ValidatePreflight(cfg); err == nil {
+		t.Fatal("malformed baseline image digest passed")
+	}
 }
 
 func TestRunPreflightUsesOnlyReadOnlyTargetChecks(t *testing.T) {

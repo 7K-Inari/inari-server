@@ -2,6 +2,8 @@ package agentfleet
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +65,53 @@ func TestObserveRestorationStateReadsDesiredAndNextRunState(t *testing.T) {
 	}
 	if state.Deployments["inari-server"] != 2 || len(state.Nodes) != 1 || state.Reset.Schedule != "0 2 * * *" || !state.Reset.NextRun.Equal(nextRun) {
 		t.Fatalf("observed restoration state = %+v", state)
+	}
+}
+
+type cleanupRunner struct {
+	resetCalls int
+}
+
+func (r *cleanupRunner) Run(_ context.Context, name string, args ...string) (string, error) {
+	joined := strings.Join(args, " ")
+	switch {
+	case name == "kubectl" && strings.Contains(joined, "current-context"):
+		return "disposable-e2e", nil
+	case name == "kubectl" && strings.Contains(joined, "hostnames"):
+		return ExpectedIngress, nil
+	case name == "kubectl" && strings.Contains(joined, "get deployments"):
+		return `{"items":[{"metadata":{"name":"inari-server"},"spec":{"replicas":2}}]}`, nil
+	case name == "kubectl" && strings.Contains(joined, "get nodes"):
+		return `{"items":[{"metadata":{"name":"node-a"},"spec":{"unschedulable":false}}]}`, nil
+	case name == "kubectl":
+		return "", nil
+	case name == "/approved/reset-state":
+		r.resetCalls++
+		return `{"desiredState":"enabled","schedule":"0 2 * * *","nextRun":"2026-12-22T02:00:00Z"}`, nil
+	default:
+		return "", nil
+	}
+}
+
+type failingRoundTripper struct{}
+
+func (failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("offline canary failure")
+}
+
+func TestEarlyBaselineFailureStillObservesRestoration(t *testing.T) {
+	runner := &cleanupRunner{}
+	o := &Orchestrator{opts: LiveOptions{
+		Preflight: validPreflight(), RunID: "e2e-run-load", OrgID: "org:e2e", ArtifactRoot: t.TempDir(), DSN: "offline", SimulatorImage: "agentfleet:test",
+		Runner: runner, BackupCommand: "/approved/backup", SuspendResetCommand: "/approved/suspend", ResumeResetCommand: "/approved/resume", ResetStateCommand: "/approved/reset-state", JanitorCommand: "/approved/janitor",
+		ExternalArtifactBase: "s3://evidence/agentfleet", HarnessSHAs: map[string]string{"inari-agent": strings.Repeat("a", 40), "inari-server": strings.Repeat("b", 40)},
+		Canary: CanaryOptions{PersonaPassword: "offline", ControlTokenFile: "/offline/control", ChartPath: "/offline/chart", HTTPClient: &http.Client{Transport: failingRoundTripper{}}},
+	}}
+	if err := o.RunBaseline(context.Background()); err == nil {
+		t.Fatal("expected offline canary failure")
+	}
+	if runner.resetCalls < 2 {
+		t.Fatalf("reset state observations = %d, want original and final", runner.resetCalls)
 	}
 }
 

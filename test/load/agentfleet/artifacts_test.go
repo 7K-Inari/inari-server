@@ -27,6 +27,15 @@ func TestEvidenceStoreWritesDigestBoundExternalReferences(t *testing.T) {
 	if _, err := store.WriteJSON("../escape.json", map[string]any{}); err == nil {
 		t.Fatal("path traversal passed")
 	}
+	store.RunID = "e2e-../../../../escape-load"
+	if _, err := store.WriteJSON("state.json", map[string]any{}); err == nil {
+		t.Fatal("run-ID path traversal passed")
+	}
+	store.RunID = "e2e-run-load"
+	store.ExternalBase = "https://evidence.example/agentfleet?token=secret"
+	if _, err := store.WriteJSON("state.json", map[string]any{}); err == nil {
+		t.Fatal("credential-bearing external URI passed")
+	}
 }
 
 func TestWriteRunManifestRejectsIncompleteExternalArtifactReference(t *testing.T) {

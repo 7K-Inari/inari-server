@@ -49,7 +49,7 @@ type ArtifactReference struct {
 
 func validateArtifactReference(reference ArtifactReference) error {
 	parsed, err := url.Parse(reference.URI)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
 		return errors.New("agentfleet: external artifact URI must be absolute and credential-free")
 	}
 	digest, err := hex.DecodeString(reference.SHA256)
@@ -81,10 +81,10 @@ func (s EvidenceStore) Write(relative string, raw []byte) (ArtifactReference, er
 		return ArtifactReference{}, errors.New("agentfleet: invalid raw evidence path")
 	}
 	base, err := url.Parse(s.ExternalBase)
-	if err != nil || base.Scheme == "" || base.Host == "" || base.User != nil {
+	if err != nil || base.Scheme == "" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {
 		return ArtifactReference{}, errors.New("agentfleet: credential-free external artifact base URI is required")
 	}
-	if s.RunID == "" || s.ArtifactRoot == "" || len(raw) == 0 {
+	if !validRunID(s.RunID) || s.ArtifactRoot == "" || len(raw) == 0 {
 		return ArtifactReference{}, errors.New("agentfleet: incomplete evidence store input")
 	}
 	path := filepath.Join(s.ArtifactRoot, "raw", s.RunID, clean)

@@ -141,6 +141,7 @@ func (m *recordingMetrics) RecordReplay(_ context.Context, handler, result strin
 func (m *recordingMetrics) RecordRetention(_ context.Context, result string, count int) {
 	m.retention[result] += count
 }
+func (m *recordingMetrics) RecordListener(context.Context, string) {}
 
 func TestWorkerModuleMetrics(t *testing.T) {
 	ctx := context.Background()

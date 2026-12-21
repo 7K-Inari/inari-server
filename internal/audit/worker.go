@@ -344,6 +344,7 @@ func (w *Worker) listenLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		connection, err := w.database.Pool.Acquire(ctx)
 		if err != nil {
+			w.metrics.RecordListener(ctx, "error")
 			if !sleepWorker(ctx, time.Second) {
 				return
 			}
@@ -351,6 +352,7 @@ func (w *Worker) listenLoop(ctx context.Context) {
 		}
 		_, err = connection.Exec(ctx, `LISTEN `+db.OutboxEventsChannel)
 		if err == nil {
+			w.metrics.RecordListener(ctx, "connected")
 			w.wakeAll()
 			for ctx.Err() == nil {
 				notification, waitErr := connection.Conn().WaitForNotification(ctx)
@@ -362,6 +364,7 @@ func (w *Worker) listenLoop(ctx context.Context) {
 					EventType string `json:"eventType"`
 				}
 				if json.Unmarshal([]byte(notification.Payload), &hint) != nil || hint.EventID <= 0 || hint.EventType == "" {
+					w.metrics.RecordListener(ctx, "invalid")
 					continue
 				}
 				for _, handler := range w.handlers {
@@ -370,6 +373,9 @@ func (w *Worker) listenLoop(ctx context.Context) {
 					}
 				}
 			}
+		}
+		if ctx.Err() == nil {
+			w.metrics.RecordListener(ctx, "error")
 		}
 		connection.Release()
 		if ctx.Err() == nil && !sleepWorker(ctx, time.Second) {

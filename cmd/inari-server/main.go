@@ -520,7 +520,8 @@ func run() error {
 	if cfg.MeteringEmitter == "outbox" {
 		meteringEmitter = planlimits.NewOutboxEmitter(database)
 	}
-	platformResourcesSvc := platformresources.NewService(database, platformresources.NewStore(), auditStore)
+	platformResourcesSvc := platformresources.NewService(database, platformresources.NewStore(), auditStore).
+		WithMetrics(metrics.PlatformResourceMetrics{})
 	svc := tenancy.NewService(database, idp, tenancy.NewStore(), auditStore).
 		WithLimitEvaluator(limitEvaluator).
 		WithMeteringEventEmitter(meteringEmitter).
@@ -559,7 +560,8 @@ func run() error {
 
 	// Platform group sync (M1.W2, ADR-0003): Keycloak realm group →
 	// platform:inari org_creator tuples. Single writer for those tuples.
-	platformSync := authz.NewPlatformGroupSync(fgaInvalidating, idp, cfg.PlatformAdminGroup)
+	platformSync := authz.NewPlatformGroupSync(fgaInvalidating, idp, cfg.PlatformAdminGroup).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
 	// Org team group sync (M6.W7 + M1.W1, ADR-0004): every tenant's team
 	// groups (tenant-<slug>/<team>) → team:<id>#member tuples AND the DB
@@ -571,11 +573,13 @@ func run() error {
 	// permission bundle — shared by OrgTeamSync (membership convergence)
 	// and OrgRoleSync (per-permission org tuple convergence, ADR-0013).
 	teamRoleRefs := projectionSource
-	teamSync := authz.NewOrgTeamSync(fgaInvalidating, idp, teamRoleRefs, svc)
+	teamSync := authz.NewOrgTeamSync(fgaInvalidating, idp, teamRoleRefs, svc).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
 	// The complete projection includes every active organization, including
 	// organizations without teams. Its verified initial rebuild gates readiness.
-	roleSync := authz.NewOrgRoleSync(fgaInvalidating, projectionSource)
+	roleSync := authz.NewOrgRoleSync(fgaInvalidating, projectionSource).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
 	registry := clusterregistry.NewService(database, idp, clusterregistry.NewStore(), auditStore,
 		cfg.RegistrationTokenTTL, cfg.EnrollmentApprovalRequired).
@@ -614,7 +618,8 @@ func run() error {
 		ESOSecretKey:   "client-secret",
 		ESOSecretName:  "inari-agent-oidc-client",
 	}
-	caps := capabilities.NewService(database, capsStore, auditStore)
+	caps := capabilities.NewService(database, capsStore, auditStore).
+		WithMetrics(metrics.CapabilityMetrics{})
 	agentGWCfg := agentgateway.Config{
 		OIDCIssuerURL:           cfg.OIDCIssuerURL,
 		ESOSecretStore:          cfg.ESOSecretStore,
@@ -634,7 +639,9 @@ func run() error {
 		PingInterval:            cfg.AgentPingInterval,
 		StreamMaxRecvBytes:      cfg.AgentStreamMaxRecvBytes,
 	}
-	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).
+	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).
+		WithMetrics(metrics.AgentGatewayMetrics{}).
+		WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).
 		WithBaselineRepoLookup(baselineRepoLookupAdapter{store: inventory.NewStore(), db: database})
 
 	// W3 credential vault (plan §5.8): envelope-encrypted per-user tokens
@@ -737,7 +744,8 @@ func run() error {
 		<-lctx.Done()
 	}, log)
 
-	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc)
+	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc).
+		WithMetrics(metrics.InventoryMetrics{})
 
 	// Platform resources (M7): the composite status sink routes platform CRD
 	// updates to platformresources and everything else to the inventory.
@@ -772,7 +780,8 @@ func run() error {
 	resourceTargetStore := resourcetargets.NewStore()
 	resourceTargetsSvc := resourcetargets.NewService(database, resourceTargetStore, resourcetargets.DefaultRegistry(), authorizer, auditStore,
 		resourcetargets.Sources{Clusters: registry, Inventory: invStore, Capabilities: capsStore, Teams: svc})
-	resourceTargetAuthz := resourcetargets.NewAuthzSync(database, resourceTargetStore, fgaInvalidating)
+	resourceTargetAuthz := resourcetargets.NewAuthzSync(database, resourceTargetStore, fgaInvalidating).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 	// The initial full projection includes target grants. Periodic convergence
 	// starts only after that rebuild has verified successfully.
 
@@ -1030,6 +1039,7 @@ func run() error {
 		audit.WithWorkerLease(cfg.OutboxClaimLease),
 		audit.WithWorkerListener(cfg.OutboxListenerEnabled),
 		audit.WithWorkerRetryBounds(cfg.OutboxRetryMin, cfg.OutboxRetryMax),
+		audit.WithWorkerMetrics(metrics.OutboxMetrics{}),
 	)
 	if err != nil {
 		return err

@@ -20,6 +20,7 @@ type PlatformGroupSync struct {
 	store   Store
 	members GroupMemberLister
 	group   string
+	metrics ReconciliationMetrics
 }
 
 func NewPlatformGroupSync(store Store, members GroupMemberLister, group string) *PlatformGroupSync {
@@ -94,7 +95,7 @@ func (s *PlatformGroupSync) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	if err := s.SyncOnce(ctx); err != nil {
+	if err := s.syncOnceObserved(ctx); err != nil {
 		slog.Warn("platform group sync", "error", err)
 	}
 	tick := time.NewTicker(interval)
@@ -104,7 +105,7 @@ func (s *PlatformGroupSync) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if err := s.SyncOnce(ctx); err != nil {
+			if err := s.syncOnceObserved(ctx); err != nil {
 				slog.Warn("platform group sync", "error", err)
 			}
 		}

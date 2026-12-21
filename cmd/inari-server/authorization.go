@@ -7,6 +7,7 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/authzrebuild"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/metrics"
 )
 
 type authorizationRebuilder interface {
@@ -26,7 +27,9 @@ func runInitialAuthorization(
 	go func() {
 		for {
 			err := gate.RunInitial(ctx, func(ctx context.Context) error {
+				started := time.Now()
 				_, err := rebuilder.RebuildAndVerify(ctx)
+				metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
 				return err
 			})
 			if err == nil {

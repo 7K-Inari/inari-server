@@ -299,6 +299,9 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 		if err := s.gw.queue.Complete(ctx, s.cluster.ID, cmdID, status, ack.Message); err != nil {
 			return nil, fmt.Errorf("complete command: %w", err)
 		}
+		if resolved != nil && !resolved.CreatedAt.IsZero() {
+			s.gw.commandDuration(ctx, "ack", string(status), time.Since(resolved.CreatedAt))
+		}
 		// A failed register-argocd-app delivery must surface on the instance
 		// (state=failed + the agent's message) instead of leaving it stuck in
 		// deploying with no error information.
@@ -405,12 +408,21 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 
 // dispatchDue sends pending/unacked commands (at-least-once delivery) and
 // records every successful send from the pass in one batch statement.
-func (s *session) dispatchDue(ctx context.Context, c streamConn) error {
+func (s *session) dispatchDue(ctx context.Context, c streamConn) (returnErr error) {
+	started := time.Now()
+	sent := []string{}
+	defer func() {
+		result := "success"
+		if returnErr != nil {
+			result = "error"
+		}
+		s.gw.commandDuration(ctx, "dispatch", result, time.Since(started))
+		s.gw.commandBatch(ctx, len(sent))
+	}()
 	due, err := s.gw.queue.Due(ctx, s.cluster.ID, 50)
 	if err != nil {
 		return err
 	}
-	sent := make([]string, 0, len(due))
 	markSent := func() error {
 		if len(sent) == 0 {
 			return nil
@@ -420,6 +432,9 @@ func (s *session) dispatchDue(ctx context.Context, c streamConn) error {
 		return s.gw.queue.MarkDeliveredBatch(batchCtx, s.cluster.ID, sent)
 	}
 	for _, cmd := range due {
+		if cmd.Status == types.CommandStatusDelivered {
+			s.gw.commandEvent(ctx, "redelivery", "due")
+		}
 		var any anypb.Any
 		if err := protojson.Unmarshal(cmd.Payload, &any); err != nil {
 			slog.Warn("agentgateway: bad queued payload", "command", cmd.ID, "error", err)
@@ -528,6 +543,7 @@ func (s *session) run(ctx context.Context, c streamConn) error {
 			}
 			cmdTimer.Reset(s.gw.nextCommandPollDelay())
 		case <-cmdTimer.C:
+			s.gw.commandEvent(ctx, "fallback_poll", "due")
 			if err := s.dispatchDue(ctx, c); err != nil {
 				return err
 			}

@@ -722,6 +722,7 @@ func (m *deletionWorkerMetrics) RecordRetry(_ context.Context, _ string, reason 
 func (*deletionWorkerMetrics) RecordBacklog(context.Context, string, audit.BacklogSnapshot) {}
 func (*deletionWorkerMetrics) RecordReplay(context.Context, string, string, int)            {}
 func (*deletionWorkerMetrics) RecordRetention(context.Context, string, int)                 {}
+func (*deletionWorkerMetrics) RecordListener(context.Context, string)                       {}
 
 type removableApprovalLoader struct {
 	req       *types.ApprovalRequest

@@ -88,8 +88,8 @@ type OutboxEvent struct {
 	EventType   string          `json:"eventType"`
 	Payload     json.RawMessage `json:"payload"`
 	OccurredAt  time.Time       `json:"occurredAt"`
-	PublishedAt *time.Time      `json:"publishedAt,omitempty"`
-	Attempts    int             `json:"attempts"`
+	PublishedAt *time.Time      `json:"-"`
+	Attempts    int             `json:"-"`
 }
 
 const (

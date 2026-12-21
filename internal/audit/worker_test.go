@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 func TestPermanentClassification(t *testing.T) {
@@ -61,5 +63,31 @@ func TestWorkerBackoff(t *testing.T) {
 	}
 	if got := jitterBackoff(3, func() float64 { return 1 }); got != 5*time.Second {
 		t.Errorf("full-jitter delay = %s, want 5s", got)
+	}
+}
+
+func TestOutboxEventEnvelopeJSON(t *testing.T) {
+	published := time.Now()
+	raw, err := json.Marshal(types.OutboxEvent{
+		ID: 42, OrgID: "org:1", EventType: types.EventTenantCreated,
+		Payload: json.RawMessage(`{"slug":"acme"}`), OccurredAt: published,
+		PublishedAt: &published, Attempts: 7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"id", "orgId", "eventType", "payload", "occurredAt"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("stable field %q missing from %s", key, raw)
+		}
+	}
+	for _, key := range []string{"publishedAt", "attempts"} {
+		if _, ok := fields[key]; ok {
+			t.Errorf("legacy relay field %q leaked into %s", key, raw)
+		}
 	}
 }

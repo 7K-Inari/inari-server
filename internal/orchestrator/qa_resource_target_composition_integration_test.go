@@ -14,10 +14,10 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -96,7 +96,7 @@ type qaDeploymentEnvironment struct {
 	database   *db.DB
 	git        *gitprovider.Fake
 	queue      *itQueue
-	dispatcher *audit.Dispatcher
+	dispatcher *audit.Worker
 	targets    *resourcetargets.Service
 	targetID   string
 	teamID     string
@@ -160,7 +160,7 @@ func (e *qaDeploymentEnvironment) approveAndDispatch(t *testing.T, approvalID st
 	if code != http.StatusOK {
 		t.Fatalf("approve deployment = %d %s", code, body)
 	}
-	if err := eventbustest.DispatchOnce(context.Background(), e.dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(context.Background(), e.dispatcher); err != nil {
 		t.Fatal(err)
 	}
 }

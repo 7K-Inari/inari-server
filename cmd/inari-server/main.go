@@ -37,7 +37,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/cryptoenvelope"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/deploymentplan"
-	"github.com/7K-Inari/inari-server/internal/eventbus"
 	"github.com/7K-Inari/inari-server/internal/extensionhost"
 	"github.com/7K-Inari/inari-server/internal/featureflags"
 	"github.com/7K-Inari/inari-server/internal/fleetmanager"
@@ -278,8 +277,8 @@ func buildGitResolver(cfg *config.Config, database *db.DB) (gitprovider.Resolver
 	})
 }
 
-// gitAuthAuditHook writes credential-resolution events to the outbox
-// (→ NATS). Shared by the App resolver (models A/B) and the user resolver
+// gitAuthAuditHook writes credential-resolution events to the outbox.
+// Shared by the App resolver (models A/B) and the user resolver
 // (model C).
 func gitAuthAuditHook(database *db.DB) func(context.Context, gitgithub.ResolvedEvent) {
 	return func(_ context.Context, ev gitgithub.ResolvedEvent) {
@@ -437,21 +436,6 @@ func run() error {
 		return err
 	}
 	defer func() { _ = metricsShutdown(context.Background()) }()
-
-	// Event bus (ADR-0014): NATS is obligatory — the outbox relay publishes
-	// to JetStream and handlers are delivered via per-handler durable
-	// consumer groups. Connect retries for a bounded budget (first-install
-	// race with the chart's default-on subchart), then fails fatally.
-	// Runtime outages are fail-open: outbox rows accumulate unpublished and
-	// drain on recovery; /readyz stays decoupled.
-	bus, err := eventbus.Connect(ctx, cfg.NATSURL)
-	if err != nil {
-		return err
-	}
-	defer bus.Close()
-	if err := bus.EnsureOutboxStream(ctx, cfg.NATSStreamReplicas); err != nil {
-		return err
-	}
 
 	// Multi-replica safety (ADR-0011): DB-backed leader leases gate the
 	// singleton background loops below so exactly one replica drives each at
@@ -1061,14 +1045,10 @@ func run() error {
 		tzfSvc.RunReconcileLoop(lctx, cfg.TZFReconcileInterval)
 	}, log)
 
-	// Outbox consumers (ADR-0014): FGA tuple writer, notifications,
-	// approval-gated deploy resume (plan §5.2, §5.4). Each handler gets a
-	// durable JetStream consumer group; the dispatcher relays unpublished
-	// outbox rows to the stream and every replica's consumers join the same
-	// durables, so delivery load-balances cluster-wide. Constructed after
-	// every handler exists so the consumer set is never mutated while Run
-	// loops.
-	dispatcher, err := audit.NewDispatcher(ctx, database, bus, cfg.OutboxPollInterval,
+	// PostgreSQL outbox workers (ADR-0020): each registered handler has durable
+	// per-handler delivery state. Constructed after every handler exists so the
+	// worker set is never mutated while Run loops.
+	worker, err := audit.NewWorker(ctx, database, cfg.OutboxPollInterval,
 		[]audit.NamedHandler{
 			audit.Named("authz-tuple-writer", authz.NewTupleWriter(fgaInvalidating)),
 			audit.Named("resource-target-authz", resourceTargetAuthz),
@@ -1103,11 +1083,16 @@ func run() error {
 				}
 				return h
 			}()),
-		})
+		},
+		audit.WithWorkerBatch(cfg.OutboxWorkerBatch),
+		audit.WithWorkerLease(cfg.OutboxClaimLease),
+		audit.WithWorkerListener(cfg.OutboxListenerEnabled),
+		audit.WithWorkerRetryBounds(cfg.OutboxRetryMin, cfg.OutboxRetryMax),
+	)
 	if err != nil {
 		return err
 	}
-	go dispatcher.Run(ctx)
+	go worker.Run(ctx)
 
 	flagSvc := featureflags.NewService(database, flagStore, auditStore, cacheBackend, cfg.CacheBackend)
 	verificationSvc := verification.NewService(database, verification.NewStore(), catalogSvc, invStore, resourceTargetsSvc, auditStore)

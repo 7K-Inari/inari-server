@@ -1,6 +1,7 @@
 //go:build integration
 
-package eventbustest
+// Package outboxtest drives the real PostgreSQL worker synchronously in module tests.
+package outboxtest
 
 import (
 	"context"
@@ -12,32 +13,31 @@ import (
 	"github.com/7K-Inari/inari-server/internal/db"
 )
 
-// Dispatcher builds a PostgreSQL outbox dispatcher. The legacy package/name is
-// retained only to keep module integration tests source-compatible until W4.
-func Dispatcher(t *testing.T, database *db.DB, interval time.Duration, handlers ...audit.NamedHandler) *audit.Dispatcher {
+// Dispatcher builds a PostgreSQL outbox worker.
+func Dispatcher(t *testing.T, database *db.DB, interval time.Duration, handlers ...audit.NamedHandler) *audit.Worker {
 	t.Helper()
 	return DispatcherWithOptions(t, database, interval, handlers)
 }
 
-// DispatcherWithOptions builds a PostgreSQL dispatcher with bounded test options.
-func DispatcherWithOptions(t *testing.T, database *db.DB, interval time.Duration, handlers []audit.NamedHandler, opts ...audit.DispatcherOption) *audit.Dispatcher {
+// DispatcherWithOptions builds a PostgreSQL worker with bounded test options.
+func DispatcherWithOptions(t *testing.T, database *db.DB, interval time.Duration, handlers []audit.NamedHandler, opts ...audit.WorkerOption) *audit.Worker {
 	t.Helper()
-	d, err := audit.NewDispatcher(context.Background(), database, nil, interval, handlers, opts...)
+	d, err := audit.NewWorker(context.Background(), database, interval, handlers, opts...)
 	if err != nil {
-		t.Fatalf("new dispatcher: %v", err)
+		t.Fatalf("new worker: %v", err)
 	}
 	return d
 }
 
 // DispatchOnce synchronously provisions and drains one bounded worker batch per handler.
-func DispatchOnce(ctx context.Context, d *audit.Dispatcher) error {
+func DispatchOnce(ctx context.Context, d *audit.Worker) error {
 	_, err := d.DeliverOnce(ctx)
 	return err
 }
 
 // CrashBeforeOutcome performs the handler side effect on a real claimed row,
 // then abandons and expires the claim without recording an outcome. A fresh
-// dispatcher can then prove the module's redelivery/idempotency contract.
+// worker can then prove the module's redelivery/idempotency contract.
 func CrashBeforeOutcome(ctx context.Context, database *db.DB, handler audit.NamedHandler) (audit.Claim, error) {
 	store := audit.NewDeliveryStore(database)
 	if _, err := store.Provision(ctx, handler.Name(), handler.EventTypes(), 1); err != nil {

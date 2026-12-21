@@ -11,9 +11,9 @@ import (
 	"github.com/7K-Inari/inari-server/internal/approvals"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/fleetmanager"
 	"github.com/7K-Inari/inari-server/internal/testutil"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -167,17 +167,17 @@ func TestStagedRolloutWithApprovalGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := audit.Named("fleet-resume", resume)
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, database, handler); err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	dispatcher := outboxtest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.AdvanceSweep(ctx); err != nil {

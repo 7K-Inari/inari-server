@@ -19,12 +19,12 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -253,7 +253,7 @@ func TestMutationRepoMismatch(t *testing.T) {
 // itServerM3WithRepoResolver is itServerM3 plus the repo-aware resolver and
 // the seeded registry rows (default baseline + team repo). Returns the team
 // repo's row id for selector assertions.
-func itServerM3WithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, string, *audit.Dispatcher) {
+func itServerM3WithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, string, *audit.Worker) {
 	t.Helper()
 	srv, database, fake, _, _, teamRepoID := itServerWithRepoResolver(t)
 	// Rebuild with the dispatcher: itServerWithRepoResolver has no resume
@@ -277,7 +277,7 @@ func itServerM3WithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitpro
 	orchSvc := orchestrator.NewService(database, invStore, catalogSvc, itClusters{},
 		approvalsSvc, q, resolver, auditStore).WithRepoResolver(repoResolver).WithResourceTargets(&stubTargetResolver{}).
 		WithOrgPermissions(itAuthorizer{allow: true})
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond,
+	dispatcher := outboxtest.Dispatcher(t, database, time.Millisecond,
 		audit.Named("orchestrator-resume", orchestrator.NewResumeHandler(orchSvc, approvalsSvc, slog.Default())))
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
@@ -495,7 +495,7 @@ func TestApprovalResumePreservesRepoID(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("approve: %d %s", code, body)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
 	if len(queue.cmds) != 1 {

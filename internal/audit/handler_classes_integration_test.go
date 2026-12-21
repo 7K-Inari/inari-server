@@ -10,7 +10,7 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -68,14 +68,14 @@ func TestTupleWriterCrashAndReplayConverges(t *testing.T) {
 	store := newSetAuthzStore()
 	handler := audit.Named("authz-tuple-writer", authz.NewTupleWriter(store))
 	id := appendWorkerEvent(t, ctx, database, types.EventClusterCreated, types.ClusterPayload{OrgID: "org:1", ClusterID: "cluster:1"})
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, database, handler); err != nil {
 		t.Fatal(err)
 	}
 	if store.len() != 1 {
 		t.Fatalf("crash setup tuples = %d, want 1", store.len())
 	}
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	dispatcher := outboxtest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if store.len() != 1 {
@@ -85,7 +85,7 @@ func TestTupleWriterCrashAndReplayConverges(t *testing.T) {
 	if err != nil || result.Requeued != 1 {
 		t.Fatalf("explicit replay = %+v, %v", result, err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if store.len() != 1 {

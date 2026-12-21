@@ -1,5 +1,5 @@
 // Package testutil provides sync.Once-guarded shared testcontainers helpers
-// (Postgres, Redis, NATS, OpenFGA, Keycloak) for integration tests. A TestMain in each
+// (Postgres, Redis, OpenFGA, Keycloak) for integration tests. A TestMain in each
 // integration test package pre-warms the containers it needs and terminates
 // them after m.Run() via TerminateShared; per-test skip behavior stays with
 // the existing t.Skipf("testcontainers unavailable: ...") pattern.
@@ -10,12 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats-server/v2/server"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -29,10 +26,6 @@ var (
 	redisCtr    testcontainers.Container
 	redisAddr   string
 	redisErr    error
-	natsOnce    sync.Once
-	natsSrv     *server.Server
-	natsURL     string
-	natsErr     error
 	fgaOnce     sync.Once
 	fgaCtr      testcontainers.Container
 	fgaEndpoint string
@@ -160,37 +153,6 @@ func KillSharedRedis(ctx context.Context) error {
 	return redisCtr.Terminate(ctx)
 }
 
-// SharedNATS starts (once per test binary) an embedded nats-server with
-// JetStream enabled (no Docker container) and returns its client URL.
-func SharedNATS(ctx context.Context) (string, error) {
-	natsOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "inari-testutil-nats-*")
-		if err != nil {
-			natsErr = err
-			return
-		}
-		s, err := server.NewServer(&server.Options{
-			JetStream: true,
-			StoreDir:  dir,
-			Host:      "127.0.0.1",
-			Port:      -1,
-		})
-		if err != nil {
-			natsErr = err
-			return
-		}
-		go s.Start()
-		if !s.ReadyForConnections(5 * time.Second) {
-			natsErr = errors.New("embedded nats-server did not become ready")
-			s.Shutdown()
-			return
-		}
-		natsSrv = s
-		natsURL = s.ClientURL()
-	})
-	return natsURL, natsErr
-}
-
 // SharedOpenFGA starts (once per test binary) a shared openfga/openfga
 // container and returns its "host:port" API endpoint.
 func SharedOpenFGA(ctx context.Context) (string, error) {
@@ -287,10 +249,6 @@ func TerminateShared(ctx context.Context) error {
 			firstErr = err
 		}
 		kcCtr = nil
-	}
-	if natsSrv != nil {
-		natsSrv.Shutdown()
-		natsSrv = nil
 	}
 	return firstErr
 }

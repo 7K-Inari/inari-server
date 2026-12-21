@@ -18,9 +18,9 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -350,9 +350,9 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := &recordingStore{}
-	disp := eventbustest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
 	// Drain tenant.created.
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	rec.written, rec.deleted = nil, nil
@@ -363,7 +363,7 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 	if _, err := svc.UpdateRole(ctx, "user-1", "acme", "viewer", tenancy.RolePatch{Permissions: &newPerms}); err != nil {
 		t.Fatalf("UpdateRole: %v", err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	var viewersTeamID string

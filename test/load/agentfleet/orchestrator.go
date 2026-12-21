@@ -21,23 +21,32 @@ import (
 // LiveOptions binds all state for one run. Secret values enter only through
 // files/environment and are never added to the manifest.
 type LiveOptions struct {
-	Preflight           PreflightConfig
-	RunID               string
-	OrgID               string
-	ArtifactRoot        string
-	ShapePath           string
-	DSN                 string
-	Keycloak            KeycloakConfig
-	OpenFGA             TupleWriter
-	Prometheus          *PrometheusClient
-	Canary              CanaryOptions
-	SimulatorImage      string
-	HarnessSHAs         map[string]string
-	Runner              CommandRunner
-	BackupCommand       string
-	SuspendResetCommand string
-	ResumeResetCommand  string
-	JanitorCommand      string
+	Preflight            PreflightConfig
+	RunID                string
+	OrgID                string
+	ArtifactRoot         string
+	ShapePath            string
+	DSN                  string
+	Keycloak             KeycloakConfig
+	OpenFGA              TupleWriter
+	Prometheus           *PrometheusClient
+	Canary               CanaryOptions
+	SimulatorImage       string
+	HarnessSHAs          map[string]string
+	Runner               CommandRunner
+	BackupCommand        string
+	SuspendResetCommand  string
+	ResumeResetCommand   string
+	JanitorCommand       string
+	ExternalArtifactBase string
+	ResetStateCommand    string
+}
+
+type RedeliveredCommand struct {
+	ClusterID     string    `json:"clusterId"`
+	CommandID     string    `json:"commandId"`
+	RedeliveredAt time.Time `json:"redeliveredAt"`
+	TerminalACKAt time.Time `json:"terminalAckAt,omitempty"`
 }
 
 type Orchestrator struct {
@@ -47,6 +56,11 @@ type Orchestrator struct {
 	shape           ShapeSummary
 	results         []ScenarioResult
 	extensionSecret string
+	evidence        EvidenceStore
+	artifacts       map[string]ArtifactReference
+	restoration     *RestorationState
+	cleanupDone     bool
+	cleanupResult   CleanupEvidence
 }
 
 func (o *Orchestrator) RunBaseline(ctx context.Context) error {
@@ -54,6 +68,9 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 		return err
 	}
 	if err := RunPreflight(ctx, o.opts.Preflight, o.runner()); err != nil {
+		return err
+	}
+	if err := o.captureOriginalRestoration(ctx); err != nil {
 		return err
 	}
 	if err := o.runApprovedCommand(ctx, o.opts.BackupCommand); err != nil {
@@ -122,6 +139,60 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 	return o.writeManifest(manifest)
 }
 
+func (o *Orchestrator) captureOriginalRestoration(ctx context.Context) error {
+	state, err := observeRestorationState(ctx, o.runner(), o.opts.RunID, o.opts.ResetStateCommand)
+	if err != nil {
+		return err
+	}
+	o.restoration = &state
+	reference, err := o.evidence.WriteJSON("restoration-original.json", state)
+	if err != nil {
+		return err
+	}
+	o.artifacts["restoration-original"] = reference
+	return nil
+}
+
+func (o *Orchestrator) verifyRestoration(ctx context.Context, evidence *CleanupEvidence) {
+	if o.evidence.RunID == "" {
+		o.evidence = EvidenceStore{ArtifactRoot: o.opts.ArtifactRoot, RunID: o.opts.RunID, ExternalBase: o.opts.ExternalArtifactBase}
+	}
+	if o.artifacts == nil {
+		o.artifacts = map[string]ArtifactReference{}
+	}
+	if o.restoration == nil {
+		state, err := loadRestorationState(filepath.Join(o.opts.ArtifactRoot, "raw", o.opts.RunID, "restoration-original.json"))
+		if err != nil {
+			evidence.Residuals = append(evidence.Residuals, "original restoration state unavailable")
+			return
+		}
+		o.restoration = &state
+	}
+	evidence.Restoration.OriginalCaptured = true
+	evidence.Restoration.ExpectedNextRun = o.restoration.Reset.NextRun
+	evidence.Restoration.Schedule = o.restoration.Reset.Schedule
+	observed, err := observeRestorationState(ctx, o.runner(), o.opts.RunID, o.opts.ResetStateCommand)
+	if err != nil {
+		evidence.Residuals = append(evidence.Residuals, "final restoration observation failed")
+		return
+	}
+	restoration, err := evaluateRestoration(*o.restoration, observed)
+	evidence.Restoration = restoration
+	if err != nil {
+		evidence.Residuals = append(evidence.Residuals, err.Error())
+		return
+	}
+	reference, err := o.evidence.WriteJSON("restoration-final.json", observed)
+	if err != nil {
+		evidence.Residuals = append(evidence.Residuals, "final restoration evidence was not retained")
+		return
+	}
+	o.artifacts["restoration-final"] = reference
+	evidence.ReplicasRestored = true
+	evidence.NodesRestored = true
+	evidence.ResetRestored = true
+}
+
 func (o *Orchestrator) validate() error {
 	if err := ValidatePreflight(o.opts.Preflight); err != nil {
 		return err
@@ -135,6 +206,14 @@ func (o *Orchestrator) validate() error {
 	if o.opts.HarnessSHAs["inari-agent"] == "" || o.opts.HarnessSHAs["inari-server"] == "" {
 		return errors.New("agentfleet: exact agent/server harness SHAs are required")
 	}
+	if o.opts.ExternalArtifactBase == "" {
+		return errors.New("agentfleet: external artifact base URI is required")
+	}
+	if o.opts.ResetStateCommand == "" {
+		return errors.New("agentfleet: reset state observation command is required")
+	}
+	o.evidence = EvidenceStore{ArtifactRoot: o.opts.ArtifactRoot, RunID: o.opts.RunID, ExternalBase: o.opts.ExternalArtifactBase}
+	o.artifacts = map[string]ArtifactReference{}
 	return nil
 }
 
@@ -143,6 +222,61 @@ func (o *Orchestrator) runner() CommandRunner {
 		return o.opts.Runner
 	}
 	return ExecRunner{}
+}
+
+func (o *Orchestrator) recordEvidence(result *ScenarioResult, scenario, name string, value any) error {
+	if result.Evidence == nil {
+		result.Evidence = map[string]string{}
+	}
+	if o.artifacts == nil {
+		o.artifacts = map[string]ArtifactReference{}
+	}
+	reference, err := o.evidence.WriteJSON(scenario+"/"+name+".json", value)
+	if err != nil {
+		return err
+	}
+	key := scenario + "/" + name
+	o.artifacts[key] = reference
+	result.Evidence[name] = key
+	return nil
+}
+
+func (o *Orchestrator) recordK6Artifacts(result *ScenarioResult, scenario string) error {
+	if scenario == "S4" {
+		return nil
+	}
+	matches, err := filepath.Glob(filepath.Join(o.opts.ArtifactRoot, "raw", o.opts.RunID+"-"+strings.ToLower(scenario)+"-*"))
+	if err != nil {
+		return err
+	}
+	expected := 2
+	if scenario == "S5" {
+		expected = 4
+	}
+	if len(matches) != expected {
+		return fmt.Errorf("agentfleet: %s k6 raw artifact count = %d, want %d", scenario, len(matches), expected)
+	}
+	if result.Evidence == nil {
+		result.Evidence = map[string]string{}
+	}
+	if o.artifacts == nil {
+		o.artifacts = map[string]ArtifactReference{}
+	}
+	for _, path := range matches {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		name := "k6-" + filepath.Base(path)
+		reference, err := o.evidence.Write(scenario+"/"+name, raw)
+		if err != nil {
+			return err
+		}
+		key := scenario + "/" + name
+		o.artifacts[key] = reference
+		result.Evidence[name] = key
+	}
+	return nil
 }
 
 func (o *Orchestrator) runApprovedCommand(ctx context.Context, path string) error {
@@ -273,6 +407,10 @@ func (o *Orchestrator) runScenario(ctx context.Context, scenario Scenario) (resu
 			result.Violations = append(result.Violations, Violation{Field: "execution", Message: retErr.Error()})
 		}
 	}()
+	restartBefore, err := observePodRestarts(ctx, o.runner(), o.opts.RunID)
+	if err != nil {
+		return result, err
+	}
 	if err := o.applySimulator(ctx, scenario.ID); err != nil {
 		return result, err
 	}
@@ -295,23 +433,80 @@ func (o *Orchestrator) runScenario(ctx context.Context, scenario Scenario) (resu
 	result.EndedAt = time.Now().UTC()
 	result.Metrics = metrics
 	result.Metrics.APIRead = api
+	err = errors.Join(err, o.captureScenarioEvidence(ctx, &result, scenario.ID, before, restartBefore))
 	if err != nil {
 		return result, err
 	}
-	after, err := CollectPostgresSnapshot(ctx, o.database)
-	if err != nil {
-		return result, err
-	}
-	delta, err := DiffPostgres(ctx, o.database, before, after)
-	if err != nil {
-		return result, err
-	}
-	result.Evidence = map[string]string{"postgres": fmt.Sprintf("walBytes=%.0f poolPressure=%.4f", delta.WALBytes, delta.PoolPressure)}
 	result.Violations = EvaluateScenario(scenario, result.Metrics)
 	if len(result.Violations) == 0 {
 		result.Verdict = "PASS"
 	}
 	return result, nil
+}
+
+func (o *Orchestrator) captureScenarioEvidence(ctx context.Context, result *ScenarioResult, scenario string, before PostgresSnapshot, restartBefore PodRestartSnapshot) error {
+	var errs []error
+	if err := o.recordK6Artifacts(result, scenario); err != nil {
+		errs = append(errs, err)
+	}
+	after, err := CollectPostgresSnapshot(ctx, o.database)
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		delta, diffErr := DiffPostgres(ctx, o.database, before, after)
+		if diffErr != nil {
+			errs = append(errs, diffErr)
+		} else {
+			for name, value := range map[string]any{"postgres-before": before, "postgres-after": after, "postgres-delta": delta} {
+				if err := o.recordEvidence(result, scenario, name, value); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			result.Evidence["postgres-summary"] = fmt.Sprintf("walBytes=%.0f poolPressure=%.4f lockWaits=%d", delta.WALBytes, delta.PoolPressure, delta.LockWaits)
+		}
+	}
+	restartAfter, restartErr := observePodRestarts(ctx, o.runner(), o.opts.RunID)
+	if restartErr != nil {
+		errs = append(errs, restartErr)
+	} else {
+		restartDelta, diffErr := diffPodRestarts(ctx, o.runner(), restartBefore, restartAfter)
+		if diffErr != nil {
+			errs = append(errs, diffErr)
+		} else {
+			result.Restarts = restartDelta
+			result.Metrics.UnexpectedRestarts = restartDelta.Unexpected
+			result.Metrics.OOMKilledRestarts = restartDelta.OOMKilled
+			result.Metrics.PanicRestarts = restartDelta.Panics
+			result.Metrics.RestartEvidenceComplete = restartDelta.Observed
+			for name, value := range map[string]any{"restarts-before": restartBefore, "restarts-after": restartAfter, "restarts-delta": restartDelta} {
+				if err := o.recordEvidence(result, scenario, name, value); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	if err := o.collectPrometheusEvidence(ctx, scenario, result); err != nil {
+		errs = append(errs, err)
+	}
+	var allSummaries []AgentSummary
+	for shard := 0; shard < 4; shard++ {
+		summaries, err := o.shardSummaries(shard)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		allSummaries = append(allSummaries, summaries...)
+		if err := o.recordEvidence(result, scenario, fmt.Sprintf("agent-summaries-shard-%d", shard), summaries); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	result.Metrics.TerminalAgentErrors = 0
+	for _, summary := range allSummaries {
+		if summary.RunError != "" {
+			result.Metrics.TerminalAgentErrors++
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string]RouteMetrics, ScenarioMetrics, error) {
@@ -375,7 +570,23 @@ func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string
 	}
 }
 
-func (o *Orchestrator) runS1Overlay(ctx context.Context) error {
+func (o *Orchestrator) runS1Overlay(ctx context.Context) (retErr error) {
+	result := ScenarioResult{ID: "S5", StartedAt: time.Now().UTC(), Verdict: "FAIL"}
+	defer func() {
+		result.EndedAt = time.Now().UTC()
+		if retErr != nil {
+			result.Violations = append(result.Violations, Violation{Field: "execution", Message: retErr.Error()})
+		}
+		o.results = append(o.results, result)
+	}()
+	restartBefore, err := observePodRestarts(ctx, o.runner(), o.opts.RunID)
+	if err != nil {
+		return err
+	}
+	before, err := CollectPostgresSnapshot(ctx, o.database)
+	if err != nil {
+		return err
+	}
 	var wg sync.WaitGroup
 	var apiMu sync.Mutex
 	api := map[string]RouteMetrics{}
@@ -406,21 +617,22 @@ func (o *Orchestrator) runS1Overlay(ctx context.Context) error {
 	}
 	wg.Wait()
 	close(errCh)
+	var errs []error
 	for err := range errCh {
 		if err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	result := ScenarioResult{ID: "S5", StartedAt: time.Now().Add(-11 * time.Minute).UTC(), EndedAt: time.Now().UTC(), Verdict: "PASS"}
-	metrics := o.simulatorMetrics()
-	metrics.APIRead = api
-	metrics.OpenFGACheckP99MS, metrics.OpenFGAListP99MS = o.openFGAP99(ctx)
-	result.Metrics = metrics
-	result.Violations = EvaluateScenario(ApprovedScenarios()[4], metrics)
-	if len(result.Violations) > 0 {
-		result.Verdict = "FAIL"
+	result.Metrics = o.simulatorMetrics()
+	result.Metrics.APIRead = api
+	errs = append(errs, o.captureScenarioEvidence(ctx, &result, "S5", before, restartBefore))
+	result.Violations = EvaluateScenario(ApprovedScenarios()[4], result.Metrics)
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
-	o.results = append(o.results, result)
+	if len(result.Violations) == 0 {
+		result.Verdict = "PASS"
+	}
 	return nil
 }
 
@@ -478,42 +690,65 @@ func (o *Orchestrator) runS3(ctx context.Context, scenario Scenario) (map[string
 		rawAPI, apiErr = RunK6(runCtx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s3", "permissions-cache", scenario.DurationSeconds, filepath.Join(o.opts.ArtifactRoot, "raw"))
 	}()
 	selected := o.clusterIDs()[:scenario.ChurnAgents]
+	metrics := ScenarioMetrics{}
 	var resync []float64
 	for cycle := 0; cycle < scenario.ChurnCycles; cycle++ {
 		expected, err := o.forceResync(ctx, selected)
 		if err != nil {
-			return nil, ScenarioMetrics{}, err
+			return nil, metrics, err
 		}
-		if err := o.redeliverAckedCommands(ctx, selected); err != nil {
-			return nil, ScenarioMetrics{}, err
+		commands, err := o.redeliverAckedCommands(ctx, selected)
+		metrics.DuplicateCommandsRedelivered += len(commands)
+		metrics.LostCommands += len(commands)
+		metrics.RedeliveredCommands = append(metrics.RedeliveredCommands, commands...)
+		if err != nil {
+			return nil, metrics, err
 		}
 		if err := o.reconnect(ctx, selected); err != nil {
-			return nil, ScenarioMetrics{}, err
+			return nil, metrics, err
 		}
 		durations, err := o.waitResync(ctx, expected, scenario.SyncTimeoutSeconds)
-		if err != nil {
-			return nil, ScenarioMetrics{}, err
-		}
 		resync = append(resync, durations...)
+		metrics.ResyncMS = resync
+		if err != nil {
+			return nil, metrics, err
+		}
+		acked, err := o.waitCommandAcks(ctx, commands, scenario.SyncTimeoutSeconds)
+		metrics.SubsequentTerminalACKs += acked
+		metrics.LostCommands -= acked
+		for i := range metrics.RedeliveredCommands {
+			for _, command := range commands {
+				if metrics.RedeliveredCommands[i].CommandID == command.CommandID {
+					metrics.RedeliveredCommands[i].TerminalACKAt = command.TerminalACKAt
+				}
+			}
+		}
+		if err != nil {
+			return nil, metrics, err
+		}
 		if cycle+1 < scenario.ChurnCycles {
 			select {
 			case <-time.After(5 * time.Minute):
 			case <-ctx.Done():
-				return nil, ScenarioMetrics{}, ctx.Err()
+				return nil, metrics, ctx.Err()
 			}
 		}
 	}
 	wg.Wait()
 	if apiErr != nil {
-		return nil, ScenarioMetrics{}, apiErr
+		return nil, metrics, apiErr
 	}
 	api, err := apiReadMetrics(rawAPI, "permissions-cache")
 	if err != nil {
-		return nil, ScenarioMetrics{}, err
+		return nil, metrics, err
 	}
-	metrics := o.simulatorMetrics()
-	metrics.ResyncMS = resync
-	return api, metrics, nil
+	observed := o.simulatorMetrics()
+	observed.ResyncMS = resync
+	observed.DuplicateCommandsRedelivered = metrics.DuplicateCommandsRedelivered
+	observed.SubsequentTerminalACKs = metrics.SubsequentTerminalACKs
+	observed.LostCommands = metrics.LostCommands
+	observed.RedeliveredCommands = metrics.RedeliveredCommands
+	return api, observed, nil
 }
 
 func (o *Orchestrator) runS4(ctx context.Context, scenario Scenario) (ScenarioMetrics, error) {
@@ -656,15 +891,85 @@ func (o *Orchestrator) waitResync(ctx context.Context, expected map[string]strin
 	return durations, nil
 }
 
-func (o *Orchestrator) redeliverAckedCommands(ctx context.Context, clusters []string) error {
+func (o *Orchestrator) redeliverAckedCommands(ctx context.Context, clusters []string) ([]RedeliveredCommand, error) {
+	commands := make([]RedeliveredCommand, 0, len(clusters))
 	for _, clusterID := range clusters {
-		_, err := o.database.Pool.Exec(ctx, `UPDATE agent_commands SET status = 'pending', updated_at = now()
-			WHERE id = (SELECT id FROM agent_commands WHERE cluster_id = $1 AND status = 'acked' ORDER BY updated_at DESC LIMIT 1)`, clusterID)
+		var commandID string
+		var redeliveredAt time.Time
+		err := o.database.Pool.QueryRow(ctx, `UPDATE agent_commands SET status = 'pending', updated_at = now()
+			WHERE id = (SELECT id FROM agent_commands WHERE cluster_id = $1 AND status = 'acked' ORDER BY updated_at DESC LIMIT 1) AND status = 'acked'
+			RETURNING id, updated_at`, clusterID).Scan(&commandID, &redeliveredAt)
 		if err != nil {
-			return err
+			return commands, fmt.Errorf("agentfleet: redeliver an actual ACKed command for %s: %w", clusterID, err)
+		}
+		commands = append(commands, RedeliveredCommand{ClusterID: clusterID, CommandID: commandID, RedeliveredAt: redeliveredAt})
+	}
+	return commands, nil
+}
+
+func (o *Orchestrator) waitCommandAcks(ctx context.Context, commands []RedeliveredCommand, timeoutSeconds int) (int, error) {
+	pending := make(map[string]RedeliveredCommand, len(commands))
+	for _, command := range commands {
+		if _, exists := pending[command.CommandID]; exists {
+			return 0, fmt.Errorf("agentfleet: duplicate redelivery command ID %q", command.CommandID)
+		}
+		pending[command.CommandID] = command
+	}
+	start := time.Now()
+	acked := 0
+	for len(pending) > 0 {
+		ids := make([]string, 0, len(pending))
+		for id := range pending {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		rows, err := o.database.Pool.Query(ctx, `SELECT id, status, updated_at FROM agent_commands WHERE id = ANY($1::text[])`, ids)
+		if err != nil {
+			return acked, err
+		}
+		var terminalErr error
+		for rows.Next() {
+			var id, status string
+			var updatedAt time.Time
+			if err := rows.Scan(&id, &status, &updatedAt); err != nil {
+				terminalErr = err
+				break
+			}
+			command, ok := pending[id]
+			if !ok {
+				continue
+			}
+			if status == "nacked" {
+				terminalErr = fmt.Errorf("agentfleet: redelivered command %s reached NACK", id)
+				break
+			}
+			if status == "acked" && updatedAt.After(command.RedeliveredAt) {
+				acked++
+				for i := range commands {
+					if commands[i].CommandID == id {
+						commands[i].TerminalACKAt = updatedAt
+					}
+				}
+				delete(pending, id)
+			}
+		}
+		rows.Close()
+		if terminalErr != nil {
+			return acked, terminalErr
+		}
+		if err := rows.Err(); err != nil {
+			return acked, err
+		}
+		if time.Since(start) > time.Duration(timeoutSeconds)*time.Second {
+			return acked, fmt.Errorf("agentfleet: %d redelivered commands lacked a fresh terminal ACK after %ds", len(pending), timeoutSeconds)
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return acked, ctx.Err()
 		}
 	}
-	return nil
+	return acked, nil
 }
 
 func (o *Orchestrator) reconnect(ctx context.Context, clusters []string) error {
@@ -740,6 +1045,9 @@ func (o *Orchestrator) simulatorMetrics() ScenarioMetrics {
 			out.PlannedRotations += summary.PlannedRotations
 			out.RotationReconnectMS = append(out.RotationReconnectMS, summary.ReconnectMillis...)
 			out.DuplicateEffects += summary.DuplicateEffects
+			if summary.RunError != "" {
+				out.TerminalAgentErrors++
+			}
 			out.SendQueueOverflows += summary.SendErrors
 			out.FreshTokens += summary.FreshTokens
 			out.TokenFailures += summary.TokenFailures
@@ -813,36 +1121,12 @@ func (o *Orchestrator) waitConnections(ctx context.Context, clusters []string, t
 	return out, nil
 }
 
-func (o *Orchestrator) openFGAP99(ctx context.Context) (float64, float64) {
-	if o.opts.Prometheus == nil {
-		return 0, 0
-	}
-	query := func(method string) float64 {
-		raw, err := o.opts.Prometheus.Query(ctx, `histogram_quantile(0.99, sum(rate(grpc_server_handling_seconds{grpc_method="`+method+`"}[5m])) by (le))`)
-		if err != nil {
-			return 0
-		}
-		var body struct {
-			Result []struct {
-				Value [2]any `json:"value"`
-			} `json:"result"`
-		}
-		if json.Unmarshal(raw, &body) != nil || len(body.Result) == 0 {
-			return 0
-		}
-		text, _ := body.Result[0].Value[1].(string)
-		value, _ := time.ParseDuration(text + "s")
-		return float64(value) / float64(time.Millisecond)
-	}
-	return query("Check"), query("ListObjects")
-}
-
 func (o *Orchestrator) manifest() RunManifest {
 	return RunManifest{
 		SchemaVersion: "v1", RunID: o.opts.RunID, Mode: "pre-cleanup-baseline",
 		BaselineSHA: o.opts.Preflight.BaselineSHA, BaselineImageDigest: o.opts.Preflight.BaselineImageDigest,
 		HarnessSHAs: o.opts.HarnessSHAs, IndependentTenantClusters: false,
-		ProtocolIdentities: 100, Shape: o.shape,
+		ProtocolIdentities: 100, Shape: o.shape, ExternalArtifacts: o.artifacts,
 	}
 }
 
@@ -851,7 +1135,16 @@ func (o *Orchestrator) writeManifest(manifest RunManifest) error {
 }
 
 func (o *Orchestrator) cleanup(ctx context.Context) CleanupEvidence {
-	evidence := CleanupEvidence{GeneratorsStopped: true, ReplicasRestored: true, NodesRestored: true}
+	if o.cleanupDone {
+		return o.cleanupResult
+	}
+	o.cleanupResult = o.performCleanup(ctx)
+	o.cleanupDone = true
+	return o.cleanupResult
+}
+
+func (o *Orchestrator) performCleanup(ctx context.Context) CleanupEvidence {
+	evidence := CleanupEvidence{GeneratorsStopped: true}
 	if o.fixture == nil {
 		evidence.Residuals = append(evidence.Residuals, "fixture metadata unavailable")
 		return evidence
@@ -883,7 +1176,10 @@ func (o *Orchestrator) cleanup(ctx context.Context) CleanupEvidence {
 	}
 	evidence.TuplesDeleted = o.opts.OpenFGA.Write(ctx, ParentAssignments(o.fixture), true) == nil
 	evidence.FixturesDeleted = o.database != nil && DeleteFixture(ctx, o.database, o.fixture) == nil
-	evidence.ResetRestored = o.runApprovedCommand(ctx, o.opts.ResumeResetCommand) == nil
+	if err := o.runApprovedCommand(ctx, o.opts.ResumeResetCommand); err != nil {
+		evidence.Residuals = append(evidence.Residuals, "reset resume command failed")
+	}
+	o.verifyRestoration(ctx, &evidence)
 	evidence.FinalHealth = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "rollout", "status", "deployment/inari-server", "--timeout=3m").Run() == nil
 	if o.opts.JanitorCommand == "" || o.runApprovedCommand(ctx, o.opts.JanitorCommand) != nil {
 		evidence.Residuals = append(evidence.Residuals, "janitor/decommission cleanup failed")
@@ -924,4 +1220,5 @@ type AgentSummary struct {
 	CommandEffects     int              `json:"commandEffects"`
 	UniqueCommands     int              `json:"uniqueCommands"`
 	DuplicateEffects   int              `json:"duplicateEffects"`
+	RunError           string           `json:"runError,omitempty"`
 }

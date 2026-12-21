@@ -1,9 +1,15 @@
 package agentfleet
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -14,38 +20,101 @@ type ScenarioResult struct {
 	Verdict    string            `json:"verdict"`
 	Violations []Violation       `json:"violations,omitempty"`
 	Metrics    ScenarioMetrics   `json:"metrics"`
+	Restarts   PodRestartDelta   `json:"restarts"`
 	Evidence   map[string]string `json:"evidence,omitempty"`
 }
 
 type CleanupEvidence struct {
-	GeneratorsStopped bool     `json:"generatorsStopped"`
-	IdentitiesDeleted bool     `json:"identitiesDeleted"`
-	FixturesDeleted   bool     `json:"fixturesDeleted"`
-	TuplesDeleted     bool     `json:"tuplesDeleted"`
-	ResetRestored     bool     `json:"resetRestored"`
-	ReplicasRestored  bool     `json:"replicasRestored"`
-	NodesRestored     bool     `json:"nodesRestored"`
-	FinalHealth       bool     `json:"finalHealth"`
-	Residuals         []string `json:"residuals,omitempty"`
+	Restoration       RestorationEvidence `json:"restoration"`
+	GeneratorsStopped bool                `json:"generatorsStopped"`
+	IdentitiesDeleted bool                `json:"identitiesDeleted"`
+	FixturesDeleted   bool                `json:"fixturesDeleted"`
+	TuplesDeleted     bool                `json:"tuplesDeleted"`
+	ResetRestored     bool                `json:"resetRestored"`
+	ReplicasRestored  bool                `json:"replicasRestored"`
+	NodesRestored     bool                `json:"nodesRestored"`
+	FinalHealth       bool                `json:"finalHealth"`
+	Residuals         []string            `json:"residuals,omitempty"`
 }
 
 func (c CleanupEvidence) Complete() bool {
 	return c.GeneratorsStopped && c.IdentitiesDeleted && c.FixturesDeleted && c.TuplesDeleted && c.ResetRestored && c.ReplicasRestored && c.NodesRestored && c.FinalHealth && len(c.Residuals) == 0
 }
 
+type ArtifactReference struct {
+	URI    string `json:"uri"`
+	SHA256 string `json:"sha256"`
+	Bytes  int64  `json:"bytes"`
+}
+
+func validateArtifactReference(reference ArtifactReference) error {
+	parsed, err := url.Parse(reference.URI)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
+		return errors.New("agentfleet: external artifact URI must be absolute and credential-free")
+	}
+	digest, err := hex.DecodeString(reference.SHA256)
+	if err != nil || len(digest) != 32 || reference.Bytes <= 0 {
+		return errors.New("agentfleet: external artifact requires a SHA-256 digest and non-zero size")
+	}
+	return nil
+}
+
+// EvidenceStore retains sensitive raw evidence locally while recording a
+// credential-free external URI and exact content digest in the small manifest.
+type EvidenceStore struct {
+	ArtifactRoot string
+	RunID        string
+	ExternalBase string
+}
+
+func (s EvidenceStore) WriteJSON(relative string, value any) (ArtifactReference, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return ArtifactReference{}, err
+	}
+	return s.Write(relative, raw)
+}
+
+func (s EvidenceStore) Write(relative string, raw []byte) (ArtifactReference, error) {
+	clean := filepath.Clean(relative)
+	if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return ArtifactReference{}, errors.New("agentfleet: invalid raw evidence path")
+	}
+	base, err := url.Parse(s.ExternalBase)
+	if err != nil || base.Scheme == "" || base.Host == "" || base.User != nil {
+		return ArtifactReference{}, errors.New("agentfleet: credential-free external artifact base URI is required")
+	}
+	if s.RunID == "" || s.ArtifactRoot == "" || len(raw) == 0 {
+		return ArtifactReference{}, errors.New("agentfleet: incomplete evidence store input")
+	}
+	path := filepath.Join(s.ArtifactRoot, "raw", s.RunID, clean)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return ArtifactReference{}, err
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return ArtifactReference{}, err
+	}
+	digest := sha256.Sum256(raw)
+	uri, err := url.JoinPath(base.String(), s.RunID, filepath.ToSlash(clean))
+	if err != nil {
+		return ArtifactReference{}, err
+	}
+	return ArtifactReference{URI: uri, SHA256: hex.EncodeToString(digest[:]), Bytes: int64(len(raw))}, nil
+}
+
 type RunManifest struct {
-	SchemaVersion             string            `json:"schemaVersion"`
-	RunID                     string            `json:"runId"`
-	Mode                      string            `json:"mode"`
-	BaselineSHA               string            `json:"baselineSha"`
-	BaselineImageDigest       string            `json:"baselineImageDigest"`
-	HarnessSHAs               map[string]string `json:"harnessShas"`
-	IndependentTenantClusters bool              `json:"independentTenantClusters"`
-	ProtocolIdentities        int               `json:"protocolIdentities"`
-	Shape                     ShapeSummary      `json:"shape"`
-	Scenarios                 []ScenarioResult  `json:"scenarios"`
-	Cleanup                   CleanupEvidence   `json:"cleanup"`
-	ExternalArtifacts         map[string]string `json:"externalArtifacts,omitempty"`
+	SchemaVersion             string                       `json:"schemaVersion"`
+	RunID                     string                       `json:"runId"`
+	Mode                      string                       `json:"mode"`
+	BaselineSHA               string                       `json:"baselineSha"`
+	BaselineImageDigest       string                       `json:"baselineImageDigest"`
+	HarnessSHAs               map[string]string            `json:"harnessShas"`
+	IndependentTenantClusters bool                         `json:"independentTenantClusters"`
+	ProtocolIdentities        int                          `json:"protocolIdentities"`
+	Shape                     ShapeSummary                 `json:"shape"`
+	Scenarios                 []ScenarioResult             `json:"scenarios"`
+	Cleanup                   CleanupEvidence              `json:"cleanup"`
+	ExternalArtifacts         map[string]ArtifactReference `json:"externalArtifacts,omitempty"`
 }
 
 // ShapeSummary is duplicated in JSON only through this alias to keep the
@@ -66,6 +135,14 @@ type ShapeSummary struct {
 }
 
 func WriteRunManifest(path string, manifest RunManifest, secrets []string) error {
+	for name, reference := range manifest.ExternalArtifacts {
+		if name == "" {
+			return errors.New("agentfleet: external artifact name is empty")
+		}
+		if err := validateArtifactReference(reference); err != nil {
+			return fmt.Errorf("agentfleet: invalid external artifact %q: %w", name, err)
+		}
+	}
 	raw, err := SanitizeArtifact(manifest, secrets)
 	if err != nil {
 		return err

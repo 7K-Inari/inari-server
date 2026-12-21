@@ -16,22 +16,30 @@ type RouteMetrics struct {
 
 // ScenarioMetrics contains all gate inputs; zero values are not assumed healthy.
 type ScenarioMetrics struct {
-	UnexpectedDrops     int
-	PlannedRotations    int
-	RotationReconnectMS []float64
-	DuplicateEffects    int
-	UnexpectedRestarts  int
-	SendQueueOverflows  int
-	APIRead             map[string]RouteMetrics
-	AckMS               []float64
-	ResyncMS            []float64
-	StreamStartMS       []float64
-	TokenLatencyMS      []float64
-	FreshTokens         int
-	TokenAttempts       int
-	TokenFailures       int
-	OpenFGACheckP99MS   float64
-	OpenFGAListP99MS    float64
+	UnexpectedDrops              int
+	PlannedRotations             int
+	RotationReconnectMS          []float64
+	DuplicateEffects             int
+	TerminalAgentErrors          int
+	DuplicateCommandsRedelivered int
+	SubsequentTerminalACKs       int
+	RedeliveredCommands          []RedeliveredCommand
+	LostCommands                 int
+	UnexpectedRestarts           int
+	RestartEvidenceComplete      bool
+	OOMKilledRestarts            int
+	PanicRestarts                int
+	SendQueueOverflows           int
+	APIRead                      map[string]RouteMetrics
+	AckMS                        []float64
+	ResyncMS                     []float64
+	StreamStartMS                []float64
+	TokenLatencyMS               []float64
+	FreshTokens                  int
+	TokenAttempts                int
+	TokenFailures                int
+	OpenFGACheckP99MS            float64
+	OpenFGAListP99MS             float64
 }
 
 type Violation struct {
@@ -66,8 +74,20 @@ func EvaluateScenario(s Scenario, m ScenarioMetrics) []Violation {
 	if m.DuplicateEffects != 0 {
 		add("duplicateEffects", fmt.Sprintf("%d visible duplicate effects", m.DuplicateEffects))
 	}
+	if m.TerminalAgentErrors != 0 {
+		add("terminalAgentErrors", fmt.Sprintf("%d agents have fatal Run errors", m.TerminalAgentErrors))
+	}
+	if m.LostCommands != 0 {
+		add("lostCommands", fmt.Sprintf("%d redelivered commands did not reach a fresh terminal ACK", m.LostCommands))
+	}
 	if m.UnexpectedRestarts != 0 {
 		add("unexpectedRestarts", fmt.Sprintf("%d unexpected restarts", m.UnexpectedRestarts))
+	}
+	if m.OOMKilledRestarts != 0 {
+		add("oomKilledRestarts", fmt.Sprintf("%d OOM-killed containers", m.OOMKilledRestarts))
+	}
+	if m.PanicRestarts != 0 {
+		add("panicRestarts", fmt.Sprintf("%d panic/fatal runtime restarts", m.PanicRestarts))
 	}
 	if m.SendQueueOverflows != 0 {
 		add("sendQueueOverflows", fmt.Sprintf("%d non-pong send queue overflows", m.SendQueueOverflows))
@@ -99,6 +119,9 @@ func EvaluateScenario(s Scenario, m ScenarioMetrics) []Violation {
 		}
 	}
 	if s.ID == "S1" {
+		if !m.RestartEvidenceComplete {
+			add("restartEvidence", "observed restart/OOM/panic evidence is missing")
+		}
 		if m.PlannedRotations == 0 || len(m.RotationReconnectMS) != m.PlannedRotations {
 			add("plannedRotations", "planned rotation samples are missing or incomplete")
 		}
@@ -106,6 +129,18 @@ func EvaluateScenario(s Scenario, m ScenarioMetrics) []Violation {
 			if elapsed > float64(s.RotationReconnectSeconds*1000) {
 				add("rotationReconnect", fmt.Sprintf("%.3fms exceeds %ds", elapsed, s.RotationReconnectSeconds))
 			}
+		}
+	}
+	if s.ID == "S3" {
+		expected := s.ChurnAgents * s.ChurnCycles
+		freshEvidence := 0
+		for _, command := range m.RedeliveredCommands {
+			if command.TerminalACKAt.After(command.RedeliveredAt) {
+				freshEvidence++
+			}
+		}
+		if m.DuplicateCommandsRedelivered != expected || m.SubsequentTerminalACKs != expected || len(m.RedeliveredCommands) != expected || freshEvidence != expected {
+			add("duplicateCommands", fmt.Sprintf("redelivered/terminal ACKs/fresh evidence = %d/%d/%d, want %d", m.DuplicateCommandsRedelivered, m.SubsequentTerminalACKs, freshEvidence, expected))
 		}
 	}
 	if s.ID == "S2" || s.ID == "S3" || s.ID == "S4" {

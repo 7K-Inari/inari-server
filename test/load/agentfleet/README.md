@@ -38,7 +38,10 @@ Set the following through an approved secret-bearing environment, never in comma
 - `AGENTFLEET_PROMETHEUS_URL` and all `AGENTFLEET_*_APPROVED` / evidence variables used by `liveOptionsFromEnv`.
 - `AGENTFLEET_AGENT_SHA`, `AGENTFLEET_SERVER_SHA`, `AGENTFLEET_SIMULATOR_IMAGE`, `AGENTFLEET_AGENT_REPOSITORY`, `AGENTFLEET_AGENT_TAG`.
 - `AGENTFLEET_AGENT_CHART_PATH`, `AGENTFLEET_ESO_SECRET_STORE`, `AGENTFLEET_CONTROL_TOKEN_FILE`, and `E2E_PASSWORD` through the existing persona delivery.
-- Approved absolute paths for `AGENTFLEET_BACKUP_COMMAND`, `AGENTFLEET_SUSPEND_RESET_COMMAND`, `AGENTFLEET_RESUME_RESET_COMMAND`, and `AGENTFLEET_JANITOR_COMMAND`.
+- Approved absolute paths for `AGENTFLEET_BACKUP_COMMAND`, `AGENTFLEET_SUSPEND_RESET_COMMAND`, `AGENTFLEET_RESUME_RESET_COMMAND`, `AGENTFLEET_RESET_STATE_COMMAND`, and `AGENTFLEET_JANITOR_COMMAND`.
+- `AGENTFLEET_EXTERNAL_ARTIFACT_BASE`, an absolute credential-free object-storage base URI. Raw files must be synced byte-for-byte to the referenced locations before publication; the manifest records each SHA-256 and byte size.
+
+`AGENTFLEET_RESET_STATE_COMMAND` is read-only and prints JSON with `desiredState: "enabled"`, `schedule`, and RFC 3339 `nextRun`. The runner captures this together with desired deployment replicas and node scheduling before suspension, then requires exact observed restoration (including next-run configuration) after resume.
 
 Then run:
 

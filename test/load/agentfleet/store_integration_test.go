@@ -39,6 +39,33 @@ func TestFixtureSeedAssertDeletePreservesUnrelatedRows(t *testing.T) {
 	if err := AssertFixture(ctx, database, fixture); err != nil {
 		t.Fatal(err)
 	}
+	orchestrator := &Orchestrator{database: database}
+	if _, err := orchestrator.redeliverAckedCommands(ctx, []string{fixture.Clusters[0].ID}); err == nil {
+		t.Fatal("redelivery without an actual ACKed command row passed")
+	}
+	commandID := "e2e-it-load-command"
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO agent_commands (id, cluster_id, type, payload, status) VALUES ($1, $2, 'load-sync', '{}', 'acked')`, commandID, fixture.Clusters[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	commands, err := orchestrator.redeliverAckedCommands(ctx, []string{fixture.Clusters[0].ID})
+	if err != nil || len(commands) != 1 || commands[0].CommandID != commandID {
+		t.Fatalf("redelivery = %+v, err=%v", commands, err)
+	}
+	var pending int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_commands WHERE id = $1 AND status = 'pending'`, commandID).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("redelivered row count = %d, err=%v", pending, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE agent_commands SET status = 'acked', updated_at = updated_at + interval '1 millisecond' WHERE id = $1`, commandID); err != nil {
+		t.Fatal(err)
+	}
+	acked, err := orchestrator.waitCommandAcks(ctx, commands, 2)
+	if err != nil || acked != 1 || !commands[0].TerminalACKAt.After(commands[0].RedeliveredAt) {
+		t.Fatalf("fresh terminal ACKs = %d, command=%+v, err=%v", acked, commands[0], err)
+	}
+	var rowCount int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_commands WHERE id = $1`, commandID).Scan(&rowCount); err != nil || rowCount != 1 {
+		t.Fatalf("command row effects count = %d, err=%v", rowCount, err)
+	}
 	if err := DeleteFixture(ctx, database, fixture); err != nil {
 		t.Fatal(err)
 	}

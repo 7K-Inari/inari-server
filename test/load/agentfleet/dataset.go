@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -134,11 +133,11 @@ func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, err
 		return nil, errors.New("agentfleet: invalid run ID or organization")
 	}
 
-	capabilityInterval, err := empiricalInterval(shape.Samples, "EVENT_TYPE_CAPABILITY_UPDATE")
+	capabilityInterval, err := empiricalCycleInterval(shape, "EVENT_TYPE_CAPABILITY_UPDATE", len(shape.Capabilities))
 	if err != nil {
 		return nil, err
 	}
-	statusInterval, err := empiricalInterval(shape.Samples, "EVENT_TYPE_STATUS_UPDATE")
+	statusInterval, err := empiricalCycleInterval(shape, "EVENT_TYPE_STATUS_UPDATE", len(shape.Statuses))
 	if err != nil {
 		return nil, err
 	}
@@ -217,18 +216,30 @@ func deterministicULID(seed string) string {
 	return id.String()
 }
 
-func empiricalInterval(samples []EventSample, eventType string) (float64, error) {
-	var timestamps []time.Time
-	for _, sample := range samples {
-		if sample.Type == eventType && !sample.At.IsZero() {
-			timestamps = append(timestamps, sample.At)
-		}
+func empiricalCycleInterval(shape CapturedShape, eventType string, replayItems int) (float64, error) {
+	if replayItems <= 0 {
+		return 0, fmt.Errorf("agentfleet: replay cycle for %s is empty", eventType)
 	}
-	if len(timestamps) < 2 {
+	observedItems := 0
+	samples := 0
+	for _, sample := range shape.Samples {
+		if sample.Type != eventType {
+			continue
+		}
+		if sample.At.IsZero() || sample.At.Before(shape.StartedAt) || sample.At.After(shape.EndedAt) {
+			return 0, fmt.Errorf("agentfleet: %s sample is outside the capture window", eventType)
+		}
+		samples++
+		observedItems += sample.Items
+	}
+	if samples < 2 || observedItems <= 0 {
 		return 0, fmt.Errorf("agentfleet: representative shape lacks %s rate samples", eventType)
 	}
-	sort.Slice(timestamps, func(i, j int) bool { return timestamps[i].Before(timestamps[j]) })
-	seconds := timestamps[len(timestamps)-1].Sub(timestamps[0]).Seconds() / float64(len(timestamps)-1)
+	windowSeconds := shape.EndedAt.Sub(shape.StartedAt).Seconds()
+	// One replay cycle emits replayItems. Normalize the observed item count over
+	// the full capture window so bursts and multi-chunk full syncs are not
+	// mistaken for independent producer cycles and multiplied by the fan-out.
+	seconds := windowSeconds * float64(replayItems) / float64(observedItems)
 	if seconds <= 0 {
 		return 0, fmt.Errorf("agentfleet: representative %s interval is zero", eventType)
 	}

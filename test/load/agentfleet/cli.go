@@ -170,6 +170,7 @@ func liveOptionsFromEnv(runID, orgID string) (LiveOptions, error) {
 		Runner:        ExecRunner{},
 		BackupCommand: os.Getenv("AGENTFLEET_BACKUP_COMMAND"), SuspendResetCommand: os.Getenv("AGENTFLEET_SUSPEND_RESET_COMMAND"),
 		ResumeResetCommand: os.Getenv("AGENTFLEET_RESUME_RESET_COMMAND"), JanitorCommand: os.Getenv("AGENTFLEET_JANITOR_COMMAND"),
+		ExternalArtifactBase: os.Getenv("AGENTFLEET_EXTERNAL_ARTIFACT_BASE"), ResetStateCommand: os.Getenv("AGENTFLEET_RESET_STATE_COMMAND"),
 		Canary: CanaryOptions{
 			APIBase: "https://" + ExpectedIngress, KeycloakURL: envDefault("AGENTFLEET_KEYCLOAK_PUBLIC_URL", "https://auth-e2e.7kgroup.org"),
 			TenantSlug: "e2e-org", TenantID: orgID, RunID: runID,

@@ -2,6 +2,7 @@ package agentfleet
 
 import (
 	"testing"
+	"time"
 )
 
 func healthyMetrics(id string) ScenarioMetrics {
@@ -9,7 +10,7 @@ func healthyMetrics(id string) ScenarioMetrics {
 		PlannedRotations: 2, RotationReconnectMS: []float64{100, 200},
 		APIRead:        map[string]RouteMetrics{"me-permissions": {P50MS: 20, P95MS: 500, P99MS: 2000, FailureRate: 0.001}},
 		TokenLatencyMS: []float64{10, 20}, TokenAttempts: 2,
-		OpenFGACheckP99MS: 10, OpenFGAListP99MS: 20,
+		OpenFGACheckP99MS: 10, OpenFGAListP99MS: 20, RestartEvidenceComplete: true,
 	}
 	switch id {
 	case "S2":
@@ -20,6 +21,12 @@ func healthyMetrics(id string) ScenarioMetrics {
 		}
 	case "S3":
 		m.ResyncMS = make([]float64, 30)
+		m.DuplicateCommandsRedelivered = 30
+		m.SubsequentTerminalACKs = 30
+		for i := 0; i < 30; i++ {
+			redeliveredAt := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+			m.RedeliveredCommands = append(m.RedeliveredCommands, RedeliveredCommand{RedeliveredAt: redeliveredAt, TerminalACKAt: redeliveredAt.Add(time.Millisecond)})
+		}
 	case "S4":
 		m.StreamStartMS = make([]float64, 100)
 		m.ResyncMS = make([]float64, 100)
@@ -46,6 +53,11 @@ func TestEvaluateScenarioBoundariesAndMissingData(t *testing.T) {
 	missingP99.APIRead["me-permissions"] = route
 	if violations := EvaluateScenario(s1, missingP99); len(violations) == 0 {
 		t.Fatal("missing p99 sample passed S1")
+	}
+	missingRestarts := healthyMetrics("S1")
+	missingRestarts.RestartEvidenceComplete = false
+	if violations := EvaluateScenario(s1, missingRestarts); len(violations) == 0 {
+		t.Fatal("missing restart/OOM/panic evidence passed S1")
 	}
 	noRotations := healthyMetrics("S1")
 	noRotations.PlannedRotations = 0

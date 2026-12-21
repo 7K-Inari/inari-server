@@ -23,12 +23,17 @@ func validCapturedShape() CapturedShape {
 		},
 		Addons: []AddonSpec{{CatalogItem: "platform:cert-manager", ReleaseName: "cert-manager", Namespace: "cert-manager", Chart: "cert-manager"}},
 		Samples: []EventSample{
-			{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
-			{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: time.Date(2026, 12, 18, 0, 5, 0, 0, time.UTC)},
-			{Type: "EVENT_TYPE_STATUS_UPDATE", At: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)},
-			{Type: "EVENT_TYPE_STATUS_UPDATE", At: time.Date(2026, 12, 18, 0, 1, 0, 0, time.UTC)},
+			{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Items: 1},
+			{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: time.Date(2026, 12, 18, 0, 5, 0, 0, time.UTC), Items: 1},
+			{Type: "EVENT_TYPE_STATUS_UPDATE", At: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Items: 1},
+			{Type: "EVENT_TYPE_STATUS_UPDATE", At: time.Date(2026, 12, 18, 0, 1, 0, 0, time.UTC), Items: 1},
 		},
 	}
+	return sealCapturedShape(shape)
+}
+
+func sealCapturedShape(shape CapturedShape) CapturedShape {
+	shape.SHA256 = ""
 	raw, err := json.Marshal(shape)
 	if err != nil {
 		panic(err)
@@ -80,6 +85,38 @@ func TestGenerateFleetExactEnvelopeAndResourceRefs(t *testing.T) {
 	}
 	if first.Extension.State != types.ExtensionStateReady || first.Extension.Name != "e2e-run-load-command" || first.Extension.ClientID != "ext-e2e-run-load-command" {
 		t.Fatalf("invalid command fixture: %+v", first.Extension)
+	}
+}
+
+func TestGenerateFleetNormalizesBurstRatesToReplayCycles(t *testing.T) {
+	shape := validCapturedShape()
+	shape.Capabilities = make([]CapabilitySpec, 50)
+	shape.Statuses = make([]StatusSpec, 50)
+	for i := 0; i < 50; i++ {
+		shape.Capabilities[i] = CapabilitySpec{Kind: "crd", Name: "cap", ManagementMode: "observe-only"}
+		shape.Statuses[i] = StatusSpec{Resource: ResourceRefSpec{Kind: "Application", Name: "app"}, Health: "healthy"}
+	}
+	shape.Samples = nil
+	// Two 50-resource status bursts and four 25-item capability chunks over a
+	// 15-minute observed window must replay as one 50-item cycle every 450s.
+	for burst := 0; burst < 2; burst++ {
+		at := shape.StartedAt.Add(time.Duration(burst*450) * time.Second)
+		for i := 0; i < 50; i++ {
+			shape.Samples = append(shape.Samples, EventSample{Type: "EVENT_TYPE_STATUS_UPDATE", At: at, Items: 1})
+		}
+		for i := 0; i < 2; i++ {
+			shape.Samples = append(shape.Samples, EventSample{Type: "EVENT_TYPE_CAPABILITY_UPDATE", At: at, Items: 25})
+		}
+	}
+	shape.EndedAt = shape.StartedAt.Add(15 * time.Minute)
+	shape.CapturedAt = shape.EndedAt
+	shape = sealCapturedShape(shape)
+	fixture, err := GenerateFleet(shape, "e2e-run-load", "org:e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixture.Dataset.StatusIntervalSeconds != 450 || fixture.Dataset.CapabilityIntervalSeconds != 450 {
+		t.Fatalf("cycle intervals capability/status = %v/%v, want 450/450", fixture.Dataset.CapabilityIntervalSeconds, fixture.Dataset.StatusIntervalSeconds)
 	}
 }
 

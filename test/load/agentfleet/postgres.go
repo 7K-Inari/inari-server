@@ -56,6 +56,7 @@ type PostgresSnapshot struct {
 	Statements        map[string]StatementStats `json:"statements"`
 	MaxConnections    int                       `json:"maxConnections"`
 	ActiveConnections int                       `json:"activeConnections"`
+	LockWaits         int                       `json:"lockWaits"`
 }
 
 type PostgresDelta struct {
@@ -63,6 +64,7 @@ type PostgresDelta struct {
 	WALBytes     float64                   `json:"walBytes"`
 	Statements   map[string]StatementStats `json:"statements"`
 	PoolPressure float64                   `json:"poolPressure"`
+	LockWaits    int                       `json:"lockWaits"`
 }
 
 func CollectPostgresSnapshot(ctx context.Context, database *db.DB) (PostgresSnapshot, error) {
@@ -71,7 +73,8 @@ func CollectPostgresSnapshot(ctx context.Context, database *db.DB) (PostgresSnap
 		return PostgresSnapshot{}, err
 	}
 	if err := database.Pool.QueryRow(ctx, `SELECT current_setting('max_connections')::int,
-		(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')`).Scan(&snapshot.MaxConnections, &snapshot.ActiveConnections); err != nil {
+		(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'),
+		(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND wait_event_type = 'Lock')`).Scan(&snapshot.MaxConnections, &snapshot.ActiveConnections, &snapshot.LockWaits); err != nil {
 		return PostgresSnapshot{}, err
 	}
 	rows, err := database.Pool.Query(ctx, `SELECT query, calls, total_exec_time, rows, shared_blks_read, shared_blks_written FROM pg_stat_statements`)
@@ -108,6 +111,7 @@ func DiffPostgres(ctx context.Context, database *db.DB, before, after PostgresSn
 	if after.MaxConnections > 0 {
 		delta.PoolPressure = float64(after.ActiveConnections) / float64(after.MaxConnections)
 	}
+	delta.LockWaits = after.LockWaits
 	for family, end := range after.Statements {
 		start := before.Statements[family]
 		delta.Statements[family] = StatementStats{

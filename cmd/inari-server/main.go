@@ -27,6 +27,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/authzrebuild"
 	"github.com/7K-Inari/inari-server/internal/cache"
 	"github.com/7K-Inari/inari-server/internal/capabilities"
 	"github.com/7K-Inari/inari-server/internal/catalog"
@@ -504,6 +505,10 @@ func run() error {
 	auditStore := audit.NewStore()
 
 	idp := tenancy.NewKeycloakAdmin(cfg.KeycloakBaseURL, cfg.KeycloakRealm, cfg.KeycloakClientID, cfg.KeycloakClientSecret)
+	projectionSource := authzrebuild.NewPostgresSourceFromDB(database)
+	authzSource := authzrebuild.NewSource(projectionSource, idp, cfg.PlatformAdminGroup)
+	authzRebuilder := authzrebuild.NewRebuilder(authzSource, fgaInvalidating)
+	initialGate := httpserver.NewInitialReconciliationGate()
 	var limitsProvider planlimits.PlanLimitsProvider = planlimits.UnlimitedProvider{}
 	if cfg.PlanLimitsProvider == "keycloak" {
 		limitsProvider = planlimits.NewKeycloakProvider(idp)
@@ -554,9 +559,6 @@ func run() error {
 	// Platform group sync (M1.W2, ADR-0003): Keycloak realm group →
 	// platform:inari org_creator tuples. Single writer for those tuples.
 	platformSync := authz.NewPlatformGroupSync(fgaInvalidating, idp, cfg.PlatformAdminGroup)
-	go leaderlease.Run(ctx, leaser, "authz-platform-group-sync", func(lctx context.Context) {
-		platformSync.Run(lctx, cfg.PlatformGroupSyncInterval)
-	}, log)
 
 	// Org team group sync (M6.W7 + M1.W1, ADR-0004): every tenant's team
 	// groups (tenant-<slug>/<team>) → team:<id>#member tuples AND the DB
@@ -567,54 +569,12 @@ func run() error {
 	// teamRoleRefs lists every active tenant's teams with their role's
 	// permission bundle — shared by OrgTeamSync (membership convergence)
 	// and OrgRoleSync (per-permission org tuple convergence, ADR-0013).
-	teamRoleRefs := authz.TeamGroupListerFunc(func(ctx context.Context) ([]authz.TeamGroupRef, error) {
-		// Active orgs only (ADR-0006): teams of a deleting tenant are
-		// excluded so the reconcilers cannot resurrect tuples the teardown
-		// is retracting.
-		teams, err := svc.ListActiveTeams(ctx)
-		if err != nil {
-			return nil, err
-		}
-		permsByOrg := map[string]map[string][]string{}
-		refs := make([]authz.TeamGroupRef, 0, len(teams))
-		for _, t := range teams {
-			perms, ok := permsByOrg[t.OrgID]
-			if !ok {
-				perms = map[string][]string{}
-				roles, err := svc.ListRoles(ctx, t.OrgID)
-				if err != nil {
-					return nil, err
-				}
-				for _, r := range roles {
-					perms[r.ID] = r.Permissions
-				}
-				permsByOrg[t.OrgID] = perms
-			}
-			refs = append(refs, authz.TeamGroupRef{
-				TeamID: t.ID, OrgID: t.OrgID, RoleID: t.RoleID,
-				Permissions: perms[t.RoleID], GroupPath: t.KeycloakGroupPath,
-			})
-		}
-		return refs, nil
-	})
+	teamRoleRefs := projectionSource
 	teamSync := authz.NewOrgTeamSync(fgaInvalidating, idp, teamRoleRefs, svc)
-	go leaderlease.Run(ctx, leaser, "authz-org-team-sync", func(lctx context.Context) {
-		teamSync.Run(lctx, cfg.OrgGroupSyncInterval)
-	}, log)
 
-	// Org role sync (ADR-0013): converges team → organization permission
-	// tuples from the DB roles projection (post-model-swap repopulation +
-	// drift self-heal). The first pass runs synchronously so the tuple
-	// rebuild completes before the server starts accepting traffic
-	// (org-level checks fail closed until it does); later passes run on
-	// the sync interval under the leader lease.
-	roleSync := authz.NewOrgRoleSync(fgaInvalidating, teamRoleRefs)
-	if err := roleSync.SyncOnce(ctx); err != nil {
-		slog.Warn("org role sync startup pass", "error", err)
-	}
-	go leaderlease.Run(ctx, leaser, "authz-org-role-sync", func(lctx context.Context) {
-		roleSync.Run(lctx, cfg.OrgGroupSyncInterval)
-	}, log)
+	// The complete projection includes every active organization, including
+	// organizations without teams. Its verified initial rebuild gates readiness.
+	roleSync := authz.NewOrgRoleSync(fgaInvalidating, projectionSource)
 
 	registry := clusterregistry.NewService(database, idp, clusterregistry.NewStore(), auditStore,
 		cfg.RegistrationTokenTTL, cfg.EnrollmentApprovalRequired).
@@ -802,14 +762,8 @@ func run() error {
 	resourceTargetsSvc := resourcetargets.NewService(database, resourceTargetStore, resourcetargets.DefaultRegistry(), authorizer, auditStore,
 		resourcetargets.Sources{Clusters: registry, Inventory: invStore, Capabilities: capsStore, Teams: svc})
 	resourceTargetAuthz := resourcetargets.NewAuthzSync(database, resourceTargetStore, fgaInvalidating)
-	// Backfilled deployment targets have no historical outbox events. Converge
-	// them before accepting traffic; a failure must not silently disable grants.
-	if err := resourceTargetAuthz.SyncAll(ctx); err != nil {
-		return fmt.Errorf("resource target initial authz sync: %w", err)
-	}
-	go leaderlease.Run(ctx, leaser, "resource-target-authz-sync", func(lctx context.Context) {
-		resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
-	}, log)
+	// The initial full projection includes target grants. Periodic convergence
+	// starts only after that rebuild has verified successfully.
 
 	orchestratorSvc := orchestrator.NewService(database, invStore, catalogSvc, registry,
 		approvalsSvc, gateway.Queue(), git, auditStore).
@@ -1095,7 +1049,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	go worker.Run(ctx)
+	runInitialAuthorization(ctx, initialGate, authzRebuilder, cfg.AuthzInitialRetryInterval, log, func() {
+		go leaderlease.Run(ctx, leaser, "authz-platform-group-sync", func(lctx context.Context) {
+			platformSync.Run(lctx, cfg.PlatformGroupSyncInterval)
+		}, log)
+		go leaderlease.Run(ctx, leaser, "authz-org-team-sync", func(lctx context.Context) {
+			teamSync.Run(lctx, cfg.OrgGroupSyncInterval)
+		}, log)
+		go leaderlease.Run(ctx, leaser, "authz-org-role-sync", func(lctx context.Context) {
+			roleSync.Run(lctx, cfg.OrgGroupSyncInterval)
+		}, log)
+		go leaderlease.Run(ctx, leaser, "resource-target-authz-sync", func(lctx context.Context) {
+			resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
+		}, log)
+		go worker.Run(ctx)
+	})
 
 	flagSvc := featureflags.NewService(database, flagStore, auditStore, cacheBackend, cfg.CacheBackend)
 	verificationSvc := verification.NewService(database, verification.NewStore(), catalogSvc, invStore, resourceTargetsSvc, auditStore)
@@ -1104,7 +1072,8 @@ func run() error {
 	verificationSvc.WithPromoter(orchestratorSvc)
 	gateway.SetVerificationSink(verificationSvc)
 
-	router, api := httpserver.NewRouter(log, validator, database)
+	router, api := httpserver.NewRouter(log, validator,
+		httpserver.NewCompositeReadiness(database, fgaStore, initialGate))
 	// /metrics is a plain chi route (like /healthz): outside huma, so the
 	// published OpenAPI surface is unchanged (export parity preserved).
 	router.Handle("/metrics", metricsHandler)

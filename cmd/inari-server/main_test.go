@@ -56,6 +56,29 @@ func TestShutdownWithDrainWaitsBeforeClosing(t *testing.T) {
 	}
 }
 
+func TestAuthorizationRebuildAndReadinessComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{
+		"authzrebuild.NewPostgresSourceFromDB(database)",
+		"authzrebuild.NewRebuilder(authzSource, fgaInvalidating)",
+		"httpserver.NewInitialReconciliationGate()",
+		"httpserver.NewCompositeReadiness(database, fgaStore, initialGate)",
+		"authz.NewOrgRoleSync(fgaInvalidating, projectionSource)",
+		"runInitialAuthorization(",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("authorization composition missing %q", want)
+		}
+	}
+	if strings.Contains(source, "roleSync.SyncOnce") {
+		t.Error("startup still uses a log-and-continue role-only synchronization")
+	}
+}
+
 func TestSensitiveAuthorizationComposition(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {

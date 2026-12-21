@@ -122,6 +122,7 @@ func (s *Store) UpsertBatch(ctx context.Context, q db.Querier, clusterID string,
 
 // Upsert preserves the single-row store seam used by catalog fixtures.
 func (s *Store) Upsert(ctx context.Context, q db.Querier, clusterID string, item types.CapabilityItem) error {
+	item.Action = types.CapabilityActionUpsert
 	return s.UpsertBatch(ctx, q, clusterID, []types.CapabilityItem{item})
 }
 

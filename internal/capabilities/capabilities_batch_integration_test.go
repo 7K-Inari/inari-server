@@ -141,6 +141,21 @@ func TestApplyItemsFoldsDuplicateKeysWithLastActionCounts(t *testing.T) {
 	}
 }
 
+func TestUpsertWrapperRetainsLegacyDeleteTaggedSemantics(t *testing.T) {
+	svc, database := setupCapabilityBatchTest(t)
+	item := capabilityBatchItem("legacy-upsert", types.CapabilityActionDelete)
+	if err := svc.store.Upsert(context.Background(), database.Pool, "cluster:1", item); err != nil {
+		t.Fatal(err)
+	}
+	live, err := svc.List(context.Background(), "cluster:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(live) != 1 || live[0].Name != item.Name {
+		t.Fatalf("legacy Upsert with delete-tagged input produced %+v, want one live row", live)
+	}
+}
+
 func TestApplyItemsLargeMixedBatch(t *testing.T) {
 	svc, database := setupCapabilityBatchTest(t)
 	items := make([]types.CapabilityItem, 0, 150)

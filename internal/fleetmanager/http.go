@@ -10,10 +10,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -66,31 +65,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	huma.Register(api, op("bulkPinCatalog", http.MethodPost, "/api/v1/tenants/{org}/bulk/catalog:pin", "Bulk pin catalog items to a version"), h.bulkPinCatalog)
 }
 
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 func mapErr(err error) error {
 	switch {
 	case err == nil:
@@ -122,7 +96,7 @@ type clusterSetOutput struct {
 }
 
 func (h *Handler) createClusterSet(ctx context.Context, in *createClusterSetInput) (*clusterSetOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +127,7 @@ type listClusterSetsOutput struct {
 }
 
 func (h *Handler) listClusterSets(ctx context.Context, in *listClusterSetsInput) (*listClusterSetsOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +146,7 @@ type clusterSetIDInput struct {
 }
 
 func (h *Handler) getClusterSet(ctx context.Context, in *clusterSetIDInput) (*clusterSetOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +160,7 @@ func (h *Handler) getClusterSet(ctx context.Context, in *clusterSetIDInput) (*cl
 }
 
 func (h *Handler) deleteClusterSet(ctx context.Context, in *clusterSetIDInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +177,7 @@ type membersOutput struct {
 }
 
 func (h *Handler) clusterSetMembers(ctx context.Context, in *clusterSetIDInput) (*membersOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +208,7 @@ type rolloutOutput struct {
 }
 
 func (h *Handler) createRollout(ctx context.Context, in *createRolloutInput) (*rolloutOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +235,7 @@ type listRolloutsOutput struct {
 }
 
 func (h *Handler) listRollouts(ctx context.Context, in *listRolloutsInput) (*listRolloutsOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +254,7 @@ type rolloutIDInput struct {
 }
 
 func (h *Handler) getRollout(ctx context.Context, in *rolloutIDInput) (*rolloutOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +268,7 @@ func (h *Handler) getRollout(ctx context.Context, in *rolloutIDInput) (*rolloutO
 }
 
 func (h *Handler) startRollout(ctx context.Context, in *rolloutIDInput) (*rolloutOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +282,7 @@ func (h *Handler) startRollout(ctx context.Context, in *rolloutIDInput) (*rollou
 }
 
 func (h *Handler) stopRollout(ctx context.Context, in *rolloutIDInput) (*rolloutOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +296,7 @@ func (h *Handler) stopRollout(ctx context.Context, in *rolloutIDInput) (*rollout
 }
 
 func (h *Handler) resumeRollout(ctx context.Context, in *rolloutIDInput) (*rolloutOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +318,7 @@ type rollbackInput struct {
 }
 
 func (h *Handler) rollbackRollout(ctx context.Context, in *rollbackInput) (*rolloutOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +344,7 @@ type targetsOutput struct {
 }
 
 func (h *Handler) rolloutTargets(ctx context.Context, in *targetsInput) (*targetsOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +373,7 @@ type channelOutput struct {
 }
 
 func (h *Handler) setAgentChannel(ctx context.Context, in *setChannelInput) (*channelOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +397,7 @@ type listChannelsOutput struct {
 }
 
 func (h *Handler) listAgentChannels(ctx context.Context, in *listChannelsInput) (*listChannelsOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +423,7 @@ type listDriftOutput struct {
 }
 
 func (h *Handler) listDrift(ctx context.Context, in *listDriftInput) (*listDriftOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +447,7 @@ type bulkQueryInput struct {
 }
 
 func (h *Handler) bulkQueryClusters(ctx context.Context, in *bulkQueryInput) (*membersOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +476,7 @@ type bulkResultsOutput struct {
 }
 
 func (h *Handler) bulkDecideApprovals(ctx context.Context, in *bulkDecideInput) (*bulkResultsOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +498,7 @@ type bulkAssignPolicyInput struct {
 }
 
 func (h *Handler) bulkAssignPolicy(ctx context.Context, in *bulkAssignPolicyInput) (*bulkResultsOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}
@@ -546,7 +520,7 @@ type bulkPinCatalogInput struct {
 }
 
 func (h *Handler) bulkPinCatalog(ctx context.Context, in *bulkPinCatalogInput) (*bulkResultsOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationFleetManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationFleetManage)
 	if err != nil {
 		return nil, err
 	}

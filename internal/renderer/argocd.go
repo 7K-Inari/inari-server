@@ -171,9 +171,8 @@ func buildApplicationSet(p RenderParams, tmplSourceBlock map[string]any) []byte 
 }
 
 // RenderSingleClusterApplication renders an Application whose source is a
-// git path in the target repo. Exported for the orchestrator's back-compat
-// wrappers during the render.go migration; new callers should go through
-// Registry.Render.
+// git path in the target repo. It serves callers such as scaffold that need
+// only the Application rather than a complete SourceDescriptor workload.
 func RenderSingleClusterApplication(p RenderParams) []byte {
 	return buildApplication(p, map[string]any{"source": gitSource(p, p.Path)})
 }

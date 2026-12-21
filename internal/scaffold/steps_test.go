@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/anypb"
+	"gopkg.in/yaml.v3"
 
 	agentv1 "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1"
 
@@ -98,6 +99,80 @@ func (r *fakeRegistrar) Enqueue(_ context.Context, cmd *types.AgentCommand) erro
 	}
 	r.cmds = append(r.cmds, cmd)
 	return nil
+}
+
+type testApplicationManifest struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name      string `yaml:"name"`
+		Namespace string `yaml:"namespace"`
+	} `yaml:"metadata"`
+	Spec struct {
+		Project string `yaml:"project"`
+		Source  struct {
+			RepoURL        string `yaml:"repoURL"`
+			Path           string `yaml:"path"`
+			TargetRevision string `yaml:"targetRevision"`
+		} `yaml:"source"`
+		Destination struct {
+			Server    string `yaml:"server"`
+			Namespace string `yaml:"namespace"`
+		} `yaml:"destination"`
+		SyncPolicy struct {
+			Automated struct {
+				SelfHeal bool `yaml:"selfHeal"`
+				Prune    bool `yaml:"prune"`
+			} `yaml:"automated"`
+		} `yaml:"syncPolicy"`
+	} `yaml:"spec"`
+}
+
+func assertPipelineApplication(t *testing.T, raw, appName, project, repoURL, path, branch, namespace string) {
+	t.Helper()
+	var doc testApplicationManifest
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("decode persisted Application: %v\n%s", err, raw)
+	}
+	if doc.Kind != "Application" || doc.Metadata.Name != appName || doc.Metadata.Namespace != "argocd" {
+		t.Errorf("Application identity = %q/%q/%q", doc.Kind, doc.Metadata.Namespace, doc.Metadata.Name)
+	}
+	if doc.Spec.Project != project {
+		t.Errorf("Application project = %q, want %q", doc.Spec.Project, project)
+	}
+	if doc.Spec.Source.RepoURL != repoURL || doc.Spec.Source.Path != path || doc.Spec.Source.TargetRevision != branch {
+		t.Errorf("Application source = %+v", doc.Spec.Source)
+	}
+	if doc.Spec.Destination.Server != "https://kubernetes.default.svc" || doc.Spec.Destination.Namespace != namespace {
+		t.Errorf("Application destination = %+v", doc.Spec.Destination)
+	}
+	if !doc.Spec.SyncPolicy.Automated.SelfHeal || !doc.Spec.SyncPolicy.Automated.Prune {
+		t.Errorf("Application sync policy = %+v, want selfHeal+prune", doc.Spec.SyncPolicy.Automated)
+	}
+}
+
+func assertRegisterAppContract(t *testing.T, cmd *types.AgentCommand, appName, project, repoURL, path, branch, namespace string) *agentv1.RegisterArgoCDApp {
+	t.Helper()
+	var wrapped anypb.Any
+	if err := protojson.Unmarshal(cmd.Payload, &wrapped); err != nil {
+		t.Fatal(err)
+	}
+	app := &agentv1.RegisterArgoCDApp{}
+	if err := wrapped.UnmarshalTo(app); err != nil {
+		t.Fatal(err)
+	}
+	if app.Name != appName || app.Project != project {
+		t.Errorf("app identity = %q/%q", app.Name, app.Project)
+	}
+	if app.Source.RepoUrl != repoURL || app.Source.Path != path || app.Source.TargetRevision != branch {
+		t.Errorf("source = %+v", app.Source)
+	}
+	if app.DestinationServer != "https://kubernetes.default.svc" || app.DestinationNamespace != namespace {
+		t.Errorf("destination = %q/%q", app.DestinationServer, app.DestinationNamespace)
+	}
+	if app.SyncPolicy == nil || !app.SyncPolicy.Automated || !app.SyncPolicy.SelfHeal || !app.SyncPolicy.Prune {
+		t.Errorf("sync policy = %+v, want automated+selfHeal+prune", app.SyncPolicy)
+	}
+	return app
 }
 
 const testScaffoldBlock = `  createRepo:
@@ -327,23 +402,9 @@ func TestCreatingPipelineHappyPath(t *testing.T) {
 	if cmd.ID != "register-argocd-app:"+rc.Run.ID || cmd.ClusterID != "cluster:dev-1" {
 		t.Fatalf("command = %+v", cmd)
 	}
-	var wrapped anypb.Any
-	if err := protojson.Unmarshal(cmd.Payload, &wrapped); err != nil {
-		t.Fatal(err)
-	}
-	app := &agentv1.RegisterArgoCDApp{}
-	if err := wrapped.UnmarshalTo(app); err != nil {
-		t.Fatal(err)
-	}
-	if app.CommandId != rc.Run.ID || app.Name != "inari-payments-api" {
-		t.Fatalf("app = %+v", app)
-	}
-	if app.Source.RepoUrl != "https://fake.git/inari-apps/acme-payments-api.git" ||
-		app.Source.Path != "k8s" || app.Source.TargetRevision != "main" {
-		t.Fatalf("source = %+v", app.Source)
-	}
-	if app.DestinationNamespace != "acme--payments-api" || app.SyncPolicy == nil || !app.SyncPolicy.Automated {
-		t.Fatalf("dest/sync = %q %+v", app.DestinationNamespace, app.SyncPolicy)
+	app := assertRegisterAppContract(t, cmd, "inari-payments-api", "default", "https://fake.git/inari-apps/acme-payments-api.git", "k8s", "main", "acme--payments-api")
+	if app.CommandId != rc.Run.ID {
+		t.Fatalf("command ID = %q, want %q", app.CommandId, rc.Run.ID)
 	}
 	var res createPipelineResult
 	if err := json.Unmarshal(pipeline.Result, &res); err != nil {
@@ -352,10 +413,38 @@ func TestCreatingPipelineHappyPath(t *testing.T) {
 	if res.ApplicationName != "inari-payments-api" || res.PipelineURL != "https://fake.git/inari-apps/acme-payments-api/actions" {
 		t.Fatalf("result = %+v", res)
 	}
+	assertPipelineApplication(t, res.Application, "inari-payments-api", "default", "https://fake.git/inari-apps/acme-payments-api.git", "k8s", "main", "acme--payments-api")
 	var outputs map[string]any
 	if err := json.Unmarshal(rc.Run.Outputs, &outputs); err != nil || outputs["pipelineUrl"] != res.PipelineURL {
 		t.Fatalf("outputs = %s (%v)", rc.Run.Outputs, err)
 	}
+}
+
+func TestCreatingPipelineManifestOverrides(t *testing.T) {
+	const scaffoldBlock = `  createRepo:
+    defaultBranch: main
+  createPipeline:
+    provider: github-actions
+    path: deploy/component
+    project: tenant-components
+`
+	dir := t.TempDir()
+	writeScaffoldTemplate(t, dir, "go-service", "1.0.0", scaffoldBlock, map[string]string{"a.txt": "x"})
+	rc, repo, pipeline := stepsFixture(t, `{"name":"payments-api"}`)
+	repo.State = types.ScaffoldStepCompleted
+	repo.Result = json.RawMessage(`{"repoName":"inari-apps/custom","repoUrl":"https://fake.git/inari-apps/custom.git","branch":"trunk","commitSha":"abc"}`)
+	reg := &fakeRegistrar{}
+
+	done, err := stepCreatingPipeline(context.Background(), testEnv(dir, gitprovider.NewFake(), reg), rc, pipeline)
+	if err != nil || !done || len(reg.cmds) != 1 {
+		t.Fatalf("done=%v err=%v commands=%d", done, err, len(reg.cmds))
+	}
+	assertRegisterAppContract(t, reg.cmds[0], "inari-payments-api", "tenant-components", "https://fake.git/inari-apps/custom.git", "deploy/component", "trunk", "acme--payments-api")
+	var res createPipelineResult
+	if err := json.Unmarshal(pipeline.Result, &res); err != nil {
+		t.Fatal(err)
+	}
+	assertPipelineApplication(t, res.Application, "inari-payments-api", "tenant-components", "https://fake.git/inari-apps/custom.git", "deploy/component", "trunk", "acme--payments-api")
 }
 
 func TestCreatingPipelineIdempotentReentry(t *testing.T) {

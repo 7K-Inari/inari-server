@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -58,7 +57,7 @@ func (s *Store) Create(ctx context.Context, q db.Querier, st *types.SecretStore)
 	             VALUES ($1,$2,$3,$4,$5,$6) RETURNING ` + storeCols
 	out, err := scanStore(q.QueryRow(ctx, sql, st.ID, st.OrgID, st.Name, st.Scope, targets, provider))
 	if err != nil {
-		if isUniqueViolation(err) {
+		if db.IsUniqueViolation(err) {
 			return ErrConflict
 		}
 		return err
@@ -165,9 +164,4 @@ func (s *Store) CommandStates(ctx context.Context, q db.Querier, storeID string)
 		out = append(out, cs)
 	}
 	return out, rows.Err()
-}
-
-func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

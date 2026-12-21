@@ -1,6 +1,6 @@
 // HTTP handlers for the gitrepos module (Feature A, plan §4): the
 // team-filtered repo registry REST surface. Conventions mirror
-// internal/orchestrator/http.go (huma operations, authorizeOrg, typed
+// internal/orchestrator/http.go (huma operations, orgauth.Authorize, typed
 // error → status mapping).
 package gitrepos
 
@@ -16,7 +16,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	gitgithub "github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider/github"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -87,31 +87,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Summary:     "(Re)provision the repo's webhook (rotates the secret)",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.ensureWebhook)
-}
-
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
 }
 
 // callerTeams resolves the caller's team IDs inside the org via the shared
@@ -221,7 +196,7 @@ type listOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +241,7 @@ type repoOutput struct {
 }
 
 func (h *Handler) register(ctx context.Context, in *registerInput) (*repoOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantSettingsWrite)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantSettingsWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +266,7 @@ type getInput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *getInput) (*repoOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +303,7 @@ type updateInput struct {
 }
 
 func (h *Handler) update(ctx context.Context, in *updateInput) (*repoOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +354,7 @@ type unregisterOutput struct {
 }
 
 func (h *Handler) unregister(ctx context.Context, in *unregisterInput) (*unregisterOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantSettingsWrite)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantSettingsWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +375,7 @@ type webhookOutput struct {
 }
 
 func (h *Handler) ensureWebhook(ctx context.Context, in *getInput) (*webhookOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantSettingsWrite)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantSettingsWrite)
 	if err != nil {
 		return nil, err
 	}

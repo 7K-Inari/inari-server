@@ -10,11 +10,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/cloudaccounts"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -99,7 +98,7 @@ type requestZoneOutput struct {
 }
 
 func (h *Handler) requestZone(ctx context.Context, in *requestZoneInput) (*requestZoneOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationZonesManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationZonesManage)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +133,7 @@ type listZonesOutput struct {
 }
 
 func (h *Handler) listZones(ctx context.Context, in *orgPathInput) (*listZonesOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +159,7 @@ type getZoneOutput struct {
 }
 
 func (h *Handler) getZone(ctx context.Context, in *zonePathInput) (*getZoneOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +180,7 @@ func (h *Handler) getZone(ctx context.Context, in *zonePathInput) (*getZoneOutpu
 }
 
 func (h *Handler) resumeZone(ctx context.Context, in *zonePathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationZonesManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationZonesManage)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +202,7 @@ type decommissionOutput struct {
 }
 
 func (h *Handler) decommissionZone(ctx context.Context, in *zonePathInput) (*decommissionOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationZonesManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationZonesManage)
 	if err != nil {
 		return nil, err
 	}
@@ -234,30 +233,4 @@ func (h *Handler) requireOwnerOrg(ctx context.Context, orgID, zoneID string) err
 		return huma.Error404NotFound("zone not found")
 	}
 	return nil
-}
-
-// authorizeOrg performs coarse PEP (org claim) + fine PEP (OpenFGA Check).
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
 }

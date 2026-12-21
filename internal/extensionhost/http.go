@@ -16,10 +16,9 @@ import (
 
 	extensionv1 "github.com/7K-Inari/inari-api/contract/extension/v1"
 
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -143,31 +142,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.selfExtensionPermissions)
 }
 
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 func mapErr(err error) error {
 	var contractErr *extensionv1.ContractError
 	if errors.As(err, &contractErr) {
@@ -211,7 +185,7 @@ type extensionOutput struct {
 }
 
 func (h *Handler) register(ctx context.Context, in *registerInput) (*extensionOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +213,7 @@ type rotateIdentityOutput struct {
 }
 
 func (h *Handler) rotateIdentity(ctx context.Context, in *idInput) (*rotateIdentityOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +237,7 @@ type listOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +256,7 @@ type idInput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *idInput) (*extensionOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +270,7 @@ func (h *Handler) get(ctx context.Context, in *idInput) (*extensionOutput, error
 }
 
 func (h *Handler) unregister(ctx context.Context, in *idInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +281,7 @@ func (h *Handler) unregister(ctx context.Context, in *idInput) (*struct{}, error
 }
 
 func (h *Handler) verify(ctx context.Context, in *idInput) (*extensionOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +332,7 @@ type listUiOutput struct {
 }
 
 func (h *Handler) listUi(ctx context.Context, in *listUiInput) (*listUiOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +378,7 @@ type uiExtensionOutput struct {
 }
 
 func (h *Handler) registerUi(ctx context.Context, in *registerUiInput) (*uiExtensionOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +436,7 @@ type uiNameInput struct {
 }
 
 func (h *Handler) unregisterUi(ctx context.Context, in *uiNameInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +470,7 @@ type selfPermissionsOutput struct {
 }
 
 func (h *Handler) selfExtensionPermissions(ctx context.Context, in *listUiInput) (*selfPermissionsOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -591,7 +565,7 @@ func jwtExpClaim(tok string) (time.Time, bool) {
 }
 
 func (h *Handler) putSession(ctx context.Context, in *sessionInput) (*sessionOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsInvoke)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsInvoke)
 	if err != nil {
 		return nil, err
 	}
@@ -627,7 +601,7 @@ type sessionPathInput struct {
 }
 
 func (h *Handler) deleteSession(ctx context.Context, in *sessionPathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationExtensionsInvoke)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationExtensionsInvoke)
 	if err != nil {
 		return nil, err
 	}

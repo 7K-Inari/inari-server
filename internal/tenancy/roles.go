@@ -123,7 +123,7 @@ func (s *Store) CreateRole(ctx context.Context, q db.Querier, r *types.Role) err
 	             VALUES ($1,$2,$3,$4,false,$5) RETURNING id, created_at, updated_at`
 	err = q.QueryRow(ctx, sql, r.OrgID, r.Name, r.DisplayName, r.Description, perms).
 		Scan(&r.ID, &r.CreatedAt, &r.UpdatedAt)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrRoleNameTaken
 	}
 	return err
@@ -146,7 +146,7 @@ func (s *Store) UpdateRole(ctx context.Context, q db.Querier, r *types.Role) ([]
 	             WHERE org_id = $1 AND id = $2`
 	tag, err := q.Exec(ctx, upd, r.OrgID, r.ID, r.Name, r.DisplayName, r.Description, perms)
 	if err != nil {
-		if isUniqueViolation(err) {
+		if db.IsUniqueViolation(err) {
 			return nil, ErrRoleNameTaken
 		}
 		return nil, err

@@ -8,12 +8,12 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/fleetmanager"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/kubeproxy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -270,7 +270,7 @@ type clusterOutput struct {
 }
 
 func (h *Handler) createCluster(ctx context.Context, in *createClusterInput) (*clusterOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +304,7 @@ type listClustersOutput struct {
 }
 
 func (h *Handler) listClusters(ctx context.Context, in *orgPathInput) (*listClustersOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +326,7 @@ type clusterPathInput struct {
 }
 
 func (h *Handler) getCluster(ctx context.Context, in *clusterPathInput) (*clusterOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +357,7 @@ type accessInfoOutput struct {
 // (EnsureKubectlClient); the API-server URL is never returned — the hub
 // doesn't know it (pull-only).
 func (h *Handler) getAccessInfo(ctx context.Context, in *clusterPathInput) (*accessInfoOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +422,7 @@ type kubeconfigOutput struct {
 // getKubeconfig renders the canonical secret-free exec-credential
 // kubeconfig (plan §7.2) for download — the same renderer the CLI mirrors.
 func (h *Handler) getKubeconfig(ctx context.Context, in *kubeconfigInput) (*kubeconfigOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +469,7 @@ type tokenOutput struct {
 }
 
 func (h *Handler) issueToken(ctx context.Context, in *clusterPathInput) (*tokenOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +497,7 @@ type listTokensOutput struct {
 }
 
 func (h *Handler) listTokens(ctx context.Context, in *clusterPathInput) (*listTokensOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +520,7 @@ type revokeTokenInput struct {
 }
 
 func (h *Handler) revokeToken(ctx context.Context, in *revokeTokenInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -538,7 +538,7 @@ func (h *Handler) revokeToken(ctx context.Context, in *revokeTokenInput) (*struc
 }
 
 func (h *Handler) approveCluster(ctx context.Context, in *clusterPathInput) (*clusterOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -558,7 +558,7 @@ func (h *Handler) approveCluster(ctx context.Context, in *clusterPathInput) (*cl
 }
 
 func (h *Handler) revokeCluster(ctx context.Context, in *clusterPathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +572,7 @@ func (h *Handler) revokeCluster(ctx context.Context, in *clusterPathInput) (*str
 }
 
 func (h *Handler) deleteCluster(ctx context.Context, in *clusterPathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -611,7 +611,7 @@ type decommissionOutput struct {
 }
 
 func (h *Handler) decommissionCluster(ctx context.Context, in *decommissionInput) (*decommissionOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -636,7 +636,7 @@ func (h *Handler) decommissionCluster(ctx context.Context, in *decommissionInput
 
 // lifecycle runs a simple state-transition endpoint (cordon/uncordon).
 func (h *Handler) lifecycle(ctx context.Context, in *clusterPathInput, fn func(context.Context, string, string) (*types.Cluster, error)) (*clusterOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -664,7 +664,7 @@ type rebindBaselineInput struct {
 }
 
 func (h *Handler) rebindBaseline(ctx context.Context, in *rebindBaselineInput) (*clusterOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationClustersRegister)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +690,7 @@ type listCapabilitiesOutput struct {
 }
 
 func (h *Handler) listCapabilities(ctx context.Context, in *clusterPathInput) (*listCapabilitiesOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -722,30 +722,4 @@ func (h *Handler) requireOrgCluster(ctx context.Context, orgID, clusterID string
 		return huma.Error404NotFound("cluster not found")
 	}
 	return nil
-}
-
-// authorizeOrg performs coarse PEP (org claim) + fine PEP (OpenFGA Check).
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
 }

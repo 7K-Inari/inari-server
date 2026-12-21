@@ -143,7 +143,7 @@ func (s *Store) CreateCluster(ctx context.Context, q db.Querier, c *types.Cluste
 	             RETURNING ` + clusterCols
 	row := q.QueryRow(ctx, sql, c.ID, c.OrgID, c.Name, labels, c.State)
 	out, err := scanCluster(row)
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrClusterNameTaken
 	}
 	if err != nil {
@@ -928,17 +928,6 @@ func (s *Service) SetMetadata(ctx context.Context, clusterID, distribution, oidc
 // (checksum-based resync input, plan §5.2).
 func (s *Service) SetCapabilityChecksum(ctx context.Context, clusterID, checksum string) error {
 	return s.store.SetCapabilityChecksum(ctx, s.db.Pool, clusterID, checksum)
-}
-
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
 }
 
 func newUUID() string {

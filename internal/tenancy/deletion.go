@@ -40,7 +40,7 @@ func (e *DependencyError) Error() string {
 }
 
 // DeletionApprovalGate is the approvals.Service seam (defined here to avoid
-// an import cycle: approvals imports tenancy for its HTTP TenantResolver).
+// an import cycle: approvals transitively imports tenancy through orgauth).
 type DeletionApprovalGate interface {
 	RequestLifecycleApproval(ctx context.Context, orgID, action, requester string, context json.RawMessage) (approvalID string, err error)
 }

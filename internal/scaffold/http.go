@@ -14,10 +14,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/7K-Inari/inari-server/internal/artifactadmission"
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -183,7 +182,7 @@ type listTemplatesOutput struct {
 }
 
 func (h *Handler) listTemplates(ctx context.Context, in *listTemplatesInput) (*listTemplatesOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +232,7 @@ type getTemplateOutput struct {
 }
 
 func (h *Handler) getTemplate(ctx context.Context, in *templatePathInput) (*getTemplateOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +266,7 @@ type createRunOutput struct {
 }
 
 func (h *Handler) createRun(ctx context.Context, in *createRunInput) (*createRunOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +316,7 @@ type getRunOutput struct {
 }
 
 func (h *Handler) getRun(ctx context.Context, in *runPathInput) (*getRunOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +333,7 @@ func (h *Handler) getRun(ctx context.Context, in *runPathInput) (*getRunOutput, 
 }
 
 func (h *Handler) cancelRun(ctx context.Context, in *runPathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +354,7 @@ type retryRunOutput struct {
 }
 
 func (h *Handler) retryRun(ctx context.Context, in *runPathInput) (*retryRunOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +468,7 @@ type createScaffoldOutput struct {
 }
 
 func (h *Handler) createScaffold(ctx context.Context, in *createScaffoldInput) (*createScaffoldOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationDeploymentsCreate)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationDeploymentsCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +518,7 @@ type getScaffoldOutput struct {
 }
 
 func (h *Handler) getScaffold(ctx context.Context, in *scaffoldPathInput) (*getScaffoldOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -533,30 +532,4 @@ func (h *Handler) getScaffold(ctx context.Context, in *scaffoldPathInput) (*getS
 	out := &getScaffoldOutput{}
 	out.Body.Scaffold = h.toScaffoldView(ctx, run, org.Slug)
 	return out, nil
-}
-
-// authorizeOrg performs coarse PEP (org claim) + fine PEP (OpenFGA Check).
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
 }

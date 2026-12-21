@@ -155,17 +155,6 @@ var ErrInstanceExists = fmt.Errorf("orchestrator: instance already exists")
 // (including an approval resume) and the artifact selected for execution.
 var ErrArtifactDigestMismatch = fmt.Errorf("orchestrator: admitted artifact digest does not match the reviewed pin")
 
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) {
-		return pgErr.SQLState() == "23505"
-	}
-	return false
-}
-
 // DeployRequest is one catalog deploy/update intent.
 type DeployRequest struct {
 	OrgID     string
@@ -221,7 +210,7 @@ type Service struct {
 	promotionGate PromotionGate
 	// renders is the source-agnostic render pipeline (Feature C, parent
 	// plan §6): deploy/update/rollback build a kro SourceDescriptor and
-	// render through the registry instead of calling render.go directly.
+	// render through the registry instead of maintaining source-specific logic.
 	// The RGD resolver is catalog-backed (ref format "<itemID>@<version>").
 	renders *renderer.Registry
 }
@@ -675,7 +664,7 @@ func (s *Service) applyWithEvent(ctx context.Context, req DeployRequest, item *t
 				CommitSHA: gitResult.CommitSHA, PRURL: gitResult.PRURL, RepoID: target.repoID, Generation: 1,
 			}
 			if err := s.instances.Create(ctx, tx, inst); err != nil {
-				if isUniqueViolation(err) {
+				if db.IsUniqueViolation(err) {
 					return ErrInstanceExists
 				}
 				return err
@@ -1214,11 +1203,20 @@ func (s *Service) DiffPreview(ctx context.Context, orgID, instanceID, toVersion 
 	}
 	name := existing.ResourceRef.Name
 	namespace := existing.ResourceRef.Namespace
-	curManifest, err := RenderInstanceManifest(cur, name, namespace, existing.Spec)
+	renderDiffManifest := func(ver *types.CatalogItemVersion) ([]byte, error) {
+		var payload struct {
+			RGD string `json:"rgd"`
+		}
+		if err := json.Unmarshal(ver.Payload, &payload); err != nil {
+			return nil, fmt.Errorf("orchestrator: parse version payload: %w", err)
+		}
+		return renderer.RenderKROInstance([]byte(payload.RGD), name, namespace, existing.Spec)
+	}
+	curManifest, err := renderDiffManifest(cur)
 	if err != nil {
 		return nil, err
 	}
-	nextManifest, err := RenderInstanceManifest(next, name, namespace, existing.Spec)
+	nextManifest, err := renderDiffManifest(next)
 	if err != nil {
 		return nil, err
 	}
@@ -1266,7 +1264,7 @@ func (s *Service) SetGitConfig(ctx context.Context, actor string, cfg *types.Ten
 			Payload: payload,
 		})
 	})
-	if isUniqueViolation(err) {
+	if db.IsUniqueViolation(err) {
 		return ErrGitConfigRepoConflict
 	}
 	if err != nil {

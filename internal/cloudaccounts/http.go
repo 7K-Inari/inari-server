@@ -9,10 +9,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -90,32 +89,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.providerConfig)
 }
 
-// authorizeOrg performs coarse PEP (org claim) + fine PEP (OpenFGA Check).
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, *authn.Identity, error) {
-	id := httpserver.IdentityFromContext(ctx)
-	if id == nil {
-		return nil, nil, huma.Error401Unauthorized("unauthenticated")
-	}
-	if !id.MemberOf(slug) {
-		return nil, nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.tenants.GetTenant(ctx, slug)
-	if errors.Is(err, tenancy.ErrOrgNotFound) {
-		return nil, nil, huma.Error404NotFound("organization not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, huma.Error403Forbidden("insufficient permissions")
-	}
-	return org, id, nil
-}
-
 type registerInput struct {
 	Org  string `path:"org"`
 	Body struct {
@@ -135,7 +108,7 @@ type accountOutput struct {
 }
 
 func (h *Handler) register(ctx context.Context, in *registerInput) (*accountOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationCloudAccountsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationCloudAccountsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +145,7 @@ type listAccountsOutput struct {
 }
 
 func (h *Handler) list(ctx context.Context, in *orgPathInput) (*listAccountsOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +164,7 @@ type accountPathInput struct {
 }
 
 func (h *Handler) get(ctx context.Context, in *accountPathInput) (*accountOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +185,7 @@ func (h *Handler) get(ctx context.Context, in *accountPathInput) (*accountOutput
 }
 
 func (h *Handler) validate(ctx context.Context, in *accountPathInput) (*accountOutput, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationCloudAccountsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationCloudAccountsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +205,7 @@ func (h *Handler) validate(ctx context.Context, in *accountPathInput) (*accountO
 }
 
 func (h *Handler) deregister(ctx context.Context, in *accountPathInput) (*struct{}, error) {
-	org, id, err := h.authorizeOrg(ctx, in.Org, authz.RelationCloudAccountsManage)
+	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationCloudAccountsManage)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +230,7 @@ type manifestOutput struct {
 }
 
 func (h *Handler) providerConfig(ctx context.Context, in *providerConfigInput) (*manifestOutput, error) {
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}

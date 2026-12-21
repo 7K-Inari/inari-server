@@ -129,8 +129,8 @@ func (h *Handler) authorizePlatform(ctx context.Context) (string, error) {
 	return id.Subject, nil
 }
 
-// authorizeCluster performs coarse PEP (org claim) + fine PEP (OpenFGA) +
-// the cluster ownership check, mirroring clusterregistry.authorizeOrg.
+// authorizeCluster performs the common orgauth-style membership/FGA flow plus
+// a cluster ownership check; its specialized behavior remains local.
 func (h *Handler) authorizeCluster(ctx context.Context, slug, clusterID, relation string) (*types.Organization, *authn.Identity, error) {
 	id := httpserver.IdentityFromContext(ctx)
 	if id == nil {

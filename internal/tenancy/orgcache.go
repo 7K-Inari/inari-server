@@ -14,9 +14,9 @@ import (
 
 // OrgCache caches the tenant slug -> organization row (JSON) with a short
 // TTL (INARI_CACHE_TENANT_TTL). It backs Service.GetTenant, the single
-// funnel every module's authorizeOrg calls per request, collapsing the
-// Postgres lookup on the hot path. Only positive results are cached: an
-// ErrOrgNotFound must never be served stale (org creation is immediately
+// tenant-resolution funnel used by orgauth and specialized module flows,
+// collapsing the Postgres lookup on the hot path. Only positive results are
+// cached: an ErrOrgNotFound must never be served stale (org creation is immediately
 // visible).
 //
 // Fail-open contract: any cache error degrades to a direct store fetch,

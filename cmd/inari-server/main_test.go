@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +53,26 @@ func TestShutdownWithDrainWaitsBeforeClosing(t *testing.T) {
 	}
 	if _, err := ts.Client().Get(ts.URL); err == nil {
 		t.Fatal("server still accepts requests after shutdown")
+	}
+}
+
+func TestSensitiveAuthorizationComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{
+		"authz.NewFreshCheckAuthorizer(authorizer, authz.NewAuthorizer(fgaStore)",
+		"authz.RelationTenantAdmin",
+		"authz.RelationOrgCreator",
+		"authz.RelationTenantIdentityManage",
+		"authz.RelationExtensionsManage",
+		"Authz:    freshAuthorizer",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("main composition missing %q", want)
+		}
 	}
 }
 

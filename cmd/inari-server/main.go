@@ -468,6 +468,9 @@ func run() error {
 	// write/delete through fgaInvalidating bumps the generation so stale
 	// grants/revocations are never served (fail-open to FGA on cache error).
 	authorizer := authz.NewCachedAuthorizer(authz.NewAuthorizer(fgaStore), cacheBackend, cfg.CacheBackend, cfg.CachePEPTTL)
+	freshAuthorizer := authz.NewFreshCheckAuthorizer(authorizer, authz.NewAuthorizer(fgaStore),
+		authz.RelationTenantAdmin, authz.RelationOrgCreator,
+		authz.RelationTenantIdentityManage, authz.RelationExtensionsManage)
 	fgaInvalidating := authz.NewInvalidatingStore(fgaStore, cacheBackend, cfg.CacheBackend)
 
 	// Runtime feature flags (kill-switch v2): DB-backed OpenFeature provider
@@ -1110,7 +1113,7 @@ func run() error {
 	// from the served surface. Handlers are constructed inside Register.
 	restsurface.Register(api, restsurface.Deps{
 		Tenancy:  svc,
-		Authz:    authorizer,
+		Authz:    freshAuthorizer,
 		Clusters: registry,
 		CapabilitiesLister: clusterregistry.CapabilitiesListerFunc(func(ctx context.Context, clusterID string) ([]types.Capability, error) {
 			return capsStore.List(ctx, database.Pool, clusterID)

@@ -19,8 +19,11 @@ func SeedFixture(ctx context.Context, database *db.DB, fixture *FleetFixture) er
 		return errors.New("agentfleet: empty fixture")
 	}
 	var orgExists bool
-	if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organizations WHERE id = $1)`, fixture.Clusters[0].OrgID).Scan(&orgExists); err != nil || !orgExists {
-		return fmt.Errorf("agentfleet: fixture organization is missing: %w", err)
+	if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organizations WHERE id = $1)`, fixture.Clusters[0].OrgID).Scan(&orgExists); err != nil {
+		return fmt.Errorf("agentfleet: check fixture organization: %w", err)
+	}
+	if !orgExists {
+		return errors.New("agentfleet: fixture organization is missing")
 	}
 	registry := clusterregistry.NewStore()
 	instances := inventory.NewStore()

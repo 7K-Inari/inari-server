@@ -63,7 +63,8 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 	defer func() {
 		helmErr := exec.CommandContext(context.Background(), "helm", "uninstall", "agentfleet-canary", "--namespace", namespace).Run()
 		decommissionErr := decommissionCanaryCluster(context.Background(), client, opts, record.ClusterID)
-		if cleanupErr := errors.Join(helmErr, decommissionErr); cleanupErr != nil && err == nil {
+		namespaceErr := exec.CommandContext(context.Background(), "kubectl", "delete", "namespace", namespace, "--ignore-not-found").Run()
+		if cleanupErr := errors.Join(helmErr, decommissionErr, namespaceErr); cleanupErr != nil && err == nil {
 			raw, summary, err = CapturedShape{}, ShapeSummary{}, cleanupErr
 		}
 	}()
@@ -72,9 +73,6 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	defer os.RemoveAll(workDir)
-	if err := applyNamespacedFile(ctx, "secret", "agentfleet-control", "token", opts.ControlTokenFile); err != nil {
-		return CapturedShape{}, ShapeSummary{}, err
-	}
 	secretValues := filepath.Join(workDir, "secret-values.yaml")
 	publicValues := filepath.Join(workDir, "values.yaml")
 	if err := os.WriteFile(secretValues, []byte("config:\n  registrationToken: "+strconv.Quote(record.Token)+"\n"), 0o600); err != nil {
@@ -90,6 +88,9 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	if err := replayRegistrationToken(ctx, client, opts, record.Token); err != nil {
+		return CapturedShape{}, ShapeSummary{}, err
+	}
+	if err := applyNamespacedFileInNamespace(ctx, namespace, "secret", "agentfleet-control", "token", opts.ControlTokenFile); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	if err := os.WriteFile(publicValues, []byte(canaryValues(opts, namespace, record.ClusterID, opts.ObserverRepository, opts.ObserverTag, true)), 0o600); err != nil {

@@ -47,7 +47,7 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 	if len(args) > 0 && args[0] == "config" && args[1] == "current-context" {
 		return "disposable-e2e\n", nil
 	}
-	if strings.Contains(strings.Join(args, " "), "rules") {
+	if strings.Contains(strings.Join(args, " "), "hostnames") {
 		return "inari-e2e.7kgroup.org\n", nil
 	}
 	return "inari-e2e\n", nil

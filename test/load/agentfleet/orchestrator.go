@@ -15,8 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/7K-Inari/inari-server/internal/db"
 )
 
@@ -91,6 +89,10 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 	}
 	o.fixture = fixture
 	if err := o.setup(ctx); err != nil {
+		evidence := o.cleanup(context.Background())
+		if !evidence.Complete() {
+			return errors.Join(err, errors.New("agentfleet: partial setup cleanup/restoration is incomplete"))
+		}
 		return err
 	}
 	defer func() { _ = o.cleanup(context.Background()) }()
@@ -104,6 +106,7 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 		o.results = append(o.results, result)
 		if err != nil {
 			manifest.Scenarios = o.results
+			manifest.Cleanup = o.cleanup(context.Background())
 			_ = o.writeManifest(manifest)
 			return err
 		}
@@ -198,11 +201,12 @@ func (o *Orchestrator) setup(ctx context.Context) error {
 	if err := applyNamespacedFile(ctx, "secret", "agentfleet-control", "token", o.opts.Canary.ControlTokenFile); err != nil {
 		return err
 	}
-	if err := o.applySimulator(ctx, "S1"); err != nil {
+	if err := o.applySimulator(ctx, "S5"); err != nil {
 		return err
 	}
-	// Warm-up is excluded from measurement. It establishes a real persisted
-	// checksum for every agent before S1/S2/S3/S4 comparisons.
+	// Warm-up uses a different scenario argument so the subsequent S1 apply
+	// rolls fresh pods and excludes setup/reconnect observations from S1. It
+	// also establishes a real persisted checksum for every later comparison.
 	expected, err := o.forceResync(ctx, o.clusterIDs())
 	if err != nil {
 		return err
@@ -215,7 +219,11 @@ func (o *Orchestrator) setup(ctx context.Context) error {
 }
 
 func applyNamespacedFile(ctx context.Context, kind, name, key, path string) error {
-	args := []string{"--namespace", ExpectedNamespace, "create", kind, name, "--from-file=" + key + "=" + path, "--dry-run=client", "-o", "yaml"}
+	return applyNamespacedFileInNamespace(ctx, ExpectedNamespace, kind, name, key, path)
+}
+
+func applyNamespacedFileInNamespace(ctx context.Context, namespace, kind, name, key, path string) error {
+	args := []string{"--namespace", namespace, "create", kind, name, "--from-file=" + key + "=" + path, "--dry-run=client", "-o", "yaml"}
 	raw, err := exec.CommandContext(ctx, "kubectl", args...).Output()
 	if err != nil {
 		return err
@@ -668,9 +676,6 @@ func (o *Orchestrator) simulatorMetrics() ScenarioMetrics {
 	return out
 }
 
-// FreshTokens is an aggregate-only alias used while assembling token metrics.
-type freshTokenTotals struct{ FreshTokens int }
-
 func (o *Orchestrator) shardSummaries(shard int) ([]AgentSummary, error) {
 	name := fmt.Sprintf("%s-shard-%d", o.opts.RunID, shard)
 	portCtx, cancel := context.WithCancel(context.Background())
@@ -773,14 +778,25 @@ func (o *Orchestrator) writeManifest(manifest RunManifest) error {
 
 func (o *Orchestrator) cleanup(ctx context.Context) CleanupEvidence {
 	evidence := CleanupEvidence{GeneratorsStopped: true, ReplicasRestored: true, NodesRestored: true}
+	if o.fixture == nil {
+		evidence.Residuals = append(evidence.Residuals, "fixture metadata unavailable")
+		return evidence
+	}
 	for _, resource := range []string{"deployment", "testrun", "secret", "configmap"} {
-		_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", resource, "-l", "agentfleet/run-id="+o.opts.RunID, "--ignore-not-found").Run()
+		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", resource, "-l", "agentfleet/run-id="+o.opts.RunID, "--ignore-not-found").Run(); err != nil {
+			evidence.GeneratorsStopped = false
+		}
 	}
 	for shard := 0; shard < 4; shard++ {
-		_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", "secret", fmt.Sprintf("agentfleet-identities-%d", shard), "--ignore-not-found").Run()
+		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", "secret", fmt.Sprintf("agentfleet-identities-%d", shard), "--ignore-not-found").Run(); err != nil {
+			evidence.GeneratorsStopped = false
+		}
 	}
-	_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", "secret", "agentfleet-control", "--ignore-not-found").Run()
-	_ = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", "configmap", "agentfleet-dataset", "--ignore-not-found").Run()
+	for _, resource := range []string{"secret/agentfleet-control", "configmap/agentfleet-dataset"} {
+		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", resource, "--ignore-not-found").Run(); err != nil {
+			evidence.GeneratorsStopped = false
+		}
+	}
 	keycloak := NewKeycloakManager(o.opts.Keycloak)
 	evidence.IdentitiesDeleted = true
 	for _, cluster := range o.fixture.Clusters {
@@ -792,11 +808,28 @@ func (o *Orchestrator) cleanup(ctx context.Context) CleanupEvidence {
 		evidence.IdentitiesDeleted = false
 	}
 	evidence.TuplesDeleted = o.opts.OpenFGA.Write(ctx, ParentAssignments(o.fixture), true) == nil
-	evidence.FixturesDeleted = DeleteFixture(ctx, o.database, o.fixture) == nil
+	evidence.FixturesDeleted = o.database != nil && DeleteFixture(ctx, o.database, o.fixture) == nil
 	evidence.ResetRestored = o.runApprovedCommand(ctx, o.opts.ResumeResetCommand) == nil
-	evidence.FinalHealth = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", "deployment/inari-server", "-o", "name").Run() == nil
-	if o.opts.JanitorCommand != "" {
-		evidence.FinalHealth = o.runApprovedCommand(ctx, o.opts.JanitorCommand) == nil && evidence.FinalHealth
+	evidence.FinalHealth = exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "rollout", "status", "deployment/inari-server", "--timeout=3m").Run() == nil
+	if o.opts.JanitorCommand == "" || o.runApprovedCommand(ctx, o.opts.JanitorCommand) != nil {
+		evidence.Residuals = append(evidence.Residuals, "janitor/decommission cleanup failed")
+	}
+	residual, err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", "all,secret,configmap,testrun", "-l", "agentfleet/run-id="+o.opts.RunID, "-o", "name").Output()
+	if err != nil {
+		evidence.Residuals = append(evidence.Residuals, "residual-resource query failed")
+	} else if text := strings.TrimSpace(string(residual)); text != "" {
+		evidence.Residuals = append(evidence.Residuals, strings.Split(text, "\n")...)
+	}
+	for _, resource := range []string{"secret/agentfleet-control", "configmap/agentfleet-dataset"} {
+		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", resource, "-o", "name").Run(); err == nil {
+			evidence.Residuals = append(evidence.Residuals, resource)
+		}
+	}
+	for shard := 0; shard < 4; shard++ {
+		resource := fmt.Sprintf("secret/agentfleet-identities-%d", shard)
+		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", resource, "-o", "name").Run(); err == nil {
+			evidence.Residuals = append(evidence.Residuals, resource)
+		}
 	}
 	return evidence
 }
@@ -818,5 +851,3 @@ type AgentSummary struct {
 	UniqueCommands     int              `json:"uniqueCommands"`
 	DuplicateEffects   int              `json:"duplicateEffects"`
 }
-
-var _ = pgx.ErrNoRows

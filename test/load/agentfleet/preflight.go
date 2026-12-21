@@ -99,7 +99,7 @@ func RunPreflight(ctx context.Context, cfg PreflightConfig, runner CommandRunner
 	if _, err := runner.Run(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", "namespace", ExpectedNamespace, "-o", "name"); err != nil {
 		return err
 	}
-	hosts, err := runner.Run(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", "httproute", "-o", "jsonpath={.items[*].spec.rules[*].host}")
+	hosts, err := runner.Run(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", "httproute", "-o", "jsonpath={.items[*].spec.hostnames}")
 	if err != nil {
 		return err
 	}

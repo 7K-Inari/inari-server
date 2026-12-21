@@ -95,6 +95,9 @@ func (m *KeycloakManager) tagClient(ctx context.Context, clientID, runID string)
 	if err != nil {
 		return err
 	}
+	if representation == nil {
+		return errors.New("agentfleet: Keycloak client is missing")
+	}
 	attributes, _ := representation["attributes"].(map[string]any)
 	if attributes == nil {
 		attributes = map[string]any{}
@@ -111,6 +114,9 @@ func (m *KeycloakManager) DeleteClient(ctx context.Context, clientID string) err
 	if err != nil {
 		return err
 	}
+	if representation == nil {
+		return nil
+	}
 	_, err = m.request(ctx, http.MethodDelete, "/clients/"+representation["id"].(string), nil)
 	return err
 }
@@ -121,7 +127,13 @@ func (m *KeycloakManager) clientRepresentation(ctx context.Context, clientID str
 		return nil, err
 	}
 	var clients []map[string]any
-	if err := json.Unmarshal(raw, &clients); err != nil || len(clients) != 1 {
+	if err := json.Unmarshal(raw, &clients); err != nil {
+		return nil, errors.New("agentfleet: invalid Keycloak client list")
+	}
+	if len(clients) == 0 {
+		return nil, nil
+	}
+	if len(clients) != 1 {
 		return nil, errors.New("agentfleet: expected exactly one Keycloak client")
 	}
 	if _, ok := clients[0]["id"].(string); !ok {

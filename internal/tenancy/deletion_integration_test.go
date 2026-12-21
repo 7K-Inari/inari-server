@@ -380,9 +380,21 @@ func TestTenantDeletionDeniedRestoresOrg(t *testing.T) {
 	payload, _ := json.Marshal(types.ApprovalPayload{
 		OrgID: org.ID, ApprovalID: approvalID, State: types.ApprovalStateRejected,
 	})
-	if err := handler.Handle(ctx, &types.OutboxEvent{
-		EventType: types.EventApprovalDecided, Payload: payload,
-	}); err != nil {
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO outbox(org_id,event_type,payload) VALUES($1,$2,$3)`, org.ID, types.EventApprovalDecided, payload); err != nil {
+		t.Fatal(err)
+	}
+	namedHandler := audit.Named("tenant-deletion-resume", handler)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, namedHandler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, namedHandler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 

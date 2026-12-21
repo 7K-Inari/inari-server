@@ -655,10 +655,16 @@ func (s *Service) abortDeletion(ctx context.Context, orgID, approvalID string) e
 // tuple writer re-seeds the FGA tuples swept at request time (without it
 // the org comes back active but every org-scoped FGA check keeps failing).
 func (s *Service) restoreOrg(ctx context.Context, orgID, approvalID, action string) error {
-	var snapshot json.RawMessage
-	if del, err := s.store.GetTenantDeletion(ctx, s.db.Pool, orgID); err == nil {
-		snapshot = del.Snapshot
+	del, err := s.store.GetTenantDeletion(ctx, s.db.Pool, orgID)
+	if errors.Is(err, ErrDeletionNotFound) {
+		// A duplicate approval decision after the successful restore is a
+		// no-op, not another denial/cancel audit and outbox transition.
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+	snapshot := del.Snapshot
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.store.SetOrgStatus(ctx, tx, orgID, types.OrgStatusActive); err != nil {
 			return err

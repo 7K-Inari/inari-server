@@ -10,10 +10,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/testutil"
@@ -366,13 +368,20 @@ func TestFleetReconcilePullRequestPolicy(t *testing.T) {
 
 	seedClusterRow(t, database, ctx, "c2", "org:1", "prod-us", map[string]string{"env": "prod"})
 	reconciler := NewFleetReconciler(e.svc, nil)
-	if err := reconciler.Handle(ctx, &types.OutboxEvent{
-		Payload: json.RawMessage(`{"orgId":"org:1","clusterId":"c2","name":"prod-us"}`),
-	}); err != nil {
+	payload := json.RawMessage(`{"orgId":"org:1","clusterId":"c2","name":"prod-us"}`)
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO outbox(org_id,event_type,payload) VALUES('org:1',$1,$2)`, types.EventClusterRegistered, payload); err != nil {
+		t.Fatal(err)
+	}
+	handler := audit.Named("addons-fleet-reconcile", reconciler)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.git.PRs) != 2 {
-		t.Fatalf("reconcile PRs = %d, want 2 (documented duplicate-PR gap)", len(e.git.PRs))
+		t.Fatalf("reconcile PRs = %d, want 2 after crash redelivery", len(e.git.PRs))
 	}
 	var expanded bool
 	for _, f := range e.git.PRs[1].Files {
@@ -394,6 +403,15 @@ func TestFleetReconcilePullRequestPolicy(t *testing.T) {
 	}
 	if len(e.git.PRs) != 2 {
 		t.Fatalf("redelivery opened a duplicate PR, got %d PRs", len(e.git.PRs))
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.git.PRs) != 2 {
+		t.Fatalf("explicit replay opened a duplicate PR, got %d", len(e.git.PRs))
 	}
 
 	// A real membership/content change gets a distinct PR, which is also

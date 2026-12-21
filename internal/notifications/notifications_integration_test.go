@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/notifications"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
@@ -142,7 +144,12 @@ func TestHandleDeliversAndRecords(t *testing.T) {
 
 	payload, _ := json.Marshal(types.ApprovalPayload{OrgID: "org:1", ApprovalID: "ap-1", ItemID: "postgres"})
 	ev := &types.OutboxEvent{ID: 1, OrgID: "org:1", EventType: types.EventApprovalRequested, Payload: payload}
-	if err := svc.Handle(ctx, ev); err != nil {
+	handler := audit.Named("notifications", svc)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.DispatcherWithOptions(t, database, time.Millisecond, []audit.NamedHandler{handler}, audit.WithWorkerBatch(1))
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if atomic.LoadInt32(&hits) != 1 {

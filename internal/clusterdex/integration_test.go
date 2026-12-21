@@ -10,10 +10,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/clusterregistry"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
@@ -99,10 +101,21 @@ func TestDexPRReplayDoesNotDuplicateAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	event := clusterEvent(t, types.EventClusterRegistered, "c1", "prod-eu")
-	if err := f.reconciler.Handle(ctx, event); err != nil {
+	if _, err := f.svc.db.Pool.Exec(ctx, `INSERT INTO outbox(org_id,event_type,payload) VALUES($1,$2,$3)`, event.OrgID, event.EventType, event.Payload); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.reconciler.Handle(ctx, event); err != nil {
+	handler := audit.Named("clusterdex-reconcile", f.reconciler)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, f.svc.db, handler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, f.svc.db, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.git.PRs) != 1 {

@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
@@ -128,14 +130,26 @@ func TestWebhookIngressEndToEnd(t *testing.T) {
 		t.Errorf("payload = %+v", p)
 	}
 
-	// The finalizer consumes the row as the dispatcher would deliver it.
-	inst := &fakeCompleter{found: true}
+	// The finalizer completes once even after crash-before-outcome and an
+	// explicit replay; later redeliveries find no awaiting row.
+	inst := &fakeCompleter{found: true, once: true}
 	fin := NewMergeFinalizer(inst, &fakeCompleter{}, nil)
-	if err := fin.Handle(ctx, &types.OutboxEvent{OrgID: orgID, EventType: eventType, Payload: payload}); err != nil {
+	handler := audit.Named("git-webhook-finalizer", fin)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
 		t.Fatal(err)
 	}
-	if len(inst.calls) != 1 || inst.calls[0].prURL != p.PRURL || inst.calls[0].mergeSHA != p.MergeSHA {
-		t.Errorf("finalizer calls = %+v", inst.calls)
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if inst.completed != 1 || inst.calls[0].prURL != p.PRURL || inst.calls[0].mergeSHA != p.MergeSHA {
+		t.Errorf("finalizer completions = %d, calls = %+v", inst.completed, inst.calls)
 	}
 }
 

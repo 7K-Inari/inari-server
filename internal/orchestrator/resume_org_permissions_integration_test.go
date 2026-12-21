@@ -137,7 +137,7 @@ func TestApprovalResumeRequiresOrgDeploymentPermission(t *testing.T) {
 			permissions.allowed.Store(true)
 			// The target resolver remains allowed: only the independent org
 			// deployments.create permission is revoked after the request.
-			srv, database, git, queue, _, dispatcher := itServerM3Targets(t, nil, &stubTargetResolver{}, permissions)
+			srv, database, git, queue, _, dispatcher, _ := itServerM3Targets(t, nil, &stubTargetResolver{}, permissions)
 			defer srv.Close()
 			ctx := context.Background()
 			approvalID := gatedResumeApproval(t, operation, srv, database)

@@ -40,12 +40,12 @@ func (p itPolicyChecker) RenderCheck(context.Context, string, ...[]byte) (*types
 
 // itServerM3 is itServer plus the approval-resume dispatcher and an optional
 // policy checker. Returns the services the M3 flows need to drive directly.
-func itServerM3(t *testing.T, checker orchestrator.PolicyChecker) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Dispatcher) {
+func itServerM3(t *testing.T, checker orchestrator.PolicyChecker) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Dispatcher, audit.NamedHandler) {
 	t.Helper()
 	return itServerM3Targets(t, checker, &stubTargetResolver{})
 }
 
-func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets orchestrator.ResourceTargetResolver, resumeAuthz ...authz.Authorizer) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Dispatcher) {
+func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets orchestrator.ResourceTargetResolver, resumeAuthz ...authz.Authorizer) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Dispatcher, audit.NamedHandler) {
 	t.Helper()
 	ctx := context.Background()
 	pg, err := testutil.SharedPostgres(ctx)
@@ -98,15 +98,15 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 	if checker != nil {
 		orchSvc = orchSvc.WithPolicyChecker(checker)
 	}
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond,
-		audit.Named("orchestrator-resume", orchestrator.NewResumeHandler(orchSvc, approvalsSvc, slog.Default())))
+	resumeHandler := audit.Named("orchestrator-resume", orchestrator.NewResumeHandler(orchSvc, approvalsSvc, slog.Default()))
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, resumeHandler)
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	catalog.NewHandler(catalogSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	approvals.NewHandler(approvalsSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}, nil).RegisterRoutes(api)
 	inventory.NewHandler(inventorySvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	orchestrator.NewHandler(orchSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
-	return httptest.NewServer(router), database, fake, queue, approvalsSvc, dispatcher
+	return httptest.NewServer(router), database, fake, queue, approvalsSvc, dispatcher, resumeHandler
 }
 
 // TestApprovalGateResume is the M3 acceptance path: the approval gate blocks
@@ -114,7 +114,7 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 // instance materializes via the outbox-driven resume, and the audit record
 // carries both the system actor and the impersonated virtual user (§5.4).
 func TestApprovalGateResume(t *testing.T) {
-	srv, database, git, queue, _, dispatcher := itServerM3(t, nil)
+	srv, database, git, queue, _, dispatcher, resumeHandler := itServerM3(t, nil)
 	defer srv.Close()
 	ctx := context.Background()
 
@@ -156,13 +156,27 @@ func TestApprovalGateResume(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("approve: %d %s", code, body)
 	}
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, resumeHandler); err != nil {
+		t.Fatalf("crash after deploy side effect: %v", err)
+	}
 	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
-		t.Fatalf("dispatch: %v", err)
+		t.Fatalf("redelivery after crash: %v", err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatalf("explicit replay: %v", err)
 	}
 
-	// The deploy materialized without the caller re-issuing it.
-	if len(queue.cmds) != 1 {
-		t.Fatalf("queued commands after resume = %d, want 1", len(queue.cmds))
+	// The deploy materialized without the caller re-issuing it. Repeated
+	// handler calls carry one stable command key, which the durable queue dedupes.
+	commandKeys := map[string]bool{}
+	for _, cmd := range queue.cmds {
+		commandKeys[cmd.ID+"\x00"+string(cmd.Payload)] = true
+	}
+	if len(queue.cmds) == 0 || len(commandKeys) != 1 {
+		t.Fatalf("queued commands after resume = %+v, want one unique durable key", queue.cmds)
 	}
 	files := git.Files("inari-dev/acme-inari-state", "main")
 	if _, ok := files["clusters/cluster-1/core/web-service/web/instance.yaml"]; !ok {
@@ -186,7 +200,7 @@ func TestApprovalGateResume(t *testing.T) {
 // TestApprovalCancelAndExpiry covers requester cancel, non-requester cancel
 // rejection, and the expiry sweep.
 func TestApprovalCancelAndExpiry(t *testing.T) {
-	srv, database, _, _, approvalsSvc, _ := itServerM3(t, nil)
+	srv, database, _, _, approvalsSvc, _, _ := itServerM3(t, nil)
 	defer srv.Close()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx,
@@ -253,7 +267,7 @@ func TestPolicyPreFlightBlocks(t *testing.T) {
 			Remediation: "use registry.example.com",
 		}},
 	}}
-	srv, _, git, queue, _, _ := itServerM3(t, checker)
+	srv, _, git, queue, _, _, _ := itServerM3(t, checker)
 	defer srv.Close()
 
 	code, body := itReq(t, srv, "POST", "/api/v1/tenants/acme/deploys", "good",

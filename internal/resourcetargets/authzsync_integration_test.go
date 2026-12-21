@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -169,5 +172,43 @@ func TestAuthzSyncConvergesCurrentStateAndReplays(t *testing.T) {
 	}
 	if len(fga.tuples) != 0 {
 		t.Fatalf("stale replay recreated tuples: %+v", fga.tuples)
+	}
+}
+
+func TestAuthzSyncCrashAndExplicitReplayConverge(t *testing.T) {
+	svc, database, _, teamID, _ := serviceFixture(t)
+	ctx := context.Background()
+	fga := newSyncFGA()
+	sync := NewAuthzSync(database, NewStore(), fga)
+	target, err := svc.Create(ctx, "org:store", "user:admin", CreateInput{
+		Name: "deployment", ResourceRef: TargetResourceRef{Kind: ResourceKindCluster, ID: "cluster:store"},
+		Capability: CapabilityDeploymentCluster,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetGrant(ctx, target.OrgID, target.ID, teamID, ActionUse, "user:admin"); err != nil {
+		t.Fatal(err)
+	}
+	handler := audit.Named("resource-target-authz", sync)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	before := len(fga.tuples)
+	if before == 0 {
+		t.Fatal("crash setup did not converge tuples")
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if len(fga.tuples) != before {
+		t.Fatalf("tuples changed across crash/replay: before=%d after=%d", before, len(fga.tuples))
 	}
 }

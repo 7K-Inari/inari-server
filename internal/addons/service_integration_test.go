@@ -343,11 +343,9 @@ func TestFleetReconcileIntegration(t *testing.T) {
 	}
 }
 
-// PR-policy fleet reconcile: the adopt opens a PR instead of committing,
-// so the base branch keeps showing drift and each membership change opens
-// a follow-up PR carrying the expanded fleet. This pins the current
-// behavior as the regression baseline for the planned PR-merge webhook
-// finalizer (documented duplicate-PR gap).
+// PR-policy fleet reconcile: membership changes open content-addressed PRs.
+// Crash/redelivery of unchanged desired state reuses the existing PR rather
+// than opening a duplicate, while genuinely changed content gets a new PR.
 func TestFleetReconcilePullRequestPolicy(t *testing.T) {
 	database, ctx := setupAddonTest(t)
 	e := newEnv(t, database, types.CommitPolicyPullRequest)
@@ -388,17 +386,66 @@ func TestFleetReconcilePullRequestPolicy(t *testing.T) {
 		t.Errorf("reconcile PR must carry the expanded fleet: %+v", e.git.PRs[1].Files)
 	}
 
-	// Redelivery under PR policy is NOT idempotent: drift is measured
-	// against the base branch, which only gains the files at merge time —
-	// every event opens another PR until then. This is the documented
-	// duplicate-PR gap the webhook finalizer will close; the assertion
-	// pins the baseline so the fix flips it deliberately.
+	// Identical redelivery reuses the existing content-addressed PR.
 	if err := reconciler.Handle(ctx, &types.OutboxEvent{
 		Payload: json.RawMessage(`{"orgId":"org:1","clusterId":"c2","name":"prod-us"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if len(e.git.PRs) != 2 {
+		t.Fatalf("redelivery opened a duplicate PR, got %d PRs", len(e.git.PRs))
+	}
+
+	// A real membership/content change gets a distinct PR, which is also
+	// idempotent on crash-before-outcome replay.
+	seedClusterRow(t, database, ctx, "c3", "org:1", "prod-eu-2", map[string]string{"env": "prod"})
+	if err := reconciler.Handle(ctx, &types.OutboxEvent{
+		Payload: json.RawMessage(`{"orgId":"org:1","clusterId":"c3","name":"prod-eu-2"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if len(e.git.PRs) != 3 {
-		t.Errorf("pre-finalizer baseline: redelivery opens another PR, got %d PRs", len(e.git.PRs))
+		t.Fatalf("changed content did not get a distinct PR, got %d", len(e.git.PRs))
+	}
+	if err := reconciler.Handle(ctx, &types.OutboxEvent{
+		Payload: json.RawMessage(`{"orgId":"org:1","clusterId":"c3","name":"prod-eu-2"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.git.PRs) != 3 {
+		t.Fatalf("changed-content replay opened a duplicate PR, got %d", len(e.git.PRs))
+	}
+}
+
+func TestFleetReconcileReturnsDependencyFailures(t *testing.T) {
+	database, ctx := setupAddonTest(t)
+	e := newEnv(t, database, types.CommitPolicyDirect)
+	seedClusterRow(t, database, ctx, "c1", "org:1", "prod-eu", map[string]string{"env": "prod"})
+	if _, err := e.svc.Adopt(ctx, "org:1", "c1", "platform:cert-manager", AdoptInput{
+		Version: "v1.16.1", DeployMode: types.AddonDeployModeApplicationSet,
+		ClusterSelector: map[string]string{"env": "prod"},
+	}, "user:u1"); err != nil {
+		t.Fatal(err)
+	}
+	row, err := e.store.GetClusterAddon(ctx, database.Pool, "org:1", "*", "platform:cert-manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE tenant_git_repos SET repo='missing/repo' WHERE id=$1`, row.RepoID); err != nil {
+		t.Fatal(err)
+	}
+	reconciler := NewFleetReconciler(e.svc, nil)
+	if err := reconciler.Handle(ctx, &types.OutboxEvent{
+		Payload: json.RawMessage(`{"orgId":"org:1","clusterId":"c1","name":"prod-eu"}`),
+	}); err == nil {
+		t.Fatal("dependency failure was acknowledged instead of returned for retry")
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE tenant_git_repos SET repo=$1 WHERE id=$2`, "acme/acme-inari-state", row.RepoID); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconciler.Handle(ctx, &types.OutboxEvent{
+		Payload: json.RawMessage(`{"orgId":"org:1","clusterId":"c1","name":"prod-eu"}`),
+	}); err != nil {
+		t.Fatalf("reconcile did not recover after dependency restoration: %v", err)
 	}
 }

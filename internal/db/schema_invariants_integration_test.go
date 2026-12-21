@@ -117,9 +117,6 @@ func TestTenantIsolationConstraints(t *testing.T) {
 			VALUES ('command-a','cluster-a','test','{}') ON CONFLICT DO NOTHING;
 			INSERT INTO agent_command_credentials (credential_ref,command_id,cluster_id,token_enc,dek_enc,expires_at)
 			VALUES ('cred-bad','command-a','cluster-b','\\x01','\\x02',now()+interval '1 hour')`},
-		{"extension session cross-tenant cluster", `INSERT INTO user_extension_sessions
-			(id,org_id,user_sub,extension,cluster_id,session_token_enc,dek_enc,expires_at)
-			VALUES ('session-bad','org:a','user:a','ext','cluster-b','\\x01','\\x02',now()+interval '1 hour')`},
 		{"resource grant cross-tenant team", `INSERT INTO resource_target_grants (target_id,org_id,team_id,relation)
 			VALUES ('target-a','org:a','` + schemaTeamB + `','view')`},
 		{"rollout target cross-tenant cluster", `INSERT INTO rollout_targets (rollout_id,org_id,cluster_id,stage)

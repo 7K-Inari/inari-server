@@ -888,9 +888,9 @@ CREATE TABLE user_extension_sessions (
     dek_enc           BYTEA NOT NULL,
     expires_at        TIMESTAMPTZ NOT NULL,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (org_id, user_sub, extension, cluster_id),
-    CONSTRAINT user_extension_sessions_cluster_org_fkey FOREIGN KEY (cluster_id, org_id)
-        REFERENCES clusters(id, org_id) ON DELETE CASCADE
+    -- cluster_id is an extension/provider scope key, not necessarily a
+    -- clusters row; extension registration and invocation own validation.
+    UNIQUE (org_id, user_sub, extension, cluster_id)
 );
 
 CREATE TABLE agent_command_credentials (

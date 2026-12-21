@@ -315,7 +315,8 @@ func TestWorkerCrashBeforeOutcomeRedeliversAfterExpiry(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `UPDATE outbox_deliveries SET lease_expires_at=now()-interval '1 second' WHERE outbox_event_id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	survivor := newWorker(t, database, []audit.NamedHandler{recorder.handler("crash-worker", types.EventTenantCreated)})
+	metrics := newRecordingMetrics()
+	survivor := newWorker(t, database, []audit.NamedHandler{recorder.handler("crash-worker", types.EventTenantCreated)}, audit.WithWorkerMetrics(metrics))
 	if _, err := survivor.DeliverOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +329,9 @@ func TestWorkerCrashBeforeOutcomeRedeliversAfterExpiry(t *testing.T) {
 	}
 	if status != "delivered" {
 		t.Fatalf("status = %s, want delivered", status)
+	}
+	if metrics.retries["crash-worker/claim_expired"] != 1 {
+		t.Fatalf("claim-expiry metrics = %+v", metrics.retries)
 	}
 }
 

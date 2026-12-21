@@ -112,6 +112,86 @@ func TestReplayValidationAndDeadLetter(t *testing.T) {
 	}
 }
 
+type recordingMetrics struct {
+	outcomes  map[string]int
+	retries   map[string]int
+	backlogs  map[string]audit.BacklogSnapshot
+	replay    map[string]int
+	retention map[string]int
+}
+
+func newRecordingMetrics() *recordingMetrics {
+	return &recordingMetrics{
+		outcomes: map[string]int{}, retries: map[string]int{}, backlogs: map[string]audit.BacklogSnapshot{},
+		replay: map[string]int{}, retention: map[string]int{},
+	}
+}
+func (m *recordingMetrics) RecordDelivery(_ context.Context, handler string, outcome audit.DeliveryOutcome, _ time.Duration) {
+	m.outcomes[handler+"/"+string(outcome)]++
+}
+func (m *recordingMetrics) RecordRetry(_ context.Context, handler string, reason audit.RetryReason) {
+	m.retries[handler+"/"+string(reason)]++
+}
+func (m *recordingMetrics) RecordBacklog(_ context.Context, handler string, snapshot audit.BacklogSnapshot) {
+	m.backlogs[handler] = snapshot
+}
+func (m *recordingMetrics) RecordReplay(_ context.Context, handler, result string, count int) {
+	m.replay[handler+"/"+result] += count
+}
+func (m *recordingMetrics) RecordRetention(_ context.Context, result string, count int) {
+	m.retention[result] += count
+}
+
+func TestWorkerModuleMetrics(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	metrics := newRecordingMetrics()
+	recorder := &workerRecorder{}
+	recorder.fn = func(context.Context, *types.OutboxEvent) error {
+		if recorder.count() == 1 {
+			return errors.New("temporary")
+		}
+		return nil
+	}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("metric-worker", types.EventTenantCreated)},
+		audit.WithWorkerMetrics(metrics), audit.WithJitterSource(func() float64 { return 0 }))
+	id := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "metrics"})
+	for i := 0; i < 2; i++ {
+		if _, err := worker.DeliverOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if metrics.outcomes["metric-worker/retry"] != 1 || metrics.outcomes["metric-worker/delivered"] != 1 || metrics.retries["metric-worker/handler_error"] != 1 {
+		t.Fatalf("delivery metrics = %+v retries=%+v", metrics.outcomes, metrics.retries)
+	}
+	if metrics.backlogs["metric-worker"].Backlog != 0 {
+		t.Fatalf("backlog after recovery = %+v", metrics.backlogs["metric-worker"])
+	}
+	if _, err := worker.Replay(ctx, audit.ReplayRequest{EventIDs: []int64{id}, Limit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.DeliverOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if metrics.replay["metric-worker/requeued"] != 1 {
+		t.Fatalf("replay metrics = %+v", metrics.replay)
+	}
+
+	poison := &workerRecorder{fn: func(context.Context, *types.OutboxEvent) error { return audit.Permanent(errors.New("poison")) }}
+	deadWorker := newWorker(t, database, []audit.NamedHandler{poison.handler("metric-dead-worker", types.EventTeamCreated)}, audit.WithWorkerMetrics(metrics))
+	appendWorkerEvent(t, ctx, database, types.EventTeamCreated, map[string]string{"event": "dead"})
+	if _, err := deadWorker.DeliverOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if metrics.outcomes["metric-dead-worker/dead_letter"] != 1 || metrics.backlogs["metric-dead-worker"].DeadLetters != 1 {
+		t.Fatalf("dead-letter metrics = %+v backlog=%+v", metrics.outcomes, metrics.backlogs["metric-dead-worker"])
+	}
+	result, err := worker.Prune(ctx, audit.RetentionPolicy{Before: time.Now().Add(time.Hour), Batch: 10})
+	if err != nil || result.Deleted != 2 || metrics.retention["deleted"] != 2 {
+		t.Fatalf("retention result = %+v err=%v metrics=%+v", result, err, metrics.retention)
+	}
+}
+
 func TestRetentionPreservesActiveAndDeletesTerminalAtomically(t *testing.T) {
 	ctx := context.Background()
 	database := workerDB(t)

@@ -4,8 +4,11 @@ package audit_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -59,6 +62,52 @@ func TestWorkerRunWakesOnNotification(t *testing.T) {
 	waitWorkerCalls(t, recorder, 1)
 	cancel()
 	<-done
+}
+
+func TestWorkerListenerReconnectsAfterTermination(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("reconnect-worker", types.EventTenantCreated)})
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		worker.Run(runCtx)
+		close(done)
+	}()
+	appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "before"})
+	waitWorkerCalls(t, recorder, 1)
+	var listenerPID int
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := database.Pool.QueryRow(ctx, `SELECT pid FROM pg_stat_activity
+			WHERE query='LISTEN inari_outbox_events' AND pid<>pg_backend_pid() LIMIT 1`).Scan(&listenerPID)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("LISTEN connection was not established")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var terminated bool
+	if err := database.Pool.QueryRow(ctx, `SELECT pg_terminate_backend($1)`, listenerPID).Scan(&terminated); err != nil {
+		t.Fatal(err)
+	}
+	if !terminated {
+		t.Fatal("listener backend was not terminated")
+	}
+	appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "after"})
+	waitWorkerCalls(t, recorder, 2)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop after listener reconnect")
+	}
 }
 
 func TestWorkerRenewsLongHandlerClaim(t *testing.T) {

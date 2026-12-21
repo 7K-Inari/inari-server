@@ -17,6 +17,7 @@ type Claim struct {
 	HandlerName    string
 	Token          string
 	Attempts       int
+	Recovered      bool
 	LeaseExpiresAt time.Time
 }
 
@@ -64,7 +65,7 @@ func (s *DeliveryStore) Claim(ctx context.Context, handler, leasedBy string, bat
 		return nil, fmt.Errorf("outbox: claim batch and lease must be positive")
 	}
 	rows, err := s.database.Pool.Query(ctx, `WITH candidates AS (
-		SELECT d.outbox_event_id,d.handler_name
+		SELECT d.outbox_event_id,d.handler_name,(d.status='claimed') AS was_claimed
 		FROM outbox_deliveries d
 		JOIN outbox o ON o.id=d.outbox_event_id
 		WHERE d.handler_name=$1 AND (
@@ -81,9 +82,9 @@ func (s *DeliveryStore) Claim(ctx context.Context, handler, leasedBy string, bat
 		    completed_at=NULL,updated_at=now()
 		FROM candidates c
 		WHERE d.outbox_event_id=c.outbox_event_id AND d.handler_name=c.handler_name
-		RETURNING d.outbox_event_id,d.handler_name,d.attempts,d.claim_token,d.lease_expires_at
+		RETURNING d.outbox_event_id,d.handler_name,d.attempts,d.claim_token,d.lease_expires_at,c.was_claimed
 	)
-	SELECT c.outbox_event_id,c.handler_name,c.attempts,c.claim_token,c.lease_expires_at,
+	SELECT c.outbox_event_id,c.handler_name,c.attempts,c.claim_token,c.lease_expires_at,c.was_claimed,
 	       o.org_id,o.event_type,o.payload,o.occurred_at
 	FROM claimed c JOIN outbox o ON o.id=c.outbox_event_id
 	ORDER BY c.outbox_event_id`, handler, batch, leasedBy, lease.Seconds())
@@ -96,7 +97,7 @@ func (s *DeliveryStore) Claim(ctx context.Context, handler, leasedBy string, bat
 		var claim Claim
 		var token uuid.UUID
 		if err := rows.Scan(&claim.Event.ID, &claim.HandlerName, &claim.Attempts, &token,
-			&claim.LeaseExpiresAt, &claim.Event.OrgID, &claim.Event.EventType,
+			&claim.LeaseExpiresAt, &claim.Recovered, &claim.Event.OrgID, &claim.Event.EventType,
 			&claim.Event.Payload, &claim.Event.OccurredAt); err != nil {
 			return nil, fmt.Errorf("outbox: scan claim %s: %w", handler, err)
 		}

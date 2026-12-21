@@ -184,6 +184,9 @@ func (w *Worker) deliverHandler(ctx context.Context, handler NamedHandler) (int,
 	}
 	processed := 0
 	for _, claim := range claims {
+		if claim.Recovered {
+			w.metrics.RecordRetry(ctx, handler.Name(), RetryClaimExpired)
+		}
 		if err := w.handleClaim(ctx, handler, claim); err != nil {
 			return processed, err
 		}

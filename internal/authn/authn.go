@@ -133,7 +133,7 @@ func validateAccessTokenLifetime(claims Claims) error {
 	if claims.IssuedAt == nil || claims.ExpiresAt == nil {
 		return errors.New("authn: token iat and exp are required")
 	}
-	lifetime := claims.ExpiresAt.Time.Sub(claims.IssuedAt.Time)
+	lifetime := claims.ExpiresAt.Sub(claims.IssuedAt.Time)
 	if lifetime <= 0 || lifetime > maxAccessTokenLifetime {
 		return fmt.Errorf("authn: token lifetime must be between 1 and %d seconds", int(maxAccessTokenLifetime/time.Second))
 	}

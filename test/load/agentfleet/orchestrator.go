@@ -130,7 +130,9 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
 		if err != nil {
 			manifest.Scenarios = o.results
 			manifest.Cleanup = o.cleanup(context.Background())
-			_ = o.writeManifest(manifest)
+			if writeErr := o.writeManifest(manifest); writeErr != nil {
+				return errors.Join(err, writeErr)
+			}
 			return err
 		}
 	}
@@ -139,8 +141,11 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
 	manifest.Scenarios = o.results
 	manifest.Cleanup = o.cleanup(context.Background())
 	if !manifest.Cleanup.Complete() {
-		_ = o.writeManifest(manifest)
-		return errors.New("agentfleet: cleanup/restoration is incomplete")
+		cleanupErr := errors.New("agentfleet: cleanup/restoration is incomplete")
+		if writeErr := o.writeManifest(manifest); writeErr != nil {
+			return errors.Join(cleanupErr, writeErr)
+		}
+		return cleanupErr
 	}
 	return o.writeManifest(manifest)
 }

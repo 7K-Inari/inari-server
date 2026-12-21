@@ -56,6 +56,20 @@ func TestShutdownWithDrainWaitsBeforeClosing(t *testing.T) {
 	}
 }
 
+func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	if !strings.Contains(source, "buildOutboxHandlers(outboxHandlerDeps{") {
+		t.Fatal("main does not use the canonical outbox handler builder")
+	}
+	if strings.Contains(source, "[]audit.NamedHandler{") {
+		t.Fatal("main still owns a separate handler literal")
+	}
+}
+
 func TestGatewayLifecycleComposition(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {

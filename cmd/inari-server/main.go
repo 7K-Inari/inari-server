@@ -57,7 +57,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/platformresources"
 	"github.com/7K-Inari/inari-server/internal/policyservice"
-	"github.com/7K-Inari/inari-server/internal/rbacmaterialize"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
 	"github.com/7K-Inari/inari-server/internal/restsurface"
 	"github.com/7K-Inari/inari-server/internal/scaffold"
@@ -1018,41 +1017,15 @@ func run() error {
 	// per-handler delivery state. Constructed after every handler exists so the
 	// worker set is never mutated while Run loops.
 	worker, err := audit.NewWorker(ctx, database, cfg.OutboxPollInterval,
-		[]audit.NamedHandler{
-			audit.Named("authz-tuple-writer", authz.NewTupleWriter(fgaInvalidating)),
-			audit.Named("resource-target-authz", resourceTargetAuthz),
-			audit.Named("notifications", notificationsSvc),
-			audit.Named("orchestrator-resume", orchestrator.NewResumeHandler(orchestratorSvc, approvalsSvc, log)),
-			audit.Named("policy-distribute", policyservice.NewDistributeHandler(policySvc, log)),
-			audit.Named("tzf-resume", tenantzonefactory.NewResumeHandler(tzfSvc, approvalsSvc, log)),
-			audit.Named("tenant-deletion-resume", tenancy.NewDeletionResumeHandler(svc, tenantDeleter, approvalsSvc, log)),
-			audit.Named("fleet-resume", fleetmanager.NewResumeHandler(fleetSvc, approvalsSvc, log)),
-			audit.Named("scaffold-resume", scaffold.NewResumeHandler(scaffoldSvc, approvalsSvc, log)),
-			// Feature C decision 8: cluster register/delete events
-			// re-render managed ApplicationSet addons whose server-side
-			// selector membership changed.
-			audit.Named("addons-fleet-reconcile", addons.NewFleetReconciler(addonsSvc, log)),
-			// Operator sunset Phase 2 (D5): cluster register/label-change/
-			// delete + team/RBAC events re-render the Dex fan-out.
-			audit.Named("clusterdex-reconcile", clusterdex.NewReconciler(clusterDexSvc, flagResolver, log)),
-			// M4: normalized git webhook events (git.webhook.pr_merged) —
-			// completes the ArgoCD registration that pull_request-policy
-			// deploys/addons deferred until the PR merged.
-			audit.Named("git-webhook-finalizer", gitwebhook.NewMergeFinalizer(orchestratorSvc, addonsSvc, log)),
-			// RBAC mapping materialization (plan §7.1): renders the tenant's
-			// anchor ClusterRoles + Keycloak-group bindings into the tenant
-			// state repo on rbac.mappings.updated / tenant & team lifecycle
-			// events; the tenant-local ArgoCD syncs them into the cluster.
-			audit.Named("rbac-materialize", func() *rbacmaterialize.Handler {
-				h := rbacmaterialize.NewHandler(svc, gitprovider.PerRepo{R: git}, log).
-					WithStateRepoOrg(cfg.GitStateRepoOrg).
-					WithGitRepos(rbacmaterialize.NewInventoryGitRepos(database, inventory.NewStore()))
-				if cfg.RBACTeamRepoWrites {
-					h = h.WithTeamRepoWrites()
-				}
-				return h
-			}()),
-		},
+		buildOutboxHandlers(outboxHandlerDeps{
+			fga: fgaInvalidating, resourceTargets: resourceTargetAuthz,
+			notifications: notificationsSvc, orchestrator: orchestratorSvc,
+			approvals: approvalsSvc, policy: policySvc, tzf: tzfSvc,
+			tenants: svc, tenantDeleter: tenantDeleter, fleet: fleetSvc,
+			scaffold: scaffoldSvc, addons: addonsSvc, clusterDex: clusterDexSvc,
+			flags: flagResolver, git: git, database: database,
+			gitStateRepoOrg: cfg.GitStateRepoOrg, rbacTeamRepoWrite: cfg.RBACTeamRepoWrites, log: log,
+		}),
 		audit.WithWorkerBatch(cfg.OutboxWorkerBatch),
 		audit.WithWorkerLease(cfg.OutboxClaimLease),
 		audit.WithWorkerListener(cfg.OutboxListenerEnabled),

@@ -72,7 +72,7 @@ func setup(t *testing.T) (*db.DB, *tenancy.Service, *gitprovider.Fake, *audit.Di
 }
 
 func TestMaterializesOnTenantAndMappingLifecycle(t *testing.T) {
-	_, svc, git, disp, ctx := setup(t)
+	database, svc, git, disp, ctx := setup(t)
 
 	_, teams, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
 	if err != nil {
@@ -80,6 +80,10 @@ func TestMaterializesOnTenantAndMappingLifecycle(t *testing.T) {
 	}
 	if len(teams) == 0 {
 		t.Fatal("expected seeded default teams")
+	}
+	crashHandler := audit.Named("rbac-materialize", rbacmaterialize.NewHandler(svc, git, nil))
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, crashHandler); err != nil {
+		t.Fatal(err)
 	}
 	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
@@ -138,8 +142,11 @@ func TestMaterializesOnTenantAndMappingLifecycle(t *testing.T) {
 		t.Errorf("stale pre-flip binding %s still rendered:\n%s", oldBinding, updated)
 	}
 
-	// Idempotency: redispatching with no changes must not alter content.
+	// Idempotency: explicitly replaying every retained event must not alter content.
 	before := git.Files("acme-inari-state", "main")
+	if _, err := disp.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
 	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}

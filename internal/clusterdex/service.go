@@ -257,11 +257,14 @@ func (s *Service) reconcileRepo(ctx context.Context, orgID string, repo *types.T
 		}
 	}
 
+	reused := false
 	if len(changed) > 0 {
 		message := fmt.Sprintf("clusterdex: sync dex fan-out (%d files)", len(changed))
-		if _, err := commitPerPolicy(ctx, provider, repo, message, changed); err != nil {
+		result, err := commitPerPolicy(ctx, provider, repo, message, changed)
+		if err != nil {
 			return fmt.Errorf("commit: %w", err)
 		}
+		reused = result != nil && result.Reused
 	}
 	// Deletions ride direct commits only (the PR path cannot express them);
 	// a stale overlay is harmless — no appset element references it.
@@ -270,8 +273,14 @@ func (s *Service) reconcileRepo(ctx context.Context, orgID string, repo *types.T
 			return fmt.Errorf("delete stale overlays: %w", err)
 		}
 	}
-	if len(changed) > 0 || len(deletions) > 0 {
-		s.recordAudit(ctx, orgID, repo, len(members), len(changed), len(deletions))
+	wroteChanges := len(changed) > 0 && !reused
+	deletedDirect := len(deletions) > 0 && repo.CommitPolicy != types.CommitPolicyPullRequest
+	if wroteChanges || deletedDirect {
+		deletedCount := 0
+		if deletedDirect {
+			deletedCount = len(deletions)
+		}
+		s.recordAudit(ctx, orgID, repo, len(members), len(changed), deletedCount)
 	}
 
 	// Delivery gate: deliver only when the repo's committed state matches

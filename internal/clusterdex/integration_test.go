@@ -10,10 +10,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/clusterregistry"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
@@ -90,6 +92,58 @@ func (a repoStoreAdapter) GetDefaultGitRepo(ctx context.Context, orgID string) (
 func clusterEvent(t *testing.T, eventType, clusterID, name string) *types.OutboxEvent {
 	t.Helper()
 	return outboxEvent(t, "org:1", eventType, types.ClusterPayload{OrgID: "org:1", ClusterID: clusterID, Name: name})
+}
+
+func TestDexPRReplayDoesNotDuplicateAudit(t *testing.T) {
+	f := newIT(t)
+	ctx := context.Background()
+	if _, err := f.svc.db.Pool.Exec(ctx, `UPDATE tenant_git_repos SET commit_policy='pull_request' WHERE id='repo-1'`); err != nil {
+		t.Fatal(err)
+	}
+	// PR policy cannot delete stale overlays. Their continued presence must
+	// not turn an otherwise reused PR into another rendered audit record.
+	if _, err := f.git.CommitFiles(ctx, "acme/acme-inari-state", "main", []gitprovider.File{
+		{Path: dexOverlayPath("stale"), Content: []byte("stale")},
+		{Path: argoConfigOverlayPath("stale"), Content: []byte("stale")},
+	}, "seed stale overlays"); err != nil {
+		t.Fatal(err)
+	}
+	event := clusterEvent(t, types.EventClusterDeleted, "stale", "stale")
+	if _, err := f.svc.db.Pool.Exec(ctx, `INSERT INTO outbox(org_id,event_type,payload) VALUES($1,$2,$3)`, event.OrgID, event.EventType, event.Payload); err != nil {
+		t.Fatal(err)
+	}
+	handler := audit.Named("clusterdex-reconcile", f.reconciler)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, f.svc.db, handler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, f.svc.db, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.git.PRs) != 1 {
+		t.Fatalf("PRs = %d, want one reused PR", len(f.git.PRs))
+	}
+	var audits int
+	if err := f.svc.db.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action='clusterdex.rendered'`).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 {
+		t.Fatalf("render audits = %d, want 1 after replay", audits)
+	}
+	var filesDeleted int
+	if err := f.svc.db.Pool.QueryRow(ctx, `SELECT (payload->>'filesDeleted')::int FROM audit_events
+		WHERE action='clusterdex.rendered'`).Scan(&filesDeleted); err != nil {
+		t.Fatal(err)
+	}
+	if filesDeleted != 0 {
+		t.Fatalf("PR audit reported %d deleted files; PR policy performed no deletion", filesDeleted)
+	}
 }
 
 func TestDexFanoutEndToEnd(t *testing.T) {

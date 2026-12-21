@@ -1,0 +1,219 @@
+//go:build integration
+
+package audit_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/types"
+)
+
+func waitWorkerCalls(t *testing.T, recorder *workerRecorder, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if recorder.count() >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("handler calls = %d, want at least %d", recorder.count(), want)
+}
+
+func TestWorkerRunUsesPollingWithoutListener(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("poll-run-worker", types.EventTenantCreated)}, audit.WithWorkerListener(false), audit.WithWorkerPollInterval(20*time.Millisecond))
+	appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"mode": "poll"})
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		worker.Run(runCtx)
+		close(done)
+	}()
+	waitWorkerCalls(t, recorder, 1)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop")
+	}
+}
+
+func TestWorkerRunWakesOnNotification(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("notify-run-worker", types.EventTenantCreated)})
+	appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"mode": "notify"})
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		worker.Run(runCtx)
+		close(done)
+	}()
+	waitWorkerCalls(t, recorder, 1)
+	cancel()
+	<-done
+}
+
+func TestWorkerListenerReconnectsAfterTermination(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("reconnect-worker", types.EventTenantCreated)})
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		worker.Run(runCtx)
+		close(done)
+	}()
+	appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "before"})
+	waitWorkerCalls(t, recorder, 1)
+	var listenerPID int
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := database.Pool.QueryRow(ctx, `SELECT pid FROM pg_stat_activity
+			WHERE query='LISTEN inari_outbox_events' AND pid<>pg_backend_pid() LIMIT 1`).Scan(&listenerPID)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("LISTEN connection was not established")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var terminated bool
+	if err := database.Pool.QueryRow(ctx, `SELECT pg_terminate_backend($1)`, listenerPID).Scan(&terminated); err != nil {
+		t.Fatal(err)
+	}
+	if !terminated {
+		t.Fatal("listener backend was not terminated")
+	}
+	appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "after"})
+	waitWorkerCalls(t, recorder, 2)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop after listener reconnect")
+	}
+}
+
+func TestWorkerRenewsLongHandlerClaim(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	recorder := &workerRecorder{fn: func(context.Context, *types.OutboxEvent) error {
+		close(started)
+		<-release
+		return nil
+	}}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("renew-run-worker", types.EventTenantCreated)}, audit.WithWorkerLease(120*time.Millisecond))
+	id := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"mode": "renew"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := worker.DeliverOnce(ctx)
+		done <- err
+	}()
+	<-started
+	time.Sleep(350 * time.Millisecond)
+	competitor := newWorker(t, database, []audit.NamedHandler{recorder.handler("renew-run-worker", types.EventTenantCreated)})
+	if n, err := competitor.DeliverOnce(ctx); err != nil || n != 0 {
+		t.Fatalf("competitor claimed renewed delivery: n=%d err=%v", n, err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	if err := database.Pool.QueryRow(ctx, `SELECT attempts FROM outbox_deliveries WHERE outbox_event_id=$1`, id).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
+
+func TestWorkerRenewsAllOutstandingBatchClaims(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{}
+	recorder.fn = func(context.Context, *types.OutboxEvent) error {
+		if recorder.count() == 1 {
+			time.Sleep(350 * time.Millisecond)
+		}
+		return nil
+	}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("batch-renewal-worker", types.EventTenantCreated)},
+		audit.WithWorkerBatch(2), audit.WithWorkerLease(120*time.Millisecond), audit.WithWorkerListener(false))
+	first := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "first"})
+	second := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "second"})
+	if n, err := worker.DeliverOnce(ctx); err != nil || n != 2 {
+		t.Fatalf("batch delivery n=%d err=%v, want two delivered claims", n, err)
+	}
+	rows, err := database.Pool.Query(ctx, `SELECT outbox_event_id,status,attempts FROM outbox_deliveries
+		WHERE outbox_event_id=ANY($1::bigint[]) ORDER BY outbox_event_id`, []int64{first, second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var status string
+		var attempts int
+		if err := rows.Scan(&id, &status, &attempts); err != nil {
+			t.Fatal(err)
+		}
+		if status != "delivered" || attempts != 1 {
+			t.Errorf("claim %d has status=%s attempts=%d, want delivered/1", id, status, attempts)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkerRunCancellationReleasesClaim(t *testing.T) {
+	ctx := context.Background()
+	database := workerDB(t)
+	started := make(chan struct{})
+	recorder := &workerRecorder{fn: func(ctx context.Context, _ *types.OutboxEvent) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("shutdown-worker", types.EventTenantCreated)}, audit.WithWorkerListener(false))
+	appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"mode": "shutdown"})
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		worker.Run(runCtx)
+		close(done)
+	}()
+	<-started
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop after handler cancellation")
+	}
+	var status string
+	if err := database.Pool.QueryRow(ctx, `SELECT status FROM outbox_deliveries WHERE handler_name='shutdown-worker'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "retry" {
+		t.Fatalf("status = %s, want retry", status)
+	}
+}

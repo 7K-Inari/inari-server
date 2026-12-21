@@ -521,9 +521,11 @@ func (d *Deleter) stepRevokeClusters(ctx context.Context, del *types.TenantDelet
 }
 
 // stepArchiveAudit moves the org's audit rows to audit_archive and purges
-// its outbox rows (published and pending) so the dispatcher never replays
-// events for a dead org. The GUC gate keeps audit_events append-only for
-// everyone else; pgx SET LOCAL is transaction-scoped, so pooling is safe.
+// prior outbox history except the active decommission's approval trigger, whose
+// delivery state drives automatic retry and terminal replay safety. The final
+// tenant.deleted event is appended by the later delete_org_row step and follows
+// normal retention together with the delivered trigger. The GUC gate
+// keeps audit_events append-only for everyone else; SET LOCAL is TX-scoped.
 func (d *Deleter) stepArchiveAudit(ctx context.Context, del *types.TenantDeletion) error {
 	return d.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL audit.allow_delete = 'on'`); err != nil {
@@ -537,13 +539,13 @@ func (d *Deleter) stepArchiveAudit(ctx context.Context, del *types.TenantDeletio
 		if _, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE org_id = $1`, del.OrgID); err != nil {
 			return err
 		}
-		// Only published rows: this step usually runs inside the dispatcher's
-		// own batch transaction (driven by the org's approval.decided event),
-		// which still holds FOR-UPDATE locks on its unpublished rows — deleting
-		// those self-locks the runner and stalls the teardown at this step
-		// (live finding, 2026-09-13). Leftover pending rows for the dead org
-		// fail their handlers and dead-letter out instead.
-		if _, err := tx.Exec(ctx, `DELETE FROM outbox WHERE org_id = $1 AND published_at IS NOT NULL`, del.OrgID); err != nil {
+		// Purge prior org history, but retain the approval trigger for this
+		// deletion. Its delivery row is the durable automatic retry if FGA or
+		// Keycloak fails after this transaction. Terminal completion is proven
+		// by the approval-matched tenant.deleted audit written in the last step.
+		if _, err := tx.Exec(ctx, `DELETE FROM outbox
+			WHERE org_id=$1 AND (event_type<>$2 OR payload->>'approvalId' IS DISTINCT FROM $3)`,
+			del.OrgID, types.EventApprovalDecided, del.ApprovalID); err != nil {
 			return err
 		}
 		return d.markDone(ctx, tx, del.OrgID, "archive_audit")
@@ -608,7 +610,8 @@ func (d *Deleter) stepDeleteOrgRow(ctx context.Context, del *types.TenantDeletio
 		if err := d.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: del.OrgID, Actor: "system:tenant-deletion", Action: "tenant.deleted",
 			ObjectType: "organization", ObjectID: del.OrgID,
-			Payload: []byte(fmt.Sprintf(`{"requestedBy":%q,"force":%t}`, del.RequestedBy, del.Force)),
+			Payload: []byte(fmt.Sprintf(`{"requestedBy":%q,"force":%t,"approvalId":%q}`,
+				del.RequestedBy, del.Force, del.ApprovalID)),
 		}); err != nil {
 			return err
 		}
@@ -657,10 +660,16 @@ func (s *Service) abortDeletion(ctx context.Context, orgID, approvalID string) e
 // tuple writer re-seeds the FGA tuples swept at request time (without it
 // the org comes back active but every org-scoped FGA check keeps failing).
 func (s *Service) restoreOrg(ctx context.Context, orgID, approvalID, action string) error {
-	var snapshot json.RawMessage
-	if del, err := s.store.GetTenantDeletion(ctx, s.db.Pool, orgID); err == nil {
-		snapshot = del.Snapshot
+	del, err := s.store.GetTenantDeletion(ctx, s.db.Pool, orgID)
+	if errors.Is(err, ErrDeletionNotFound) {
+		// A duplicate approval decision after the successful restore is a
+		// no-op, not another denial/cancel audit and outbox transition.
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+	snapshot := del.Snapshot
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.store.SetOrgStatus(ctx, tx, orgID, types.OrgStatusActive); err != nil {
 			return err

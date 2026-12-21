@@ -17,6 +17,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/catalog"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -123,7 +124,18 @@ func TestApprovalGatedRunResumesOnApproval(t *testing.T) {
 	if _, err := ap.Decide(ctx, "org:acme", approvalID, "admin-1", true, "lgtm"); err != nil {
 		t.Fatal(err)
 	}
-	if err := resume.Handle(ctx, decidedEvent(t, "org:acme", approvalID, types.ApprovalStateApproved)); err != nil {
+	handler := audit.Named("scaffold-resume", resume)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, f.db, handler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, f.db, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err = f.svc.GetRun(ctx, "org:acme", run.ID)
@@ -136,6 +148,13 @@ func TestApprovalGatedRunResumesOnApproval(t *testing.T) {
 	// The hold marker is kept so the resumed run never re-requests.
 	if outputValue(got.Outputs, approvalHoldKey) != approvalID {
 		t.Fatalf("approval marker lost: %s", got.Outputs)
+	}
+	var resumeAudits int
+	if err := f.db.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action='scaffold.run_resumed' AND object_id=$1`, run.ID).Scan(&resumeAudits); err != nil {
+		t.Fatal(err)
+	}
+	if resumeAudits != 1 {
+		t.Fatalf("resume audit rows = %d, want 1 after crash and explicit replay", resumeAudits)
 	}
 
 	f.svc.reconcileOnce(ctx, time.Minute)

@@ -1217,16 +1217,18 @@ func (s *Service) RerenderFleetAddons(ctx context.Context, orgID string) error {
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for _, row := range rows {
 		if row.DeployMode != types.AddonDeployModeApplicationSet || row.State != types.AddonStateManaged {
 			continue
 		}
 		if err := s.rerenderFleetAddon(ctx, row); err != nil {
-			// One bad row must not starve the others; the outbox redelivers.
-			slog.Warn("addons: fleet re-render", "addon", row.ID, "error", err)
+			// Attempt every row, then force a worker retry instead of falsely
+			// acknowledging a partial dependency outage as delivered.
+			failures = append(failures, fmt.Errorf("addon %s: %w", row.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // rerenderFleetAddon re-renders one fleet addon's ApplicationSet and commits

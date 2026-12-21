@@ -94,6 +94,36 @@ func TestHandlerCommitsRenderedRBAC(t *testing.T) {
 	}
 }
 
+type countingGit struct {
+	*gitprovider.Fake
+	commits int
+}
+
+func (g *countingGit) CommitFiles(ctx context.Context, repo, branch string, files []gitprovider.File, message string) (*gitprovider.Result, error) {
+	g.commits++
+	return g.Fake.CommitFiles(ctx, repo, branch, files, message)
+}
+
+func TestHandlerDirectReplayDoesNotCommitUnchangedContent(t *testing.T) {
+	git := &countingGit{Fake: gitprovider.NewFake()}
+	h := NewHandler(&fakeTenancy{
+		org: &types.Organization{ID: "org:1", Slug: "acme", Status: "active"},
+	}, git, nil)
+	event := event(t, types.EventRBACMappingsUpdated, types.RBACMappingsPayload{OrgID: "org:1"})
+	if err := h.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if git.commits != 1 {
+		t.Fatalf("initial commits = %d, want 1", git.commits)
+	}
+	if err := h.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if git.commits != 1 {
+		t.Fatalf("unchanged replay commits = %d, want 1", git.commits)
+	}
+}
+
 func TestHandlerRespectsExistingRootApp(t *testing.T) {
 	git := gitprovider.NewFake()
 	if _, err := git.EnsureRepo(context.Background(), "acme-inari-state"); err != nil {
@@ -186,12 +216,15 @@ func TestHandlerPullRequestPolicy(t *testing.T) {
 		ID: "r1", OrgID: "org:1", Name: "baseline", Repo: "acme-inari-state",
 		Scope: types.GitRepoScopePlatform, CommitPolicy: types.CommitPolicyPullRequest, BaseBranch: "main", IsDefault: true,
 	}})
-	if err := h.Handle(context.Background(), event(t, types.EventRBACMappingsUpdated,
-		types.RBACMappingsPayload{OrgID: "org:1"})); err != nil {
+	event := event(t, types.EventRBACMappingsUpdated, types.RBACMappingsPayload{OrgID: "org:1"})
+	if err := h.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Handle(context.Background(), event); err != nil {
 		t.Fatal(err)
 	}
 	if len(git.PRs) != 1 {
-		t.Fatalf("expected 1 PR, got %d", len(git.PRs))
+		t.Fatalf("expected 1 reused PR, got %d", len(git.PRs))
 	}
 	if files := git.Files("acme-inari-state", "main"); len(files) != 0 {
 		t.Errorf("PR policy must not commit directly: %v", keys(files))

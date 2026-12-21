@@ -46,6 +46,11 @@ func (c *itClusters) GetCluster(_ context.Context, id string) (*types.Cluster, e
 type itQueue struct{ cmds []types.AgentCommand }
 
 func (q *itQueue) Enqueue(_ context.Context, cmd *types.AgentCommand) error {
+	for _, existing := range q.cmds {
+		if existing.ID == cmd.ID {
+			return nil
+		}
+	}
 	q.cmds = append(q.cmds, *cmd)
 	return nil
 }
@@ -302,8 +307,8 @@ func TestAssignDistributesApplyBundle(t *testing.T) {
 
 	// Distribution is outbox-driven: Assign commits the assignment + event,
 	// the dispatcher fan-out enqueues ApplyBundle commands.
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond,
-		audit.Named("policy-distribute", policyservice.NewDistributeHandler(svc, slog.Default())))
+	handler := audit.Named("policy-distribute", policyservice.NewDistributeHandler(svc, slog.Default()))
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
 
 	manifests := json.RawMessage(`[{"apiVersion":"kyverno.io/v1","kind":"ClusterPolicy","metadata":{"name":"require-labels"}}]`)
 	pack, err := svc.CreatePolicyPack(ctx, "user-1", "org:1", "baseline", types.PolicyPackEngineKyverno, "", "1.0.0", nil, manifests)
@@ -318,8 +323,17 @@ func TestAssignDistributesApplyBundle(t *testing.T) {
 	if a.State != "active" {
 		t.Fatalf("assignment = %+v", a)
 	}
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+		t.Fatalf("crash after command side effect: %v", err)
+	}
 	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatalf("redelivery after crash: %v", err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 10); err != nil {
 		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatalf("explicit replay: %v", err)
 	}
 
 	if len(queue.cmds) != 1 {
@@ -356,8 +370,8 @@ func TestAssignDistributesApplyBundle(t *testing.T) {
 	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
-	if len(queue.cmds) != 2 {
-		t.Fatalf("commands = %d, want 2 (cluster:1 via set)", len(queue.cmds))
+	if len(queue.cmds) != 1 {
+		t.Fatalf("commands = %d, want the same deterministic command to remain deduplicated", len(queue.cmds))
 	}
 }
 

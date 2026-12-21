@@ -105,7 +105,7 @@ type qaDeploymentEnvironment struct {
 func newQADeploymentEnvironment(t *testing.T) *qaDeploymentEnvironment {
 	t.Helper()
 	lazy := &qaLazyTargetResolver{}
-	srv, database, git, queue, _, dispatcher := itServerM3Targets(t, nil, lazy)
+	srv, database, git, queue, _, dispatcher, _ := itServerM3Targets(t, nil, lazy)
 	ctx := context.Background()
 	var roleID string
 	if err := database.Pool.QueryRow(ctx, `SELECT id FROM roles WHERE org_id='org:1' AND name='editor'`).Scan(&roleID); err != nil {

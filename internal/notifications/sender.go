@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -19,14 +20,25 @@ import (
 
 // Message is one notification to deliver.
 type Message struct {
-	Text      string          `json:"text"`
-	EventType string          `json:"eventType"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	Text           string          `json:"text"`
+	EventType      string          `json:"eventType"`
+	EventID        int64           `json:"eventId"`
+	IdempotencyKey string          `json:"-"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
 }
 
 // Sender delivers one message to one endpoint.
 type Sender interface {
 	Send(ctx context.Context, ep *types.NotificationEndpoint, msg Message) error
+}
+
+func setIdempotencyHeaders(req *http.Request, msg Message) {
+	if msg.IdempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", msg.IdempotencyKey)
+	}
+	if msg.EventID > 0 {
+		req.Header.Set("X-Inari-Event-ID", strconv.FormatInt(msg.EventID, 10))
+	}
 }
 
 func defaultHTTPClient(c *http.Client) *http.Client {
@@ -65,6 +77,7 @@ func (s *SlackSender) Send(ctx context.Context, ep *types.NotificationEndpoint, 
 		return fmt.Errorf("notifications: slack request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	setIdempotencyHeaders(req, msg)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("notifications: slack post: %w", err)
@@ -89,12 +102,16 @@ func NewWebhookSender(client *http.Client) *WebhookSender {
 }
 
 func (s *WebhookSender) Send(ctx context.Context, ep *types.NotificationEndpoint, msg Message) error {
-	body, err := json.Marshal(map[string]any{
+	envelope := map[string]any{
 		"event":   msg.EventType,
 		"text":    msg.Text,
 		"payload": msg.Payload,
 		"sentAt":  s.now().UTC().Format(time.RFC3339),
-	})
+	}
+	if msg.EventID > 0 {
+		envelope["eventId"] = msg.EventID
+	}
+	body, err := json.Marshal(envelope)
 	if err != nil {
 		return fmt.Errorf("notifications: webhook marshal: %w", err)
 	}
@@ -103,6 +120,7 @@ func (s *WebhookSender) Send(ctx context.Context, ep *types.NotificationEndpoint
 		return fmt.Errorf("notifications: webhook request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	setIdempotencyHeaders(req, msg)
 	if ep.Secret != "" {
 		mac := hmac.New(sha256.New, []byte(ep.Secret))
 		mac.Write(body)

@@ -31,7 +31,7 @@ func (s *stubTargetResolver) ResolveResource(ctx context.Context, orgID, subject
 func TestDeployRequiresCurrentTargetGrant(t *testing.T) {
 	targets := &stubTargetResolver{}
 	targets.deny.Store(true)
-	srv, database, git, queue, _, _ := itServerM3Targets(t, nil, targets)
+	srv, database, git, queue, _, _, _ := itServerM3Targets(t, nil, targets)
 	defer srv.Close()
 	code, body := itReq(t, srv, "POST", "/api/v1/tenants/acme/deploys", "good",
 		`{"itemId":"curated:postgres-aws","clusterId":"cluster-1","name":"denied","spec":{"engineVersion":"16"}}`)
@@ -49,7 +49,7 @@ func TestDeployRequiresCurrentTargetGrant(t *testing.T) {
 
 func TestApprovalResumeRevalidatesOriginalRequesterTargetGrant(t *testing.T) {
 	targets := &stubTargetResolver{}
-	srv, database, git, queue, _, dispatcher := itServerM3Targets(t, nil, targets)
+	srv, database, git, queue, _, dispatcher, _ := itServerM3Targets(t, nil, targets)
 	defer srv.Close()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `UPDATE catalog_items SET approval_policy='peer' WHERE id='core/web-service'`); err != nil {

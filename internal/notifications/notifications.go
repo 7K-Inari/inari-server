@@ -213,6 +213,42 @@ func (s *Store) InsertDelivery(ctx context.Context, q db.Querier, d *types.Notif
 	return nil
 }
 
+// GetDeliveryForOutbox returns the durable endpoint delivery, or nil when it does not exist.
+func (s *Store) GetDeliveryForOutbox(ctx context.Context, q db.Querier, endpointID string, eventID int64) (*types.NotificationDelivery, error) {
+	delivery, err := scanDelivery(q.QueryRow(ctx, `SELECT `+deliveryCols+` FROM notification_deliveries
+		WHERE endpoint_id=$1 AND outbox_event_id=$2`, endpointID, eventID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return delivery, nil
+}
+
+// UpsertDelivery records a new delivery or advances its retry state atomically.
+func (s *Store) UpsertDelivery(ctx context.Context, q db.Querier, d *types.NotificationDelivery) (*types.NotificationDelivery, error) {
+	if d.OutboxEventID == nil {
+		return nil, fmt.Errorf("notifications: outbox event ID is required")
+	}
+	const sql = `INSERT INTO notification_deliveries
+		(endpoint_id,org_id,event_type,payload,status,attempts,last_error,delivered_at,outbox_event_id)
+		SELECT e.id,e.org_id,$2,$3,$4,$5,$6,$7,$8 FROM notification_endpoints e WHERE e.id=$1
+		ON CONFLICT (endpoint_id,outbox_event_id) WHERE outbox_event_id IS NOT NULL
+		DO UPDATE SET status=EXCLUDED.status,attempts=notification_deliveries.attempts+1,
+		last_error=EXCLUDED.last_error,delivered_at=EXCLUDED.delivered_at,payload=EXCLUDED.payload
+		RETURNING ` + deliveryCols
+	delivery, err := scanDelivery(q.QueryRow(ctx, sql, d.EndpointID, d.EventType, d.Payload, d.Status,
+		d.Attempts, d.LastError, d.DeliveredAt, d.OutboxEventID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("notifications: endpoint %s no longer exists", d.EndpointID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return delivery, nil
+}
+
 // ListFailed returns failed deliveries under the attempt cap, oldest first.
 func (s *Store) ListFailed(ctx context.Context, q db.Querier, limit int) ([]types.NotificationDelivery, error) {
 	if limit <= 0 || limit > 500 {
@@ -290,9 +326,9 @@ func (s *Service) senderFor(kind string) (Sender, error) {
 	return SenderFor(kind, s.slack, s.webhook)
 }
 
-// Handle implements audit.Handler: fan out to subscribed enabled endpoints
-// and record one delivery row per attempt. Delivery failures are recorded
-// and logged but never fail the event — other outbox handlers still run.
+// Handle implements audit.Handler: fan out to subscribed enabled endpoints.
+// Only delivered or attempt-capped terminal rows suppress another send. All
+// other sender/persistence failures remain retryable by the outbox worker.
 func (s *Service) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 	evaluation, err := s.evaluateLimits(ctx, ev.OrgID)
 	if err != nil {
@@ -305,7 +341,8 @@ func (s *Service) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 	if err != nil {
 		return fmt.Errorf("notifications: list endpoints: %w", err)
 	}
-	msg := Message{EventType: ev.EventType, Payload: ev.Payload, Text: formatMessage(ev)}
+	msg := Message{EventType: ev.EventType, EventID: ev.ID, Payload: ev.Payload, Text: formatMessage(ev)}
+	var failures []error
 	for i := range endpoints {
 		ep := &endpoints[i]
 		if !ep.Enabled || !matchesEvents(ep, ev.EventType) {
@@ -314,37 +351,55 @@ func (s *Service) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 		if isVerificationEvent(ev.EventType) && !verificationEndpointSelected(ev.Payload, ep.ID) {
 			continue
 		}
-		s.deliver(ctx, ep, msg, &ev.ID)
+		if err := s.deliver(ctx, ep, msg, &ev.ID); err != nil {
+			failures = append(failures, fmt.Errorf("endpoint %s: %w", ep.ID, err))
+		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
-// deliver sends one message and records the delivery row.
-func (s *Service) deliver(ctx context.Context, ep *types.NotificationEndpoint, msg Message, outboxEventID *int64) {
-	d := &types.NotificationDelivery{
-		EndpointID:    ep.ID,
-		EventType:     msg.EventType,
-		Payload:       msg.Payload,
-		Attempts:      1,
-		OutboxEventID: outboxEventID,
+// deliver sends one message and records its durable result with a stable key.
+func (s *Service) deliver(ctx context.Context, ep *types.NotificationEndpoint, msg Message, outboxEventID *int64) error {
+	if outboxEventID == nil {
+		return fmt.Errorf("notifications: outbox event ID is required")
 	}
-	snd, err := s.senderFor(ep.Kind)
-	if err == nil {
-		err = snd.Send(ctx, ep, msg)
-	}
+	d, err := s.store.GetDeliveryForOutbox(ctx, s.db.Pool, ep.ID, *outboxEventID)
 	if err != nil {
+		return fmt.Errorf("notifications: load delivery: %w", err)
+	}
+	if d != nil && (d.Status == types.DeliveryStatusDelivered || d.Status == types.DeliveryStatusFailed && d.Attempts >= maxAttempts) {
+		return nil
+	}
+	if d == nil {
+		d = &types.NotificationDelivery{
+			EndpointID: ep.ID, EventType: msg.EventType, Payload: msg.Payload,
+			Attempts: 1, OutboxEventID: outboxEventID,
+		}
+	}
+	msg.IdempotencyKey = fmt.Sprintf("outbox:%d:endpoint:%s", *outboxEventID, ep.ID)
+	snd, sendErr := s.senderFor(ep.Kind)
+	if sendErr == nil {
+		sendErr = snd.Send(ctx, ep, msg)
+	}
+	if sendErr != nil {
 		d.Status = types.DeliveryStatusFailed
-		d.LastError = err.Error()
-		slog.Warn("notification delivery failed",
-			"endpoint", ep.ID, "event", msg.EventType, "error", err)
+		d.LastError = sendErr.Error()
+		d.DeliveredAt = nil
+		slog.Warn("notification delivery failed", "endpoint", ep.ID, "event", msg.EventType, "error", sendErr)
 	} else {
 		d.Status = types.DeliveryStatusDelivered
+		d.LastError = ""
 		now := time.Now()
 		d.DeliveredAt = &now
 	}
-	if err := s.store.InsertDelivery(ctx, s.db.Pool, d); err != nil {
-		slog.Error("notifications: record delivery", "endpoint", ep.ID, "error", err)
+	d, err = s.store.UpsertDelivery(ctx, s.db.Pool, d)
+	if err != nil {
+		return fmt.Errorf("notifications: record delivery: %w", err)
 	}
+	if sendErr != nil && d.Attempts < maxAttempts {
+		return fmt.Errorf("notifications: send with idempotency key %s: %w", msg.IdempotencyKey, sendErr)
+	}
+	return nil
 }
 
 // RetryFailed re-attempts failed deliveries under the attempt cap; for a
@@ -369,9 +424,14 @@ func (s *Service) RetryFailed(ctx context.Context, limit int) (retried int, err 
 			continue
 		}
 		d.Attempts++
+		message := Message{EventType: d.EventType, Payload: d.Payload, Text: "retry: " + d.EventType}
+		if d.OutboxEventID != nil {
+			message.EventID = *d.OutboxEventID
+			message.IdempotencyKey = fmt.Sprintf("outbox:%d:endpoint:%s", *d.OutboxEventID, ep.ID)
+		}
 		snd, serr := s.senderFor(ep.Kind)
 		if serr == nil {
-			serr = snd.Send(ctx, ep, Message{EventType: d.EventType, Payload: d.Payload, Text: "retry: " + d.EventType})
+			serr = snd.Send(ctx, ep, message)
 		}
 		if serr != nil {
 			d.Status = types.DeliveryStatusFailed

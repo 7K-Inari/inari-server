@@ -242,13 +242,22 @@ func TestTenantDeletionHappyPath(t *testing.T) {
 		t.Errorf("live audit actions = %v, want [tenant.deleted]", liveActions)
 	}
 
-	// Outbox holds no published rows for the dead org (archive purges them);
-	// pending rows may remain and dead-letter out.
-	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE org_id = $1 AND published_at IS NOT NULL`, org.ID).Scan(&n); err != nil {
+	// This direct state-machine fixture has no approval-trigger outbox row, so
+	// only tenant.deleted remains. The worker-level test below covers the retained
+	// trigger exception, its delivered outcome, and terminal replay safety.
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE org_id = $1 AND event_type <> $2`, org.ID, types.EventTenantDeleted).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Errorf("published outbox rows = %d, want 0 (archived)", n)
+		t.Errorf("pre-deletion outbox rows = %d, want 0 (archived)", n)
+	}
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox_deliveries d
+		JOIN outbox o ON o.id=d.outbox_event_id
+		WHERE o.org_id=$1 AND o.event_type<>$2`, org.ID, types.EventTenantDeleted).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("pre-deletion delivery rows = %d, want 0 (cascaded)", n)
 	}
 
 	// FGA tuples retracted: the org permission tuples of every default
@@ -372,9 +381,21 @@ func TestTenantDeletionDeniedRestoresOrg(t *testing.T) {
 	payload, _ := json.Marshal(types.ApprovalPayload{
 		OrgID: org.ID, ApprovalID: approvalID, State: types.ApprovalStateRejected,
 	})
-	if err := handler.Handle(ctx, &types.OutboxEvent{
-		EventType: types.EventApprovalDecided, Payload: payload,
-	}); err != nil {
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO outbox(org_id,event_type,payload) VALUES($1,$2,$3)`, org.ID, types.EventApprovalDecided, payload); err != nil {
+		t.Fatal(err)
+	}
+	namedHandler := audit.Named("tenant-deletion-resume", handler)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, namedHandler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, namedHandler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 
@@ -675,5 +696,234 @@ func TestTenantDeletionTupleWriterSweep(t *testing.T) {
 	}
 	if !foundRole {
 		t.Errorf("tuplewriter sweep did not retract org role tuples: %+v", rec.deleted)
+	}
+}
+
+type deletionWorkerMetrics struct {
+	retries     int
+	delivered   int
+	outcomeLost int
+}
+
+func (m *deletionWorkerMetrics) RecordDelivery(_ context.Context, _ string, outcome audit.DeliveryOutcome, _ time.Duration) {
+	switch outcome {
+	case audit.OutcomeDelivered:
+		m.delivered++
+	case audit.OutcomeLost:
+		m.outcomeLost++
+	}
+}
+func (m *deletionWorkerMetrics) RecordRetry(_ context.Context, _ string, reason audit.RetryReason) {
+	if reason == audit.RetryHandlerError {
+		m.retries++
+	}
+}
+func (*deletionWorkerMetrics) RecordBacklog(context.Context, string, audit.BacklogSnapshot) {}
+func (*deletionWorkerMetrics) RecordReplay(context.Context, string, string, int)            {}
+func (*deletionWorkerMetrics) RecordRetention(context.Context, string, int)                 {}
+
+type removableApprovalLoader struct {
+	req       *types.ApprovalRequest
+	available bool
+}
+
+func (f *removableApprovalLoader) Get(context.Context, string, string) (*types.ApprovalRequest, error) {
+	if !f.available {
+		return nil, errors.New("approval row removed with deleted organization")
+	}
+	return f.req, nil
+}
+
+func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := newFakeIdP()
+	store := tenancy.NewStore()
+	auditStore := audit.NewStore()
+	flaky := &flakyTuples{fail: true}
+	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(&fakeGate{})
+	deleter := tenancy.NewDeleter(database, idp, store, auditStore, flaky, nil, slog.Default())
+	svc.WithDeleter(deleter)
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvalID, err := svc.DeleteTenant(ctx, "user-1", "acme", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := json.Marshal(map[string]string{"orgId": org.ID, "slug": "acme"})
+	loader := &removableApprovalLoader{available: true, req: &types.ApprovalRequest{
+		ID: approvalID, OrgID: org.ID, Action: types.ApprovalActionTenantDecommission, Spec: spec,
+	}}
+	handler := tenancy.NewDeletionResumeHandler(svc, deleter, loader, slog.Default())
+	payload, _ := json.Marshal(types.ApprovalPayload{
+		OrgID: org.ID, ApprovalID: approvalID, State: types.ApprovalStateApproved,
+	})
+	var eventID int64
+	if err := database.Pool.QueryRow(ctx, `INSERT INTO outbox(org_id,event_type,payload)
+		VALUES($1,$2,$3) RETURNING id`, org.ID, types.EventApprovalDecided, payload).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	metrics := &deletionWorkerMetrics{}
+	dispatcher := eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", handler)},
+		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics))
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatalf("first pass returned an infrastructure error: %v", err)
+	}
+	deletion, err := store.GetTenantDeletion(ctx, database.Pool, org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deletion.State != types.TenantDeletionStateFailed || deletion.Step != "archive_audit" {
+		t.Fatalf("transient failure state = %+v, want delete_failed/archive_audit", deletion)
+	}
+	if metrics.retries != 1 || metrics.outcomeLost != 0 {
+		t.Fatalf("transient failure metrics = retries %d, outcome_lost %d; want 1/0", metrics.retries, metrics.outcomeLost)
+	}
+
+	// Missing approval state while deletion is incomplete is not completion:
+	// the worker must retain a retry rather than acknowledge the trigger.
+	flaky.fail = false
+	loader.available = false
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	deletion, err = store.GetTenantDeletion(ctx, database.Pool, org.ID)
+	if err != nil || deletion.State != types.TenantDeletionStateFailed {
+		t.Fatalf("missing incomplete approval state = %+v, %v; want retained delete_failed", deletion, err)
+	}
+	if metrics.retries != 2 || metrics.delivered != 0 || metrics.outcomeLost != 0 {
+		t.Fatalf("incomplete replay metrics = retries %d delivered %d outcome_lost %d; want 2/0/0", metrics.retries, metrics.delivered, metrics.outcomeLost)
+	}
+
+	// Recover the dependency, then simulate process loss after the terminal
+	// deletion side effect but before its outcome. A fresh worker must recover
+	// the expired claim without repeating the deletion or requiring the approval
+	// row that cascaded with the organization.
+	loader.available = true
+	crashAfterRecovery := true
+	crash := errors.New("simulated terminal deletion process loss")
+	dispatcher = eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", handler)},
+		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics),
+		audit.WithBeforeOutcome(func(claim audit.Claim) error {
+			if crashAfterRecovery && claim.Event.ID == eventID {
+				crashAfterRecovery = false
+				return crash
+			}
+			return nil
+		}))
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); !errors.Is(err, crash) {
+		t.Fatalf("terminal recovery crash error = %v, want %v", err, crash)
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE outbox_deliveries SET lease_expires_at=now()-interval '1 second'
+		WHERE outbox_event_id=$1 AND handler_name='tenant-deletion-resume'`, eventID); err != nil {
+		t.Fatal(err)
+	}
+	loader.available = false
+	survivor := eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", handler)},
+		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics))
+	if err := eventbustest.DispatchOnce(ctx, survivor); err != nil {
+		t.Fatalf("expired terminal claim was not recovered: %v", err)
+	}
+	if _, err := store.GetOrganizationBySlug(ctx, database.Pool, "acme"); !errors.Is(err, tenancy.ErrOrgNotFound) {
+		t.Fatalf("organization after automatic retry: err=%v, want ErrOrgNotFound", err)
+	}
+	if _, err := store.GetTenantDeletion(ctx, database.Pool, org.ID); !errors.Is(err, tenancy.ErrDeletionNotFound) {
+		t.Fatalf("deletion after automatic retry: err=%v, want ErrDeletionNotFound", err)
+	}
+	if metrics.delivered != 1 || metrics.outcomeLost != 0 {
+		t.Fatalf("recovery metrics = delivered %d, outcome_lost %d; want 1/0", metrics.delivered, metrics.outcomeLost)
+	}
+
+	// Exercise the other terminal shape as well: even if an approval loader
+	// still returns the request, the missing deletion row needs affirmative
+	// completion evidence before becoming a no-op.
+	loader.available = true
+	result, err := survivor.Replay(ctx, audit.ReplayRequest{EventIDs: []int64{eventID}, Limit: 1})
+	if err != nil || result.Requeued != 1 {
+		t.Fatalf("terminal trigger replay = %+v, %v", result, err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, survivor); err != nil {
+		t.Fatalf("terminal trigger replay was not idempotent: %v", err)
+	}
+	if metrics.delivered != 2 || metrics.outcomeLost != 0 {
+		t.Fatalf("terminal replay metrics = delivered %d, outcome_lost %d; want 2/0", metrics.delivered, metrics.outcomeLost)
+	}
+	var finalEvents int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox
+		WHERE org_id=$1 AND event_type=$2`, org.ID, types.EventTenantDeleted).Scan(&finalEvents); err != nil {
+		t.Fatal(err)
+	}
+	if finalEvents != 1 {
+		t.Fatalf("tenant.deleted events = %d after terminal replay, want 1", finalEvents)
+	}
+}
+
+func TestTenantDeletionMissingNonterminalStateDoesNotComplete(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := newFakeIdP()
+	store := tenancy.NewStore()
+	auditStore := audit.NewStore()
+	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(&fakeGate{})
+	deleter := tenancy.NewDeleter(database, idp, store, auditStore, &recordingStore{}, nil, slog.Default())
+	svc.WithDeleter(deleter)
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvalID, err := svc.DeleteTenant(ctx, "user-1", "acme", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate corrupt/incomplete state: the approval exists, but the deletion
+	// state is missing before any terminal deletion has occurred.
+	if _, err := database.Pool.Exec(ctx, `DELETE FROM tenant_deletions WHERE org_id=$1`, org.ID); err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := json.Marshal(map[string]string{"orgId": org.ID, "slug": "acme"})
+	loader := &removableApprovalLoader{available: true, req: &types.ApprovalRequest{
+		ID: approvalID, OrgID: org.ID, Action: types.ApprovalActionTenantDecommission, Spec: spec,
+	}}
+	payload, _ := json.Marshal(types.ApprovalPayload{
+		OrgID: org.ID, ApprovalID: approvalID, State: types.ApprovalStateApproved,
+	})
+	var eventID int64
+	if err := database.Pool.QueryRow(ctx, `INSERT INTO outbox(org_id,event_type,payload)
+		VALUES($1,$2,$3) RETURNING id`, org.ID, types.EventApprovalDecided, payload).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	metrics := &deletionWorkerMetrics{}
+	dispatcher := eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", tenancy.NewDeletionResumeHandler(svc, deleter, loader, slog.Default()))},
+		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics))
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if metrics.retries != 1 || metrics.delivered != 0 || metrics.outcomeLost != 0 {
+		t.Fatalf("missing-state metrics = retries %d delivered %d outcome_lost %d; want 1/0/0", metrics.retries, metrics.delivered, metrics.outcomeLost)
+	}
+	if restored, err := store.GetOrganizationBySlug(ctx, database.Pool, "acme"); err != nil || restored.Status != types.OrgStatusDeleting {
+		t.Fatalf("organization after missing-state rejection = %+v, %v; want retained deleting row", restored, err)
+	}
+	var terminalEvents int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox
+		WHERE org_id=$1 AND event_type=$2`, org.ID, types.EventTenantDeleted).Scan(&terminalEvents); err != nil {
+		t.Fatal(err)
+	}
+	if terminalEvents != 0 {
+		t.Fatalf("missing nonterminal state produced %d terminal events", terminalEvents)
+	}
+	var status string
+	if err := database.Pool.QueryRow(ctx, `SELECT status FROM outbox_deliveries
+		WHERE outbox_event_id=$1 AND handler_name='tenant-deletion-resume'`, eventID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "retry" {
+		t.Fatalf("missing-state delivery status = %s, want retry", status)
 	}
 }

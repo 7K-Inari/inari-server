@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/approvals"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/fleetmanager"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
@@ -161,7 +163,21 @@ func TestStagedRolloutWithApprovalGate(t *testing.T) {
 	payload, _ := json.Marshal(types.ApprovalPayload{
 		OrgID: "org:1", ApprovalID: "approval:test", State: types.ApprovalStateApproved,
 	})
-	if err := resume.Handle(ctx, &types.OutboxEvent{EventType: types.EventApprovalDecided, Payload: payload}); err != nil {
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO outbox(org_id,event_type,payload) VALUES('org:1',$1,$2)`, types.EventApprovalDecided, payload); err != nil {
+		t.Fatal(err)
+	}
+	handler := audit.Named("fleet-resume", resume)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.AdvanceSweep(ctx); err != nil {

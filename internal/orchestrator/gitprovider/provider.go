@@ -6,6 +6,8 @@ package gitprovider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"sort"
 	"sync"
@@ -21,6 +23,27 @@ type File struct {
 type Result struct {
 	CommitSHA string
 	PRURL     string // set for pull-request writes
+	Reused    bool   // true when an idempotent PR replay returned existing work
+}
+
+// PRHead returns a content-addressed branch name for idempotent PR writes.
+// File order is normalized; content changes cannot collide merely because titles match.
+func PRHead(repo, base, title string, files []File) string {
+	hash := sha256.New()
+	writeField := func(value []byte) {
+		_, _ = fmt.Fprintf(hash, "%d:", len(value))
+		_, _ = hash.Write(value)
+	}
+	for _, value := range []string{repo, base, title} {
+		writeField([]byte(value))
+	}
+	ordered := append([]File(nil), files...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
+	for _, file := range ordered {
+		writeField([]byte(file.Path))
+		writeField(file.Content)
+	}
+	return "inari/" + base64.RawURLEncoding.EncodeToString(hash.Sum(nil))[:24]
 }
 
 // WebhookConfig describes one provider-side webhook registration (parent
@@ -46,8 +69,9 @@ type Provider interface {
 	// DeleteFiles removes files from a branch. Deleting a path that does
 	// not exist is a no-op (idempotent retries).
 	DeleteFiles(ctx context.Context, repo, branch string, paths []string, message string) (*Result, error)
-	// OpenPR writes files on a fresh branch and opens a pull request against
-	// base. Returns the PR URL.
+	// OpenPR writes files on a content-addressed branch and opens a pull request
+	// against base. Replaying identical repo/base/title/files returns the existing
+	// result with Reused=true; changed content gets a distinct branch.
 	OpenPR(ctx context.Context, repo, base, title, body string, files []File) (*Result, error)
 	// ReadFile returns the file content at path on branch, or
 	// ("", nil) when it does not exist.
@@ -63,9 +87,10 @@ type Provider interface {
 
 // Fake is an in-memory Provider for tests and local dev (no git host).
 type Fake struct {
-	mu    sync.Mutex
-	repos map[string]*fakeRepo
-	// PRs records every OpenPR call for assertions.
+	mu        sync.Mutex
+	repos     map[string]*fakeRepo
+	prResults map[string]Result
+	// PRs records distinct PR side effects for assertions.
 	PRs []PRRecord
 	// Deletions records every DeleteFiles call for assertions.
 	Deletions []DeleteRecord
@@ -96,7 +121,7 @@ type fakeRepo struct {
 }
 
 func NewFake() *Fake {
-	return &Fake{repos: map[string]*fakeRepo{}}
+	return &Fake{repos: map[string]*fakeRepo{}, prResults: map[string]Result{}}
 }
 
 func (f *Fake) EnsureRepo(_ context.Context, repo string) (string, error) {
@@ -130,12 +155,19 @@ func (f *Fake) OpenPR(_ context.Context, repo, base, title, body string, files [
 	if _, err := f.repo(repo); err != nil {
 		return nil, err
 	}
+	key := PRHead(repo, base, title, files)
+	if existing, ok := f.prResults[key]; ok {
+		existing.Reused = true
+		return &existing, nil
+	}
 	f.PRs = append(f.PRs, PRRecord{Repo: repo, Base: base, Title: title, Body: body, Files: files})
 	n := len(f.PRs)
-	return &Result{
+	result := Result{
 		CommitSHA: fakeSHA(repo, "pr", n),
 		PRURL:     fmt.Sprintf("https://fake.git/%s/pull/%d", repo, n),
-	}, nil
+	}
+	f.prResults[key] = result
+	return &result, nil
 }
 
 func (f *Fake) DeleteFiles(_ context.Context, repo, branch string, paths []string, message string) (*Result, error) {

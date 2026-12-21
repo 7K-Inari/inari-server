@@ -83,13 +83,11 @@ type AuditEvent struct {
 }
 
 type OutboxEvent struct {
-	ID          int64           `json:"id"`
-	OrgID       string          `json:"orgId"`
-	EventType   string          `json:"eventType"`
-	Payload     json.RawMessage `json:"payload"`
-	OccurredAt  time.Time       `json:"occurredAt"`
-	PublishedAt *time.Time      `json:"publishedAt,omitempty"`
-	Attempts    int             `json:"attempts"`
+	ID         int64           `json:"id"`
+	OrgID      string          `json:"orgId"`
+	EventType  string          `json:"eventType"`
+	Payload    json.RawMessage `json:"payload"`
+	OccurredAt time.Time       `json:"occurredAt"`
 }
 
 const (

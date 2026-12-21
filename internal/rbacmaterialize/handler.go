@@ -136,13 +136,19 @@ func (h *Handler) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 	} else if root == "" {
 		files = append(files, RenderRootApp(cloneURL))
 	}
-	message := "chore(rbac): tenant " + org.Slug + " cluster roles and group bindings"
-	if policy == types.CommitPolicyPullRequest {
-		if _, err := h.git.OpenPR(ctx, repo, branch, message, "", files); err != nil {
-			return fmt.Errorf("rbacmaterialize: open PR on %s: %w", repo, err)
+	files, err = h.changedFiles(ctx, repo, branch, files)
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		message := "chore(rbac): tenant " + org.Slug + " cluster roles and group bindings"
+		if policy == types.CommitPolicyPullRequest {
+			if _, err := h.git.OpenPR(ctx, repo, branch, message, "", files); err != nil {
+				return fmt.Errorf("rbacmaterialize: open PR on %s: %w", repo, err)
+			}
+		} else if _, err := h.git.CommitFiles(ctx, repo, branch, files, message); err != nil {
+			return fmt.Errorf("rbacmaterialize: commit to %s: %w", repo, err)
 		}
-	} else if _, err := h.git.CommitFiles(ctx, repo, branch, files, message); err != nil {
-		return fmt.Errorf("rbacmaterialize: commit to %s: %w", repo, err)
 	}
 	if h.teamWrites && h.repos != nil {
 		if err := h.writeTeamRepos(ctx, org, teams); err != nil {
@@ -178,6 +184,13 @@ func (h *Handler) writeTeamRepos(ctx context.Context, org *types.Organization, t
 			return fmt.Errorf("rbacmaterialize: ensure team repo %s: %w", row.Repo, err)
 		}
 		files := RenderTeamRBAC(org.Slug, team)
+		files, err = h.changedFiles(ctx, row.Repo, row.BaseBranch, files)
+		if err != nil {
+			return err
+		}
+		if len(files) == 0 {
+			continue
+		}
 		message := "chore(rbac): tenant " + org.Slug + " team " + team.Name + " bindings"
 		if row.CommitPolicy == types.CommitPolicyPullRequest {
 			if _, err := h.git.OpenPR(ctx, row.Repo, row.BaseBranch, message, "", files); err != nil {
@@ -190,6 +203,31 @@ func (h *Handler) writeTeamRepos(ctx context.Context, org *types.Organization, t
 		}
 	}
 	return nil
+}
+
+func (h *Handler) changedFiles(ctx context.Context, repo, branch string, files []gitprovider.File) ([]gitprovider.File, error) {
+	changed := make([]gitprovider.File, 0, len(files))
+	empty := make([]gitprovider.File, 0)
+	for _, file := range files {
+		current, err := h.git.ReadFile(ctx, repo, branch, file.Path)
+		if err != nil {
+			return nil, fmt.Errorf("rbacmaterialize: read %s on %s: %w", file.Path, repo, err)
+		}
+		if current == string(file.Content) {
+			// ReadFile cannot distinguish a missing file from a present empty
+			// file. Preserve empty rendered files alongside real changes, but
+			// do not let them force a commit when everything else converged.
+			if current == "" {
+				empty = append(empty, file)
+			}
+			continue
+		}
+		changed = append(changed, file)
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	return append(changed, empty...), nil
 }
 
 // target resolves repo/branch/policy for the baseline write: the registry's

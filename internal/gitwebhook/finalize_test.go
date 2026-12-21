@@ -10,9 +10,11 @@ import (
 )
 
 type fakeCompleter struct {
-	found bool
-	err   error
-	calls []completeCall
+	found     bool
+	once      bool
+	completed int
+	err       error
+	calls     []completeCall
 }
 
 type completeCall struct {
@@ -21,7 +23,17 @@ type completeCall struct {
 
 func (f *fakeCompleter) FinalizePRMerge(_ context.Context, orgID, prURL, mergeSHA string) (bool, error) {
 	f.calls = append(f.calls, completeCall{orgID, prURL, mergeSHA})
-	return f.found, f.err
+	if f.err != nil {
+		return false, f.err
+	}
+	found := f.found
+	if found {
+		f.completed++
+	}
+	if f.once {
+		f.found = false
+	}
+	return found, nil
 }
 
 func mergeEvent(t *testing.T, p PRMergedPayload) *types.OutboxEvent {

@@ -12,11 +12,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/approvals"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
@@ -186,12 +188,18 @@ func (f *itFixture) decideAndResume(t *testing.T, approvalID string, approve boo
 	if _, err := f.approvals.Decide(ctx, "org:platform", approvalID, "pe-2", approve, ""); err != nil {
 		t.Fatal(err)
 	}
-	state := types.ApprovalStateRejected
-	if approve {
-		state = types.ApprovalStateApproved
+	handler := audit.Named("tzf-resume", f.resume)
+	if _, err := eventbustest.CrashBeforeOutcome(ctx, f.db, handler); err != nil {
+		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(types.ApprovalPayload{OrgID: "org:platform", ApprovalID: approvalID, State: state})
-	if err := f.resume.Handle(ctx, &types.OutboxEvent{EventType: types.EventApprovalDecided, Payload: payload}); err != nil {
+	dispatcher := eventbustest.Dispatcher(t, f.db, time.Millisecond, handler)
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -199,15 +207,15 @@ func (f *itFixture) decideAndResume(t *testing.T, approvalID string, approve boo
 func (f *itFixture) drive(t *testing.T, zoneID string, want types.TenantZoneState) *types.TenantZone {
 	t.Helper()
 	for i := 0; i < 15; i++ {
-		if err := f.svc.ResumeZone(context.Background(), zoneID, "test"); err != nil {
-			t.Fatalf("resume %d: %v", i, err)
-		}
 		z, _, err := f.svc.GetZone(context.Background(), zoneID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if z.State == want {
 			return z
+		}
+		if err := f.svc.ResumeZone(context.Background(), zoneID, "test"); err != nil {
+			t.Fatalf("resume %d: %v", i, err)
 		}
 	}
 	z, _, _ := f.svc.GetZone(context.Background(), zoneID)

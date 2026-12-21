@@ -36,6 +36,7 @@ type fakeIdP struct {
 	grpMembers      map[string][]string
 	users           map[string]bool
 	nextID          int
+	nextGroupID     int
 	groupIDs        map[string]string
 	deleteGroupErr  error
 	deletedGroupIDs []string
@@ -128,8 +129,8 @@ func (f *fakeIdP) DeleteGroup(ctx context.Context, path string) error {
 func (f *fakeIdP) CreateGroup(_ context.Context, path string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.nextID++
-	id := fmt.Sprintf("grp-%d", f.nextID)
+	f.nextGroupID++
+	id := fmt.Sprintf("grp-%d", f.nextGroupID)
 	if _, exists := f.groupIDs[path]; !exists {
 		f.groups = append(f.groups, path)
 	}

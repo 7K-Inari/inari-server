@@ -64,15 +64,16 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 		helmErr := exec.CommandContext(context.Background(), "helm", "uninstall", "agentfleet-canary", "--namespace", namespace).Run()
 		decommissionErr := decommissionCanaryCluster(context.Background(), client, opts, record.ClusterID)
 		namespaceErr := exec.CommandContext(context.Background(), "kubectl", "delete", "namespace", namespace, "--ignore-not-found").Run()
-		if cleanupErr := errors.Join(helmErr, decommissionErr, namespaceErr); cleanupErr != nil && err == nil {
-			raw, summary, err = CapturedShape{}, ShapeSummary{}, cleanupErr
+		if cleanupErr := errors.Join(helmErr, decommissionErr, namespaceErr); cleanupErr != nil {
+			raw, summary = CapturedShape{}, ShapeSummary{}
+			err = errors.Join(err, cleanupErr)
 		}
 	}()
 	workDir, err := os.MkdirTemp("", "agentfleet-canary-")
 	if err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	defer os.RemoveAll(workDir)
+	defer func() { _ = os.RemoveAll(workDir) }()
 	secretValues := filepath.Join(workDir, "secret-values.yaml")
 	publicValues := filepath.Join(workDir, "values.yaml")
 	if err := os.WriteFile(secretValues, []byte("config:\n  registrationToken: "+strconv.Quote(record.Token)+"\n"), 0o600); err != nil {
@@ -135,7 +136,9 @@ func createCanaryCluster(ctx context.Context, client *http.Client, opts CanaryOp
 		Token string `json:"token"`
 	}
 	if err := doCanaryJSON(client, req, &issued); err != nil || issued.Token == "" {
-		return canaryRecord{}, errors.New("agentfleet: registration token issuance failed")
+		issueErr := errors.New("agentfleet: registration token issuance failed")
+		cleanupErr := decommissionCanaryCluster(context.Background(), client, opts, created.Cluster.ID)
+		return canaryRecord{}, errors.Join(issueErr, cleanupErr)
 	}
 	return canaryRecord{ClusterID: created.Cluster.ID, Token: issued.Token}, nil
 }
@@ -155,7 +158,7 @@ func canaryAccessToken(ctx context.Context, client *http.Client, opts CanaryOpti
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", errors.New("agentfleet: persona login failed")
 	}
@@ -173,7 +176,7 @@ func doCanaryJSON(client *http.Client, req *http.Request, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("agentfleet: canary API returned HTTP %d", resp.StatusCode)
 	}
@@ -186,16 +189,17 @@ func decommissionCanaryCluster(ctx context.Context, client *http.Client, opts Ca
 		return err
 	}
 	endpoint := strings.TrimRight(opts.APIBase, "/") + "/api/v1/tenants/" + url.PathEscape(opts.TenantSlug) + "/clusters/" + url.PathEscape(clusterID) + "/decommission"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(`{}`))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("agentfleet: canary decommission returned HTTP %d", resp.StatusCode)
 	}
@@ -267,8 +271,12 @@ func awaitCanary(ctx context.Context, namespace string) error {
 
 func replayRegistrationToken(ctx context.Context, client *http.Client, opts CanaryOptions, token string) error {
 	registrar := agentv1connect.NewRegistrationServiceClient(connect.NewClient(connecthttp.NewTransport(client, strings.TrimRight(opts.APIBase, "/"))))
-	if _, err := registrar.RegisterCluster(ctx, &agentv1.RegisterClusterRequest{RegistrationToken: token, AgentVersion: "agentfleet-replay-check", ContractVersion: "inari.agent.v1"}); err == nil {
+	_, err := registrar.RegisterCluster(ctx, &agentv1.RegisterClusterRequest{RegistrationToken: token, AgentVersion: "agentfleet-replay-check", ContractVersion: "inari.agent.v1"})
+	if err == nil {
 		return errors.New("agentfleet: one-time registration token replay succeeded")
+	}
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		return fmt.Errorf("agentfleet: registration replay was not conclusively rejected: %w", err)
 	}
 	return nil
 }
@@ -295,20 +303,36 @@ func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptio
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(controlToken)))
-	resp, err := client.Do(req)
-	if err != nil {
-		return CapturedShape{}, ShapeSummary{}, err
+	timeout := time.NewTimer(16 * time.Minute)
+	defer timeout.Stop()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		resp, requestErr := client.Do(req)
+		if requestErr == nil {
+			if resp.StatusCode == http.StatusOK {
+				var body struct {
+					Shape   CapturedShape `json:"shape"`
+					Summary ShapeSummary  `json:"summary"`
+				}
+				decodeErr := json.NewDecoder(resp.Body).Decode(&body)
+				_ = resp.Body.Close()
+				if decodeErr != nil {
+					return CapturedShape{}, ShapeSummary{}, decodeErr
+				}
+				return body.Shape, body.Summary, nil
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusConflict {
+				return CapturedShape{}, ShapeSummary{}, fmt.Errorf("agentfleet: shape endpoint returned HTTP %d", resp.StatusCode)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return CapturedShape{}, ShapeSummary{}, ctx.Err()
+		case <-timeout.C:
+			return CapturedShape{}, ShapeSummary{}, errors.New("agentfleet: timed out waiting for the 15-minute shape capture")
+		case <-ticker.C:
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return CapturedShape{}, ShapeSummary{}, fmt.Errorf("agentfleet: shape endpoint returned HTTP %d", resp.StatusCode)
-	}
-	var body struct {
-		Shape   CapturedShape `json:"shape"`
-		Summary ShapeSummary  `json:"summary"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return CapturedShape{}, ShapeSummary{}, err
-	}
-	return body.Shape, body.Summary, nil
 }

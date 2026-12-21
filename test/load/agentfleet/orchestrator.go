@@ -263,8 +263,16 @@ func (o *Orchestrator) applySimulator(ctx context.Context, scenario string) erro
 	return nil
 }
 
-func (o *Orchestrator) runScenario(ctx context.Context, scenario Scenario) (ScenarioResult, error) {
-	result := ScenarioResult{ID: scenario.ID, StartedAt: time.Now().UTC(), Verdict: "FAIL"}
+func (o *Orchestrator) runScenario(ctx context.Context, scenario Scenario) (result ScenarioResult, retErr error) {
+	result = ScenarioResult{ID: scenario.ID, StartedAt: time.Now().UTC(), Verdict: "FAIL"}
+	defer func() {
+		if result.EndedAt.IsZero() {
+			result.EndedAt = time.Now().UTC()
+		}
+		if retErr != nil {
+			result.Violations = append(result.Violations, Violation{Field: "execution", Message: retErr.Error()})
+		}
+	}()
 	if err := o.applySimulator(ctx, scenario.ID); err != nil {
 		return result, err
 	}
@@ -288,7 +296,6 @@ func (o *Orchestrator) runScenario(ctx context.Context, scenario Scenario) (Scen
 	result.Metrics = metrics
 	result.Metrics.APIRead = api
 	if err != nil {
-		result.Violations = append(result.Violations, Violation{Field: "execution", Message: err.Error()})
 		return result, err
 	}
 	after, err := CollectPostgresSnapshot(ctx, o.database)
@@ -304,9 +311,6 @@ func (o *Orchestrator) runScenario(ctx context.Context, scenario Scenario) (Scen
 	if len(result.Violations) == 0 {
 		result.Verdict = "PASS"
 	}
-	if scenario.ID == "S1" {
-		// S5 evidence is collected by runS1Overlay and appended separately.
-	}
 	return result, nil
 }
 
@@ -314,12 +318,17 @@ func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string
 	var metrics ScenarioMetrics
 	var api map[string]RouteMetrics
 	var wg sync.WaitGroup
+	runCtx, cancel := context.WithCancel(ctx)
+	defer wg.Wait()
+	defer cancel()
 	errCh := make(chan error, 3)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		var err error
-		api, err = RunK6(ctx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s1", "permissions-cache", scenario.DurationSeconds, filepath.Join(o.opts.ArtifactRoot, "raw"))
+		raw, err := RunK6(runCtx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s1", "permissions-cache", scenario.DurationSeconds, filepath.Join(o.opts.ArtifactRoot, "raw"))
+		if err == nil {
+			api, err = apiReadMetrics(raw, "permissions-cache")
+		}
 		errCh <- err
 	}()
 	// One real extension invoke per agent every five minutes.
@@ -330,11 +339,11 @@ func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string
 	for {
 		select {
 		case <-ticker.C:
-			if _, err := o.invokeAll(ctx, o.clusterIDs()); err != nil {
+			if _, err := o.invokeAll(runCtx, o.clusterIDs()); err != nil {
 				return nil, metrics, err
 			}
 		case <-timer.C:
-			if err := o.runS1Overlay(ctx); err != nil {
+			if err := o.runS1Overlay(runCtx); err != nil {
 				return nil, metrics, err
 			}
 			wg.Wait()
@@ -346,7 +355,14 @@ func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string
 			}
 			metrics = o.simulatorMetrics()
 			if len(o.results) > 0 && o.results[len(o.results)-1].ID == "S5" {
-				o.results[len(o.results)-1].Metrics.APIRead = api
+				overlayAPI := o.results[len(o.results)-1].Metrics.APIRead
+				if overlayAPI == nil {
+					overlayAPI = map[string]RouteMetrics{}
+				}
+				for route, routeMetrics := range api {
+					overlayAPI[route] = routeMetrics
+				}
+				o.results[len(o.results)-1].Metrics.APIRead = overlayAPI
 				o.results[len(o.results)-1].Violations = EvaluateScenario(ApprovedScenarios()[4], o.results[len(o.results)-1].Metrics)
 				if len(o.results[len(o.results)-1].Violations) > 0 {
 					o.results[len(o.results)-1].Verdict = "FAIL"
@@ -361,6 +377,8 @@ func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string
 
 func (o *Orchestrator) runS1Overlay(ctx context.Context) error {
 	var wg sync.WaitGroup
+	var apiMu sync.Mutex
+	api := map[string]RouteMetrics{}
 	errCh := make(chan error, 2)
 	for _, scenario := range []string{"login-storm", "provisioning-outbox"} {
 		wg.Add(1)
@@ -370,7 +388,19 @@ func (o *Orchestrator) runS1Overlay(ctx context.Context) error {
 			if name == "login-storm" {
 				duration = 660
 			}
-			_, err := RunK6(ctx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s5", name, duration, filepath.Join(o.opts.ArtifactRoot, "raw"))
+			raw, err := RunK6(ctx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s5", name, duration, filepath.Join(o.opts.ArtifactRoot, "raw"))
+			if err != nil {
+				errCh <- err
+				return
+			}
+			read, err := apiReadMetrics(raw, name)
+			if err == nil {
+				apiMu.Lock()
+				for route, metrics := range read {
+					api[route] = metrics
+				}
+				apiMu.Unlock()
+			}
 			errCh <- err
 		}(scenario)
 	}
@@ -383,6 +413,7 @@ func (o *Orchestrator) runS1Overlay(ctx context.Context) error {
 	}
 	result := ScenarioResult{ID: "S5", StartedAt: time.Now().Add(-11 * time.Minute).UTC(), EndedAt: time.Now().UTC(), Verdict: "PASS"}
 	metrics := o.simulatorMetrics()
+	metrics.APIRead = api
 	metrics.OpenFGACheckP99MS, metrics.OpenFGAListP99MS = o.openFGAP99(ctx)
 	result.Metrics = metrics
 	result.Violations = EvaluateScenario(ApprovedScenarios()[4], metrics)
@@ -394,6 +425,17 @@ func (o *Orchestrator) runS1Overlay(ctx context.Context) error {
 }
 
 func (o *Orchestrator) runS2(ctx context.Context, scenario Scenario) (map[string]RouteMetrics, ScenarioMetrics, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	var rawAPI map[string]RouteMetrics
+	var apiErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rawAPI, apiErr = RunK6(runCtx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s2", "permissions-cache", scenario.DurationSeconds, filepath.Join(o.opts.ArtifactRoot, "raw"))
+	}()
 	selected := o.clusterIDs()[:scenario.ActiveSyncs]
 	expected, err := o.forceResync(ctx, selected)
 	if err != nil {
@@ -410,7 +452,11 @@ func (o *Orchestrator) runS2(ctx context.Context, scenario Scenario) (map[string
 	if err != nil {
 		return nil, ScenarioMetrics{}, err
 	}
-	api, err := RunK6(ctx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s2", "permissions-cache", scenario.DurationSeconds, filepath.Join(o.opts.ArtifactRoot, "raw"))
+	wg.Wait()
+	if apiErr != nil {
+		return nil, ScenarioMetrics{}, apiErr
+	}
+	api, err := apiReadMetrics(rawAPI, "permissions-cache")
 	if err != nil {
 		return nil, ScenarioMetrics{}, err
 	}
@@ -420,6 +466,17 @@ func (o *Orchestrator) runS2(ctx context.Context, scenario Scenario) (map[string
 }
 
 func (o *Orchestrator) runS3(ctx context.Context, scenario Scenario) (map[string]RouteMetrics, ScenarioMetrics, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	var rawAPI map[string]RouteMetrics
+	var apiErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rawAPI, apiErr = RunK6(runCtx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s3", "permissions-cache", scenario.DurationSeconds, filepath.Join(o.opts.ArtifactRoot, "raw"))
+	}()
 	selected := o.clusterIDs()[:scenario.ChurnAgents]
 	var resync []float64
 	for cycle := 0; cycle < scenario.ChurnCycles; cycle++ {
@@ -446,7 +503,11 @@ func (o *Orchestrator) runS3(ctx context.Context, scenario Scenario) (map[string
 			}
 		}
 	}
-	api, err := RunK6(ctx, o.runner(), "test/load/agentfleet/manifests/k6-testrun.yaml", o.opts.RunID+"-s3", "permissions-cache", scenario.DurationSeconds, filepath.Join(o.opts.ArtifactRoot, "raw"))
+	wg.Wait()
+	if apiErr != nil {
+		return nil, ScenarioMetrics{}, apiErr
+	}
+	api, err := apiReadMetrics(rawAPI, "permissions-cache")
 	if err != nil {
 		return nil, ScenarioMetrics{}, err
 	}
@@ -473,7 +534,6 @@ func (o *Orchestrator) runS4(ctx context.Context, scenario Scenario) (ScenarioMe
 	if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "rollout", "status", "deployment/inari-server", "--timeout=3m").Run(); err != nil {
 		return ScenarioMetrics{}, err
 	}
-	start := time.Now()
 	if err := o.applySimulator(ctx, "S4"); err != nil {
 		return ScenarioMetrics{}, err
 	}
@@ -481,7 +541,6 @@ func (o *Orchestrator) runS4(ctx context.Context, scenario Scenario) (ScenarioMe
 	if err != nil {
 		return ScenarioMetrics{}, err
 	}
-	_ = start
 	resync, err := o.waitResync(ctx, expected, scenario.FleetResyncSeconds)
 	if err != nil {
 		return ScenarioMetrics{}, err
@@ -560,23 +619,38 @@ func (o *Orchestrator) waitResync(ctx context.Context, expected map[string]strin
 	}
 	var durations []float64
 	for len(pending) > 0 {
-		for clusterID, started := range pending {
-			var checksum string
-			if err := o.database.Pool.QueryRow(ctx, `SELECT capability_checksum FROM clusters WHERE id = $1`, clusterID).Scan(&checksum); err != nil {
-				return nil, err
+		clusterIDs := make([]string, 0, len(pending))
+		for clusterID := range pending {
+			clusterIDs = append(clusterIDs, clusterID)
+		}
+		sort.Strings(clusterIDs)
+		rows, err := o.database.Pool.Query(ctx, `SELECT id, capability_checksum FROM clusters WHERE id = ANY($1::text[])`, clusterIDs)
+		if err != nil {
+			return durations, err
+		}
+		for rows.Next() {
+			var clusterID, checksum string
+			if err := rows.Scan(&clusterID, &checksum); err != nil {
+				rows.Close()
+				return durations, err
 			}
-			if checksum == expected[clusterID] {
+			started, ok := pending[clusterID]
+			if ok && checksum == expected[clusterID] {
 				durations = append(durations, float64(time.Since(started))/float64(time.Millisecond))
 				delete(pending, clusterID)
 			}
 		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return durations, err
+		}
 		if time.Since(start) > time.Duration(timeoutSeconds)*time.Second {
-			return nil, fmt.Errorf("agentfleet: %d resyncs exceeded %ds", len(pending), timeoutSeconds)
+			return durations, fmt.Errorf("agentfleet: %d resyncs exceeded %ds", len(pending), timeoutSeconds)
 		}
 		select {
 		case <-time.After(250 * time.Millisecond):
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return durations, ctx.Err()
 		}
 	}
 	return durations, nil
@@ -646,7 +720,7 @@ func (o *Orchestrator) controlShard(ctx context.Context, shard int, path string,
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("agentfleet: shard %d control returned HTTP %d", shard, resp.StatusCode)
 	}
@@ -699,7 +773,7 @@ func (o *Orchestrator) shardSummaries(shard int) ([]AgentSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("agentfleet: summary shard %d returned HTTP %d", shard, resp.StatusCode)
 	}

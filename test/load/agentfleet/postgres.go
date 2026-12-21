@@ -14,7 +14,8 @@ import (
 func QueryFamily(query string) string {
 	normalized := strings.ToLower(strings.Join(strings.Fields(query), " "))
 	switch {
-	case strings.Contains(normalized, "from agent_commands") && strings.Contains(normalized, "status = 'pending'"):
+	case strings.HasPrefix(normalized, "select") && strings.Contains(normalized, "from agent_commands") &&
+		strings.Contains(normalized, "cluster_id") && strings.Contains(normalized, "status") && strings.Contains(normalized, "order by created_at"):
 		return "command_poll"
 	case strings.Contains(normalized, "from agent_commands"):
 		return "command_ack_wait"

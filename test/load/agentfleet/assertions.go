@@ -77,6 +77,16 @@ func EvaluateScenario(s Scenario, m ScenarioMetrics) []Violation {
 			add("apiRead", "missing API route metrics")
 		}
 		for route, metrics := range m.APIRead {
+			if metrics.P50MS <= 0 || metrics.P95MS <= 0 || metrics.P99MS <= 0 ||
+				math.IsNaN(metrics.P50MS) || math.IsNaN(metrics.P95MS) || math.IsNaN(metrics.P99MS) ||
+				math.IsInf(metrics.P50MS, 0) || math.IsInf(metrics.P95MS, 0) || math.IsInf(metrics.P99MS, 0) {
+				add("apiRead."+route, "missing or invalid latency samples")
+				continue
+			}
+			if metrics.FailureRate < 0 || metrics.FailureRate > 1 || math.IsNaN(metrics.FailureRate) {
+				add("apiRead."+route+".failureRate", "invalid failure rate")
+				continue
+			}
 			if metrics.P95MS > float64(s.APIReadP95MS) {
 				add("apiRead."+route+".p95", fmt.Sprintf("%.3fms exceeds %dms", metrics.P95MS, s.APIReadP95MS))
 			}
@@ -148,7 +158,7 @@ func EvaluateScenario(s Scenario, m ScenarioMetrics) []Violation {
 			if err != nil || p95 > float64(s.TokenP95MS) {
 				add("token.p95", fmt.Sprintf("%.3fms exceeds %dms", p95, s.TokenP95MS))
 			}
-			if float64(m.TokenFailures)/float64(m.TokenAttempts) > s.TokenFailureRate {
+			if float64(m.TokenFailures)/float64(m.TokenAttempts) >= s.TokenFailureRate {
 				add("token.failureRate", fmt.Sprintf("%d/%d failures exceeds %.2f", m.TokenFailures, m.TokenAttempts, s.TokenFailureRate))
 			}
 		}

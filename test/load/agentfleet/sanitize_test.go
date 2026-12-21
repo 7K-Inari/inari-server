@@ -6,7 +6,15 @@ import (
 )
 
 func TestSanitizeArtifactRejectsSecretsAndHighCardinalityLabels(t *testing.T) {
+	type labeledMetric struct {
+		Labels map[string]string `json:"labels"`
+	}
+	type secretEnvelope struct {
+		ClientSecret string `json:"clientSecret"`
+	}
 	cases := []any{
+		secretEnvelope{ClientSecret: "redacted"},
+		labeledMetric{Labels: map[string]string{"cluster_id": "e2e-run-load-c0"}},
 		map[string]any{"clientSecret": "redacted"},
 		map[string]any{"authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.signature"},
 		map[string]any{"metrics": []any{map[string]any{"name": "streams", "labels": map[string]any{"cluster_id": "e2e-run-load-c0"}}}},

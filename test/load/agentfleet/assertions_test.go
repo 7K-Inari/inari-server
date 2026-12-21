@@ -40,6 +40,13 @@ func TestEvaluateScenarioBoundariesAndMissingData(t *testing.T) {
 	if violations := EvaluateScenario(s1, missingAPI); len(violations) == 0 {
 		t.Fatal("missing API data passed S1")
 	}
+	missingP99 := healthyMetrics("S1")
+	route := missingP99.APIRead["me-permissions"]
+	route.P99MS = 0
+	missingP99.APIRead["me-permissions"] = route
+	if violations := EvaluateScenario(s1, missingP99); len(violations) == 0 {
+		t.Fatal("missing p99 sample passed S1")
+	}
 	noRotations := healthyMetrics("S1")
 	noRotations.PlannedRotations = 0
 	noRotations.RotationReconnectMS = nil
@@ -66,6 +73,12 @@ func TestEvaluateScenarioPreservesFailures(t *testing.T) {
 	cold.TokenAttempts = 1 // 100% > the fixed 2% gate
 	if violations := EvaluateScenario(s4, cold); len(violations) < 2 {
 		t.Fatalf("S4 failures were hidden: %+v", violations)
+	}
+	cold = healthyMetrics("S4")
+	cold.TokenAttempts = 50
+	cold.TokenFailures = 1
+	if violations := EvaluateScenario(s4, cold); len(violations) == 0 {
+		t.Fatal("exactly 2% token failures passed the strictly-less-than gate")
 	}
 
 	if _, err := Percentile(nil, 0.95); err == nil {

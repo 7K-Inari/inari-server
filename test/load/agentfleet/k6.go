@@ -91,6 +91,25 @@ func RunK6(ctx context.Context, runner CommandRunner, templatePath, runID, scena
 	return metrics, nil
 }
 
+func apiReadMetrics(metrics map[string]RouteMetrics, scenario string) (map[string]RouteMetrics, error) {
+	route := ""
+	switch scenario {
+	case "permissions-cache":
+		route = "me-permissions"
+	case "provisioning-outbox":
+		route = "tenant-readback"
+	case "login-storm":
+		return map[string]RouteMetrics{}, nil
+	default:
+		return nil, fmt.Errorf("agentfleet: unsupported k6 scenario %q", scenario)
+	}
+	metric, ok := metrics[route]
+	if !ok {
+		return nil, fmt.Errorf("agentfleet: k6 scenario %s is missing API read route %s", scenario, route)
+	}
+	return map[string]RouteMetrics{route: metric}, nil
+}
+
 // ParseK6Summary accepts k6's summary-export JSON from logs and ignores the
 // surrounding human/JUnit output. Missing machine data is an error.
 func ParseK6Summary(raw []byte) (map[string]RouteMetrics, error) {
@@ -150,9 +169,10 @@ func firstJSONObject(raw []byte) ([]byte, error) {
 				escaped = false
 				continue
 			}
-			if b == '\\' {
+			switch b {
+			case '\\':
 				escaped = true
-			} else if b == '"' {
+			case '"':
 				inString = false
 			}
 			continue

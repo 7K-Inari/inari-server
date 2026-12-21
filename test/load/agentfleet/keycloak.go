@@ -168,7 +168,7 @@ func (m *KeycloakManager) request(ctx context.Context, method, path string, body
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("agentfleet: Keycloak admin returned HTTP %d", resp.StatusCode)
 	}
@@ -193,7 +193,7 @@ func (m *KeycloakManager) adminToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", errors.New("agentfleet: Keycloak admin token request failed")
 	}

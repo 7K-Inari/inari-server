@@ -25,11 +25,15 @@ var highCardinalityLabels = map[string]bool{
 // SanitizeArtifact validates a small aggregate before publication. Per-agent
 // cluster IDs are allowed in JSON, but never inside Prometheus labels.
 func SanitizeArtifact(value any, secrets []string) ([]byte, error) {
-	if err := inspectArtifact(value, secrets, false); err != nil {
-		return nil, err
-	}
 	raw, err := json.Marshal(value)
 	if err != nil {
+		return nil, err
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return nil, err
+	}
+	if err := inspectArtifact(normalized, secrets, false); err != nil {
 		return nil, err
 	}
 	text := string(raw)

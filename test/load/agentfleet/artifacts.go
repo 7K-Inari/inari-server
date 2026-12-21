@@ -2,7 +2,6 @@ package agentfleet
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -94,15 +93,15 @@ func LoadCapturedShape(path string) (CapturedShape, error) {
 	if err != nil {
 		return CapturedShape{}, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var shape CapturedShape
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&shape); err != nil {
 		return CapturedShape{}, err
 	}
-	if shape.Source != "real-agent" || shape.SHA256 == "" || shape.CapturedAt.IsZero() {
-		return CapturedShape{}, errors.New("agentfleet: captured shape lacks real-agent provenance")
+	if err := validateCapturedShape(shape); err != nil {
+		return CapturedShape{}, err
 	}
 	return shape, nil
 }
@@ -122,9 +121,7 @@ func summarizeCapturedShape(shape CapturedShape) ShapeSummary {
 			}
 		}
 	}
-	if len(shape.Samples) > 1 {
-		summary.DurationSeconds = shape.Samples[len(shape.Samples)-1].At.Sub(shape.Samples[0].At).Seconds()
-	}
+	summary.DurationSeconds = shape.EndedAt.Sub(shape.StartedAt).Seconds()
 	if summary.DurationSeconds > 0 {
 		summary.MessagesPerSecond = float64(summary.Messages) / summary.DurationSeconds
 		summary.BytesPerSecond = float64(summary.Bytes) / summary.DurationSeconds

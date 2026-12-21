@@ -15,4 +15,11 @@ func TestParseK6SummaryIncludesP99AndRouteFailures(t *testing.T) {
 	if _, err := ParseK6Summary([]byte("no machine summary")); err == nil {
 		t.Fatal("missing machine summary passed")
 	}
+	read, err := apiReadMetrics(metrics, "permissions-cache")
+	if err != nil || len(read) != 1 || read["me-permissions"].P99MS != 30 {
+		t.Fatalf("API read projection = %+v, err=%v", read, err)
+	}
+	if _, err := apiReadMetrics(metrics, "provisioning-outbox"); err == nil {
+		t.Fatal("missing scenario-specific API read route passed")
+	}
 }

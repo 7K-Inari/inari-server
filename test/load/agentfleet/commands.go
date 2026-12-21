@@ -92,7 +92,7 @@ func (i *ExtensionInvoker) bearer(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", errors.New("agentfleet: extension token endpoint rejected credentials")
 	}
@@ -107,5 +107,3 @@ func (i *ExtensionInvoker) bearer(ctx context.Context) (string, error) {
 	i.expiry = time.Now().Add(time.Duration(body.ExpiresIn) * time.Second)
 	return i.token, nil
 }
-
-var _ = agentv1.CommandResult_COMMAND_RESULT_APPLIED

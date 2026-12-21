@@ -33,7 +33,7 @@ func (c *PrometheusClient) Query(ctx context.Context, query string) (json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.New("agentfleet: Prometheus query failed")
 	}

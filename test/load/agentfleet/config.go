@@ -45,7 +45,7 @@ func LoadScenarios(path string) ([]Scenario, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var scenarios []Scenario
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()

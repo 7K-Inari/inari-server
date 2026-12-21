@@ -1,6 +1,8 @@
 package agentfleet
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -11,8 +13,9 @@ import (
 )
 
 func validCapturedShape() CapturedShape {
-	return CapturedShape{
-		Source: "real-agent", CapturedAt: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), SHA256: strings.Repeat("a", 64),
+	startedAt := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	shape := CapturedShape{
+		Source: "real-agent", StartedAt: startedAt, EndedAt: startedAt.Add(15 * time.Minute), CapturedAt: startedAt.Add(15 * time.Minute),
 		Capabilities: []CapabilitySpec{{Kind: "crd", Group: "example.io", Name: "widgets.example.io", Version: "v1", Schema: json.RawMessage(`{"type":"object"}`), ManagementMode: "observe-only"}},
 		Statuses: []StatusSpec{
 			{Resource: ResourceRefSpec{Kind: "Application", Name: "inari-real", Namespace: "argocd"}, Health: "healthy", Sync: "synced"},
@@ -26,6 +29,13 @@ func validCapturedShape() CapturedShape {
 			{Type: "EVENT_TYPE_STATUS_UPDATE", At: time.Date(2026, 12, 18, 0, 1, 0, 0, time.UTC)},
 		},
 	}
+	raw, err := json.Marshal(shape)
+	if err != nil {
+		panic(err)
+	}
+	digest := sha256.Sum256(raw)
+	shape.SHA256 = hex.EncodeToString(digest[:])
+	return shape
 }
 
 func TestGenerateFleetExactEnvelopeAndResourceRefs(t *testing.T) {
@@ -83,5 +93,10 @@ func TestGenerateFleetRejectsUnprovenShape(t *testing.T) {
 	shape.Statuses = nil
 	if _, err := GenerateFleet(shape, "e2e-run-load", "org:e2e"); err == nil {
 		t.Fatal("shape without status distribution passed")
+	}
+	shape = validCapturedShape()
+	shape.Capabilities[0].Name = "tampered.example.io"
+	if _, err := GenerateFleet(shape, "e2e-run-load", "org:e2e"); err == nil || !strings.Contains(err.Error(), "digest") {
+		t.Fatalf("tampered shape error = %v, want digest mismatch", err)
 	}
 }

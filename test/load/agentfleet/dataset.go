@@ -81,6 +81,8 @@ type EventSample struct {
 
 type CapturedShape struct {
 	Source       string           `json:"source"`
+	StartedAt    time.Time        `json:"startedAt"`
+	EndedAt      time.Time        `json:"endedAt"`
 	CapturedAt   time.Time        `json:"capturedAt"`
 	SHA256       string           `json:"sha256"`
 	Capabilities []CapabilitySpec `json:"capabilities"`
@@ -97,13 +99,33 @@ type FleetFixture struct {
 	Extension types.Extension
 }
 
-func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, error) {
+func validateCapturedShape(shape CapturedShape) error {
 	if shape.Source != "real-agent" {
-		return nil, errors.New("agentfleet: live dataset requires a real-agent shape")
+		return errors.New("agentfleet: live dataset requires a real-agent shape")
 	}
 	rawDigest, err := hex.DecodeString(shape.SHA256)
-	if err != nil || len(rawDigest) != 32 || shape.CapturedAt.IsZero() {
-		return nil, errors.New("agentfleet: invalid real-agent shape provenance")
+	if err != nil || len(rawDigest) != 32 || shape.CapturedAt.IsZero() || shape.StartedAt.IsZero() || shape.EndedAt.IsZero() {
+		return errors.New("agentfleet: invalid real-agent shape provenance")
+	}
+	if shape.EndedAt.Sub(shape.StartedAt) < 15*time.Minute {
+		return errors.New("agentfleet: real-agent shape must cover at least 15 minutes")
+	}
+	raw := shape
+	raw.SHA256 = ""
+	digestInput, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(digestInput)
+	if hex.EncodeToString(digest[:]) != shape.SHA256 {
+		return errors.New("agentfleet: real-agent shape digest does not match its contents")
+	}
+	return nil
+}
+
+func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, error) {
+	if err := validateCapturedShape(shape); err != nil {
+		return nil, err
 	}
 	if len(shape.Capabilities) == 0 || len(shape.Statuses) == 0 {
 		return nil, errors.New("agentfleet: shape needs capability and status distributions")

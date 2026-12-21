@@ -106,17 +106,21 @@ func (s *Store) MarkProvisioned(ctx context.Context, q db.Querier, kind types.Pl
 // (Legacy row names — slugs, tenant-<slug> — are already lowercase, so
 // this changes nothing for them.)
 func (s *Store) ApplyStatus(ctx context.Context, q db.Querier, kind types.PlatformResourceKind, name string,
-	status types.PlatformResourceStatus, detail string, reportedAt *time.Time) (*types.PlatformResource, bool, error) {
-	const sql = `UPDATE platform_resources
-	             SET status = $3, detail = $4, reported_at = COALESCE($5, now()), updated_at = now()
-	             WHERE kind = $1 AND lower(name) = lower($2)
-	             RETURNING ` + resourceCols
-	r, err := scanResource(q.QueryRow(ctx, sql, kind, name, status, detail, reportedAt))
+	status types.PlatformResourceStatus, detail string, reportedAt *time.Time) (*types.PlatformResource, bool, bool, error) {
+	r, err := scanResource(q.QueryRow(ctx, `SELECT `+resourceCols+` FROM platform_resources
+		WHERE kind = $1 AND lower(name) = lower($2) FOR UPDATE`, kind, name))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	return r, true, nil
+	if r.Status == status && r.Detail == detail {
+		return r, true, false, nil
+	}
+	const sql = `UPDATE platform_resources
+	             SET status = $2, detail = $3, reported_at = COALESCE($4, now()), updated_at = now()
+	             WHERE id = $1 RETURNING ` + resourceCols
+	r, err = scanResource(q.QueryRow(ctx, sql, r.ID, status, detail, reportedAt))
+	return r, true, true, err
 }

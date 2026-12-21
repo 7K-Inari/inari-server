@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -19,6 +20,32 @@ func TestDeriveState(t *testing.T) {
 		if got := deriveState(health); got != want {
 			t.Errorf("deriveState(%q) = %q, want %q", health, got, want)
 		}
+	}
+}
+
+func TestSameStatusTimeUsesPostgresMicrosecondPrecision(t *testing.T) {
+	incoming := time.Date(2026, 11, 21, 1, 1, 0, 123456789, time.UTC)
+	stored := incoming.Truncate(time.Microsecond)
+	withinSameStoredValue := incoming.Add(time.Nanosecond)
+	genuineChange := incoming.Add(time.Microsecond)
+	tests := []struct {
+		name string
+		a, b *time.Time
+		want bool
+	}{
+		{name: "both nil", want: true},
+		{name: "one nil", a: &incoming, want: false},
+		{name: "same instant", a: &incoming, b: &incoming, want: true},
+		{name: "pgx truncation", a: &stored, b: &incoming, want: true},
+		{name: "submicrosecond input difference", a: &withinSameStoredValue, b: &incoming, want: true},
+		{name: "genuine microsecond change", a: &genuineChange, b: &incoming, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sameStatusTime(tt.a, tt.b); got != tt.want {
+				t.Fatalf("sameStatusTime() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

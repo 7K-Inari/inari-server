@@ -6,7 +6,6 @@ package inventory
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -43,6 +42,7 @@ type Service struct {
 	store   *Store
 	audit   *audit.Store
 	catalog VersionResolver
+	metrics Metrics
 }
 
 func NewService(d *db.DB, store *Store, auditStore *audit.Store, catalog VersionResolver) *Service {
@@ -90,12 +90,12 @@ func (s *Service) ApplyStatus(ctx context.Context, orgID, clusterID string, upd 
 		return s.applyAppStatus(ctx, orgID, clusterID, instanceID, upd)
 	}
 	state := deriveState(upd.Health)
-	var matched bool
+	var matched, changed bool
 	var inst *types.ResourceInstance
 	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		inst, matched, err = s.store.ApplyStatus(ctx, tx, clusterID, upd.Resource, upd.Health, upd.Sync, upd.Message, state)
-		if err != nil || !matched {
+		inst, matched, changed, err = s.store.ApplyStatus(ctx, tx, clusterID, upd.Resource, upd.Health, upd.Sync, upd.Message, state)
+		if err != nil || !matched || !changed {
 			return err
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
@@ -112,6 +112,7 @@ func (s *Service) ApplyStatus(ctx context.Context, orgID, clusterID string, upd 
 	if err != nil {
 		return false, fmt.Errorf("inventory: apply status: %w", err)
 	}
+	s.recordStatus(ctx, "generic", matched, changed)
 	return matched, nil
 }
 
@@ -158,15 +159,12 @@ func addonIDForAppRef(ref types.ResourceRef) (string, bool) {
 // belong to the reporting cluster. Unknown IDs drop-and-log, mirroring
 // applyAppStatus.
 func (s *Service) applyAddonAppStatus(ctx context.Context, orgID, clusterID, addonID string, upd StatusUpdate) (bool, error) {
-	addon, err := s.store.GetClusterAddonByID(ctx, s.db.Pool, orgID, addonID)
-	if err != nil {
-		return false, nil
-	}
-	if !addon.IsFleet() && addon.ClusterID != clusterID {
-		return false, nil
-	}
-	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := s.store.ApplyAddonAppStatus(ctx, tx, addonID, upd.Health, upd.Sync); err != nil {
+	var matched, changed bool
+	var addon *types.ClusterAddon
+	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		addon, matched, changed, err = s.store.ApplyAddonAppStatus(ctx, tx, orgID, clusterID, addonID, upd.Health, upd.Sync)
+		if err != nil || !matched || !changed {
 			return err
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
@@ -183,7 +181,8 @@ func (s *Service) applyAddonAppStatus(ctx context.Context, orgID, clusterID, add
 	if err != nil {
 		return false, fmt.Errorf("inventory: apply addon app status: %w", err)
 	}
-	return true, nil
+	s.recordStatus(ctx, "addon", matched, changed)
+	return matched, nil
 }
 
 // appInstanceState folds Application health+sync into an instance state: an
@@ -199,26 +198,13 @@ func appInstanceState(health, sync string) types.InstanceState {
 
 func (s *Service) applyAppStatus(ctx context.Context, orgID, clusterID, instanceID string, upd StatusUpdate) (bool, error) {
 	state := appInstanceState(upd.Health, upd.Sync)
-	inst, err := s.store.Get(ctx, s.db.Pool, instanceID)
-	if errors.Is(err, ErrInstanceNotFound) {
-		// ULID instance IDs are lowercased in the on-cluster app name
-		// (RFC 1123, renderer appName); retry the canonical uppercase form.
-		if inst, err = s.store.Get(ctx, s.db.Pool, strings.ToUpper(instanceID)); err != nil {
-			// Not an Inari-managed instance (or wrong cluster): drop-and-log.
-			return false, nil
-		}
-		instanceID = strings.ToUpper(instanceID)
-	} else if err != nil {
-		// Preserve the stream's drop-and-log contract for transient store
-		// errors (a hard error would restart the agent session).
-		return false, nil
-	}
-	if inst.OrgID != orgID || inst.ClusterID != clusterID {
-		return false, nil
-	}
-	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := s.store.ApplyAppStatusWithRevision(ctx, tx, instanceID, upd.Health, upd.Sync, upd.Message, state,
-			upd.ObservedRevision, upd.SyncOperationID, upd.SyncOperationPhase, upd.OperationFinishedAt); err != nil {
+	var matched, changed bool
+	var inst *types.ResourceInstance
+	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		inst, matched, changed, err = s.store.ApplyAppStatusWithRevision(ctx, tx, orgID, clusterID, instanceID,
+			upd.Health, upd.Sync, upd.Message, state, upd.ObservedRevision, upd.SyncOperationID, upd.SyncOperationPhase, upd.OperationFinishedAt)
+		if err != nil || !matched || !changed {
 			return err
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
@@ -241,7 +227,8 @@ func (s *Service) applyAppStatus(ctx context.Context, orgID, clusterID, instance
 	if err != nil {
 		return false, fmt.Errorf("inventory: apply app status: %w", err)
 	}
-	return true, nil
+	s.recordStatus(ctx, "app", matched, changed)
+	return matched, nil
 }
 
 // MarkFailed surfaces a delivery failure (e.g. the agent NACKed the

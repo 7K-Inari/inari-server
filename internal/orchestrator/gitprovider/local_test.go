@@ -94,6 +94,33 @@ func TestLocalProviderOpenPR(t *testing.T) {
 	}
 }
 
+func TestLocalProviderOpenPRIdempotency(t *testing.T) {
+	p := NewLocal(t.TempDir())
+	ctx := context.Background()
+	if _, err := p.EnsureRepo(ctx, "repo"); err != nil {
+		t.Fatal(err)
+	}
+	files := []File{{Path: "a.yaml", Content: []byte("x")}}
+	first, err := p.OpenPR(ctx, "repo", "main", "title", "body", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := p.OpenPR(ctx, "repo", "main", "title", "body", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Reused || second.PRURL != first.PRURL || second.CommitSHA != first.CommitSHA {
+		t.Fatalf("same-content replay = first %+v second %+v", first, second)
+	}
+	changed, err := p.OpenPR(ctx, "repo", "main", "title", "body", []File{{Path: "a.yaml", Content: []byte("changed")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Reused || changed.PRURL == first.PRURL {
+		t.Fatalf("changed content collided with first PR: %+v", changed)
+	}
+}
+
 func TestLocalProviderMissingRepo(t *testing.T) {
 	p := NewLocal(t.TempDir())
 	if _, err := p.CommitFiles(context.Background(), "ghost", "main", []File{{Path: "a", Content: []byte("b")}}, "m"); err == nil {

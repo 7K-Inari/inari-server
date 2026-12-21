@@ -9,13 +9,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rsa"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -352,19 +352,12 @@ func (p *Provider) CommitFiles(ctx context.Context, repo, branch string, files [
 	return &gitprovider.Result{CommitSHA: sha}, nil
 }
 
-// headSuffix derives a stable, branch-safe PR head name from the title
-// (works for short titles; avoids collisions between different deploys).
-func headSuffix(title string) string {
-	sum := sha256.Sum256([]byte(title))
-	return base64.RawURLEncoding.EncodeToString(sum[:])[:24]
-}
-
 func (p *Provider) OpenPR(ctx context.Context, repo, base, title, body string, files []gitprovider.File) (*gitprovider.Result, error) {
 	owner, name, err := splitRepo(repo)
 	if err != nil {
 		return nil, err
 	}
-	head := "inari/" + headSuffix(title)
+	head := gitprovider.PRHead(repo, base, title, files)
 	sha, err := p.commitTree(ctx, owner, name, head, files, title)
 	if err != nil {
 		return nil, err
@@ -372,12 +365,30 @@ func (p *Provider) OpenPR(ctx context.Context, repo, base, title, body string, f
 	var pr struct {
 		HTMLURL string `json:"html_url"`
 	}
-	if _, err := p.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/pulls", owner, name), map[string]string{
+	_, createErr := p.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/pulls", owner, name), map[string]string{
 		"title": title, "head": head, "base": base, "body": body,
-	}, &pr); err != nil {
-		return nil, err
+	}, &pr)
+	if createErr == nil {
+		return &gitprovider.Result{CommitSHA: sha, PRURL: pr.HTMLURL}, nil
 	}
-	return &gitprovider.Result{CommitSHA: sha, PRURL: pr.HTMLURL}, nil
+	var apiErr *APIError
+	if !errors.As(createErr, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
+		return nil, createErr
+	}
+	var existing []struct {
+		HTMLURL string `json:"html_url"`
+	}
+	query := url.Values{}
+	query.Set("state", "open")
+	query.Set("head", owner+":"+head)
+	query.Set("base", base)
+	if _, err := p.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/pulls?%s", owner, name, query.Encode()), nil, &existing); err != nil {
+		return nil, fmt.Errorf("gitprovider github: find existing PR after create conflict: %w", err)
+	}
+	if len(existing) != 1 {
+		return nil, createErr
+	}
+	return &gitprovider.Result{CommitSHA: sha, PRURL: existing[0].HTMLURL, Reused: true}, nil
 }
 
 // maxCommitAttempts bounds the compare-and-swap retry when a concurrent

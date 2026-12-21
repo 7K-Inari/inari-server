@@ -304,3 +304,45 @@ func TestOpenPR(t *testing.T) {
 		t.Errorf("prCreated=%v url=%q", prCreated, res.PRURL)
 	}
 }
+
+func TestOpenPRReusesExistingOnReplay(t *testing.T) {
+	createCalls := 0
+	lookupCalls := 0
+	p := testProvider(t, mux(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/git/ref/heads/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]string{"sha": "base123"}})
+		case strings.HasSuffix(r.URL.Path, "/git/blobs"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "blob1"})
+		case strings.HasSuffix(r.URL.Path, "/git/trees"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "tree1"})
+		case strings.HasSuffix(r.URL.Path, "/git/commits"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit1"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls"):
+			createCalls++
+			if createCalls > 1 {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": "A pull request already exists"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"html_url": "https://github.com/acme/state/pull/1"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls"):
+			lookupCalls++
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"html_url": "https://github.com/acme/state/pull/1"}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	files := []gitprovider.File{{Path: "x", Content: []byte("y")}}
+	first, err := p.OpenPR(context.Background(), "acme/state", "main", "deploy x", "", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := p.OpenPR(context.Background(), "acme/state", "main", "deploy x", "", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Reused || second.PRURL != first.PRURL || createCalls != 2 || lookupCalls != 1 {
+		t.Fatalf("replay result = %+v, create calls = %d, lookup calls = %d", second, createCalls, lookupCalls)
+	}
+}

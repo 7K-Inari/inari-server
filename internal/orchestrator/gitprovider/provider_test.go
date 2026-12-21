@@ -39,6 +39,36 @@ func TestFakeProviderFlow(t *testing.T) {
 	}
 }
 
+func TestFakeOpenPRIdempotency(t *testing.T) {
+	ctx := context.Background()
+	f := NewFake()
+	if _, err := f.EnsureRepo(ctx, "org/repo"); err != nil {
+		t.Fatal(err)
+	}
+	files := []File{{Path: "b.yaml", Content: []byte("y")}, {Path: "a.yaml", Content: []byte("x")}}
+	first, err := f.OpenPR(ctx, "org/repo", "main", "title", "body", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Reused {
+		t.Fatal("first PR was marked reused")
+	}
+	second, err := f.OpenPR(ctx, "org/repo", "main", "title", "body", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Reused || second.PRURL != first.PRURL || len(f.PRs) != 1 {
+		t.Fatalf("same-content replay = %+v, PRs = %d", second, len(f.PRs))
+	}
+	changed, err := f.OpenPR(ctx, "org/repo", "main", "title", "body", []File{{Path: "b.yaml", Content: []byte("changed")}, {Path: "a.yaml", Content: []byte("x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Reused || changed.PRURL == first.PRURL || len(f.PRs) != 2 {
+		t.Fatalf("changed content did not get distinct PR: %+v, PRs = %d", changed, len(f.PRs))
+	}
+}
+
 func TestFakeDeleteFiles(t *testing.T) {
 	ctx := context.Background()
 	f := NewFake()

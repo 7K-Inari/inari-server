@@ -114,9 +114,15 @@ func (l *Local) DeleteFiles(_ context.Context, repo, branch string, paths []stri
 func (l *Local) OpenPR(_ context.Context, repo, base, title, _ string, files []File) (*Result, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	branch := "inari/" + sanitizeBranch(title)
+	branch := PRHead(repo, base, title, files)
 	r, entries, parent, err := l.load(repo, base)
 	if err != nil {
+		return nil, err
+	}
+	url := "local://" + repo + "/pull/" + branch
+	if commit, err := headCommit(r, branch); err == nil {
+		return &Result{CommitSHA: commit.Hash.String(), PRURL: url, Reused: true}, nil
+	} else if !errors.Is(err, plumbing.ErrReferenceNotFound) {
 		return nil, err
 	}
 	for _, f := range files {
@@ -130,7 +136,7 @@ func (l *Local) OpenPR(_ context.Context, repo, base, title, _ string, files []F
 	if err != nil {
 		return nil, err
 	}
-	res.PRURL = "local://" + repo + "/pull/" + branch
+	res.PRURL = url
 	return res, nil
 }
 
@@ -324,24 +330,4 @@ func storeTree(st storage.Storer, entries map[string]object.TreeEntry, prefix st
 		return an < bn
 	})
 	return storeObject(st, &object.Tree{Entries: treeEntries})
-}
-
-func sanitizeBranch(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "change"
-	}
-	if len(out) > 48 {
-		out = out[:48]
-	}
-	return out
 }

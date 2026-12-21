@@ -191,10 +191,12 @@ func (s *session) handleCapabilityUpdate(ctx context.Context, upd *agentv1.Capab
 // unionKeep adds the upserted items' keys to the in-flight sync's keep set.
 func (s *session) unionKeep(items []types.CapabilityItem) {
 	for _, it := range items {
+		key := capabilityKey{string(it.Kind), it.Group, it.Name, it.Version}
 		if it.Action == types.CapabilityActionDelete {
+			delete(s.syncKeep, key)
 			continue
 		}
-		s.syncKeep[capabilityKey{string(it.Kind), it.Group, it.Name, it.Version}] = struct{}{}
+		s.syncKeep[key] = struct{}{}
 	}
 }
 

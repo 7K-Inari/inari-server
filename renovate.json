@@ -13,12 +13,6 @@
       "matchPackageNames": ["connectrpc.com/connect", "@connectrpc/connect", "@bufbuild/protobuf"],
       "matchUpdateTypes": ["major"],
       "enabled": false
-    },
-    {
-      "description": "typescript v7 blocked: typescript-eslint has no TS7 support and ts-loader is incompatible; revisit after ecosystem support lands",
-      "matchPackageNames": ["typescript"],
-      "matchUpdateTypes": ["major"],
-      "enabled": false
     }
   ]
 }

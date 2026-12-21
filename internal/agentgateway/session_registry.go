@@ -52,7 +52,10 @@ func (g *Gateway) admitSession(ctx context.Context, clusterID string, cancel con
 	if g.sessionStore == nil || g.db == nil {
 		return nil, errors.New("agentgateway: session store is not configured")
 	}
-	g.Run(ctx)
+	// Admission may start the module before W4 wires the process lifecycle,
+	// but a stream must never own the gateway-wide listener/renewal lifetime.
+	// An explicit process-level Run call still supplies its own context.
+	g.Run(context.Background())
 	select {
 	case <-g.listenerReady:
 	case <-ctx.Done():
@@ -118,8 +121,20 @@ func (g *Gateway) unregisterSession(clusterID string, h *sessionHandle) {
 }
 
 func (g *Gateway) releaseSession(clusterID string, h *sessionHandle) {
-	if h == nil || g.sessionStore == nil || g.isShuttingDown() {
+	if h == nil || g.sessionStore == nil {
 		return
+	}
+	if g.isShuttingDown() {
+		select {
+		case <-h.done:
+			// Shutdown evicts every handle in its batch snapshot before the
+			// stream's deferred release runs, so the batch owns that release.
+			return
+		default:
+			// A non-evicted handle can be an admission that registered after
+			// Shutdown's snapshot. Its rejected Connect must release the row
+			// itself rather than leaving false presence until the TTL.
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

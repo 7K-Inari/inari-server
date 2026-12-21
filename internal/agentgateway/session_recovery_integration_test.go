@@ -7,6 +7,11 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect/v2"
+	agentv1connect "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1/agentv1connect"
+
+	"github.com/7K-Inari/inari-server/internal/authn"
 )
 
 func activeClusterForSessions(t *testing.T, r *rig) string {
@@ -187,5 +192,133 @@ func TestGracefulShutdownStopsAdmissionAndReleasesOnlyOwnedGeneration(t *testing
 	}
 	if current.SessionID != hB.id {
 		t.Fatalf("peer generation = %s, want %s", current.SessionID, hB.id)
+	}
+}
+
+func TestFirstStreamCancellationDoesNotStopGatewayLifecycle(t *testing.T) {
+	r := newRig(t, false)
+	clusterID := activeClusterForSessions(t, r)
+	r.gw.cfg.SessionTTL = 160 * time.Millisecond
+	r.gw.cfg.SessionRenewInterval = 20 * time.Millisecond
+	r.gw.cfg.SessionRenewJitter = 0
+
+	firstCtx, cancelFirst := context.WithCancel(context.Background())
+	first, err := r.gw.admitSession(firstCtx, clusterID, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.gw.admitSession(context.Background(), clusterID, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first.done:
+	case <-time.After(time.Second):
+		t.Fatal("second generation did not replace the first")
+	}
+	cancelFirst()
+
+	// A per-stream cancellation must not terminate the pod's listener/renewal
+	// goroutines. On the broken lifecycle this wait succeeds immediately.
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 75*time.Millisecond)
+	defer cancelWait()
+	if err := waitForWG(waitCtx, &r.gw.runWG); err == nil {
+		t.Fatal("first stream cancellation stopped the gateway runtime")
+	}
+	time.Sleep(2 * r.gw.cfg.SessionTTL)
+	if !r.gw.hasLiveSession(clusterID) {
+		t.Fatal("second generation was not renewed after the first stream cancelled")
+	}
+	select {
+	case <-second.done:
+		t.Fatal("second generation was drained without a replacement")
+	default:
+	}
+
+	peer := newPeerGateway(t, r)
+	peerGeneration := mustAdmitSession(t, peer, clusterID)
+	select {
+	case <-second.done:
+	case <-time.After(time.Second):
+		t.Fatal("listener did not drain the second generation after peer takeover")
+	}
+
+	// A later stream on the original pod must still admit, notify its peer,
+	// and participate in the same renewal loop.
+	third, err := r.gw.admitSession(context.Background(), clusterID, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-peerGeneration.done:
+	case <-time.After(time.Second):
+		t.Fatal("future admission did not notify and drain the peer generation")
+	}
+	time.Sleep(2 * r.gw.cfg.SessionTTL)
+	if !r.gw.hasLiveSession(clusterID) {
+		t.Fatal("future generation was not renewed")
+	}
+	select {
+	case <-third.done:
+		t.Fatal("future generation was drained without a replacement")
+	default:
+	}
+}
+
+type blockingAcquireStore struct {
+	sessionStore
+	entered chan struct{}
+	proceed chan struct{}
+}
+
+func (s *blockingAcquireStore) Acquire(ctx context.Context, clusterID, ownerInstance string, ttl time.Duration) (*agentSession, error) {
+	close(s.entered)
+	select {
+	case <-s.proceed:
+		return s.sessionStore.Acquire(ctx, clusterID, ownerInstance, ttl)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestConnectAdmissionLosingShutdownReleasesAcquiredGeneration(t *testing.T) {
+	r := newRig(t, false)
+	clusterID := activeClusterForSessions(t, r)
+	store := &blockingAcquireStore{
+		sessionStore: r.gw.sessionStore,
+		entered:      make(chan struct{}),
+		proceed:      make(chan struct{}),
+	}
+	r.gw.sessionStore = store
+	ctx := context.WithValue(context.Background(), agentIdentityKey{}, &authn.Identity{ClusterID: clusterID})
+	connectDone := make(chan error, 1)
+	go func() {
+		connectDone <- r.gw.Connect(ctx, agentv1connect.EventStreamServiceConnectServerStream{})
+	}()
+	select {
+	case <-store.entered:
+	case <-time.After(time.Second):
+		t.Fatal("Connect did not reach Acquire")
+	}
+
+	// Shutdown snapshots no local handle while Acquire is paused. Once the
+	// acquisition resumes, registration loses to shutdown and must release its
+	// own generation rather than leaving false cluster-wide presence.
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelShutdown()
+	if err := r.gw.Shutdown(shutdownCtx); err != nil {
+		t.Fatal(err)
+	}
+	close(store.proceed)
+	select {
+	case err := <-connectDone:
+		if connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Fatalf("Connect error = %v, want unavailable", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Connect did not finish after shutdown")
+	}
+	if r.gw.hasLiveSession(clusterID) {
+		t.Fatal("rejected admission left a live agent_sessions generation")
 	}
 }

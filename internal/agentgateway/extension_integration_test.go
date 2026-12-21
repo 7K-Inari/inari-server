@@ -137,7 +137,7 @@ func TestExtensionInvokeTunnel(t *testing.T) {
 		t.Error("no extension.action_invoked audit row attributed to ext-argocd")
 	}
 
-	if err := r.gw.Queue().Complete(ctx, cmdID, "acked", "refresh dispatched"); err != nil {
+	if err := r.gw.Queue().Complete(ctx, cluster.ID, cmdID, "acked", "refresh dispatched"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -194,7 +194,7 @@ func TestExtensionInvokeGeneratedHTTPRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(due) == 1 {
-			if err := r.gw.Queue().Complete(ctx, due[0].ID, "acked", "refresh dispatched"); err != nil {
+			if err := r.gw.Queue().Complete(ctx, cluster.ID, due[0].ID, "acked", "refresh dispatched"); err != nil {
 				t.Fatal(err)
 			}
 			break
@@ -342,7 +342,7 @@ func TestExtensionInvokeUserCredentialRef(t *testing.T) {
 	if strings.Contains(string(due[0].Payload), "self-asserted") {
 		t.Fatalf("self-asserted ref leaked into payload: %s", due[0].Payload)
 	}
-	if err := r.gw.Queue().Complete(ctx, due[0].ID, "nacked", "drain"); err != nil {
+	if err := r.gw.Queue().Complete(ctx, cluster.ID, due[0].ID, "nacked", "drain"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -361,7 +361,7 @@ func TestExtensionInvokeUserCredentialRef(t *testing.T) {
 		}
 		if len(due) == 1 && strings.Contains(string(due[0].Payload), "ucr_01JABCXYZ") {
 			payload = string(due[0].Payload)
-			if err := r.gw.Queue().Complete(ctx, due[0].ID, "acked", "ok"); err != nil {
+			if err := r.gw.Queue().Complete(ctx, cluster.ID, due[0].ID, "acked", "ok"); err != nil {
 				t.Fatal(err)
 			}
 			break

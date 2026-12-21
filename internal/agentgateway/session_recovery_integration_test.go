@@ -16,8 +16,13 @@ import (
 
 func activeClusterForSessions(t *testing.T, r *rig) string {
 	t.Helper()
+	return activeClusterNamedForSessions(t, r, "kind-dev")
+}
+
+func activeClusterNamedForSessions(t *testing.T, r *rig, name string) string {
+	t.Helper()
 	ctx := context.Background()
-	cluster, err := r.registry.CreateCluster(ctx, "user-1", "org:1", "kind-dev", nil)
+	cluster, err := r.registry.CreateCluster(ctx, "user-1", "org:1", name, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

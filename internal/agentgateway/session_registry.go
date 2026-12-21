@@ -14,10 +14,11 @@ import (
 // generation. Eviction is idempotent so notification, renewal, and shutdown
 // paths may race without double-closing or double-cancelling.
 type sessionHandle struct {
-	id     string
-	cancel context.CancelFunc
-	done   chan struct{}
-	once   sync.Once
+	id       string
+	cancel   context.CancelFunc
+	done     chan struct{}
+	dispatch chan struct{}
+	once     sync.Once
 }
 
 func (g *Gateway) admissionLock(clusterID string) *sync.Mutex {
@@ -32,7 +33,7 @@ func (g *Gateway) registerSession(clusterID string, cancel context.CancelFunc) *
 }
 
 func (g *Gateway) registerSessionWithID(clusterID, sessionID string, cancel context.CancelFunc) *sessionHandle {
-	h := &sessionHandle{id: sessionID, cancel: cancel, done: make(chan struct{})}
+	h := &sessionHandle{id: sessionID, cancel: cancel, done: make(chan struct{}), dispatch: make(chan struct{}, 1)}
 	g.sessionsMu.Lock()
 	defer g.sessionsMu.Unlock()
 	if g.sessions == nil {
@@ -144,6 +145,7 @@ func (g *Gateway) releaseSession(clusterID string, h *sessionHandle) {
 	if err := g.sessionStore.Release(ctx, clusterID, h.id, g.cfg.InstanceID); err != nil {
 		slog.Warn("agentgateway: release session generation", "cluster", clusterID, "error", err)
 	}
+	g.signalPresence(clusterID)
 }
 
 func (g *Gateway) renewSessions(ctx context.Context) {

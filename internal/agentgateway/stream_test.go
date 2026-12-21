@@ -219,27 +219,54 @@ func TestSessionUnknownTypeDropped(t *testing.T) {
 }
 
 type fakeQueue struct {
-	rows      map[string]*types.AgentCommand
-	completed []string
+	rows         map[string]*types.AgentCommand
+	completed    []string
+	resolveCalls int
+	getCalls     int
+	batchIDs     []string
 }
 
 func (q *fakeQueue) Enqueue(context.Context, *types.AgentCommand) error { return nil }
 func (q *fakeQueue) Due(context.Context, string, int) ([]types.AgentCommand, error) {
 	return nil, nil
 }
-func (q *fakeQueue) MarkDelivered(context.Context, string) error { return nil }
-func (q *fakeQueue) Complete(_ context.Context, id string, _ types.CommandStatus, _ string) error {
+func (q *fakeQueue) MarkDeliveredBatch(_ context.Context, _ string, ids []string) error {
+	q.batchIDs = append(q.batchIDs, ids...)
+	return nil
+}
+func (q *fakeQueue) Complete(_ context.Context, _, id string, _ types.CommandStatus, _ string) error {
 	q.completed = append(q.completed, id)
 	return nil
 }
 func (q *fakeQueue) CompletePendingByType(context.Context, string, string, string) error {
 	return nil
 }
-func (q *fakeQueue) Get(_ context.Context, id string) (*types.AgentCommand, error) {
+func (q *fakeQueue) GetForCluster(_ context.Context, _, id string) (*types.AgentCommand, error) {
+	q.getCalls++
 	if c, ok := q.rows[id]; ok {
 		return c, nil
 	}
 	return nil, pgx.ErrNoRows
+}
+func (q *fakeQueue) ResolveForAck(_ context.Context, clusterID, bareID string) (*types.AgentCommand, error) {
+	q.resolveCalls++
+	ids := []string{bareID}
+	for _, prefix := range ackCommandPrefixes {
+		ids = append(ids, prefix+bareID)
+	}
+	var match *types.AgentCommand
+	for _, id := range ids {
+		if c, ok := q.rows[id]; ok && (c.ClusterID == "" || c.ClusterID == clusterID) {
+			if match != nil {
+				return nil, ErrAmbiguousCommandID
+			}
+			match = c
+		}
+	}
+	if match == nil {
+		return nil, pgx.ErrNoRows
+	}
+	return match, nil
 }
 
 type fakeFailureSink struct{ marked []string }
@@ -282,6 +309,9 @@ func TestAckResolvesNamespacedQueueID(t *testing.T) {
 	}
 	if len(q.completed) != 1 || q.completed[0] != "register-argocd-app:web-1" {
 		t.Fatalf("completed = %v", q.completed)
+	}
+	if q.resolveCalls != 1 || q.getCalls != 0 {
+		t.Fatalf("ACK resolution used %d resolve calls and %d fallback reads", q.resolveCalls, q.getCalls)
 	}
 }
 

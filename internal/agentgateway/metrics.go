@@ -12,6 +12,7 @@ type Metrics interface {
 	SessionEvent(ctx context.Context, operation, result string)
 	SessionRenewal(ctx context.Context, renewed, lost int, duration time.Duration, err error)
 	ListenerEvent(ctx context.Context, result string)
+	CommandEvent(ctx context.Context, operation, result string)
 }
 
 // WithMetrics attaches module-local telemetry without importing shared wiring.
@@ -31,5 +32,11 @@ func (g *Gateway) sessionEvent(ctx context.Context, operation, result string) {
 func (g *Gateway) listenerEvent(ctx context.Context, result string) {
 	if g.metrics != nil {
 		g.metrics.ListenerEvent(ctx, result)
+	}
+}
+
+func (g *Gateway) commandEvent(ctx context.Context, operation, result string) {
+	if g.metrics != nil {
+		g.metrics.CommandEvent(ctx, operation, result)
 	}
 }

@@ -3,14 +3,14 @@ package authz
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// TestTupleWriterRestoresSweptTuples pins the decommission-denied fix: a
-// tenant.restored event must re-write exactly the tuples that
-// tenant.deleting swept (same snapshot, write direction).
+// Team deletion reads membership directly from OpenFGA because the relational
+// team and membership rows have already been cascaded away.
 func TestTupleWriterTeamDeletedRetractsMembers(t *testing.T) {
 	st := &syncStore{existing: []Tuple{
 		{User: "user:u1", Relation: RelationMember, Object: "team:t9"},
@@ -29,6 +29,36 @@ func TestTupleWriterTeamDeletedRetractsMembers(t *testing.T) {
 		if tuple.Object != "team:t9" || tuple.Relation != RelationMember {
 			t.Errorf("unexpected deletion %+v", tuple)
 		}
+	}
+}
+
+type deleteBatchLimitedStore struct {
+	syncStore
+	deleteBatches int
+}
+
+func (s *deleteBatchLimitedStore) DeleteTuples(ctx context.Context, tuples []Tuple) error {
+	if len(tuples) > 100 {
+		return fmt.Errorf("delete batch has %d tuples, maximum is 100", len(tuples))
+	}
+	s.deleteBatches++
+	return s.syncStore.DeleteTuples(ctx, tuples)
+}
+
+func TestTupleWriterTeamDeletedBatchesMemberRetraction(t *testing.T) {
+	st := &deleteBatchLimitedStore{}
+	for i := 0; i < 101; i++ {
+		st.existing = append(st.existing, Tuple{
+			User: UserObject(fmt.Sprintf("u-%03d", i)), Relation: RelationMember, Object: TeamObject("team-large"),
+		})
+	}
+	w := NewTupleWriter(st)
+	ev := event(t, types.EventTeamDeleted, types.TeamCreatedPayload{OrgID: "org:1", TeamID: "team-large"})
+	if err := w.Handle(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.deleted) != 101 || st.deleteBatches != 2 {
+		t.Fatalf("deleted = %d in %d batches, want 101 in 2 batches", len(st.deleted), st.deleteBatches)
 	}
 }
 

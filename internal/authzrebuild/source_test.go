@@ -39,7 +39,7 @@ func TestCompositeSourceLoadsRequiredKeycloakGroups(t *testing.T) {
 		Organizations: []Organization{{ID: "org:o", Status: "active"}},
 		Teams: []authz.TeamGroupRef{
 			{OrgID: "org:o", TeamID: "t1", GroupPath: "tenant-acme/admins"},
-			{OrgID: "org:o", TeamID: "t2", GroupPath: ""},
+			{OrgID: "org:o", TeamID: "t2", GroupPath: "tenant-acme/viewers"},
 		},
 	}
 	keycloak := &fakeKeycloakReader{
@@ -57,7 +57,7 @@ func TestCompositeSourceLoadsRequiredKeycloakGroups(t *testing.T) {
 	if len(snapshot.PlatformAdmins) != 1 || snapshot.PlatformAdmins[0] != "root" {
 		t.Fatalf("platform admins = %v", snapshot.PlatformAdmins)
 	}
-	if len(keycloak.groupCalls) != 1 || keycloak.groupCalls[0] != "tenant-acme/admins" {
+	if len(keycloak.groupCalls) != 2 || keycloak.groupCalls[0] != "tenant-acme/admins" || keycloak.groupCalls[1] != "tenant-acme/viewers" {
 		t.Fatalf("group calls = %v", keycloak.groupCalls)
 	}
 }
@@ -68,5 +68,20 @@ func TestCompositeSourceDoesNotTreatKeycloakFailureAsEmpty(t *testing.T) {
 	source := NewSource(relationalSourceFunc(func(context.Context) (Snapshot, error) { return relational, nil }), keycloak, "platform-admins")
 	if _, err := source.LoadSnapshot(context.Background()); err == nil {
 		t.Fatal("Keycloak failure must fail snapshot loading")
+	}
+}
+
+func TestCompositeSourceRejectsTeamWithoutGroupPath(t *testing.T) {
+	relational := Snapshot{
+		Organizations: []Organization{{ID: "org:o", Status: "active"}},
+		Teams:         []authz.TeamGroupRef{{OrgID: "org:o", TeamID: "t1"}},
+	}
+	keycloak := &fakeKeycloakReader{}
+	source := NewSource(relationalSourceFunc(func(context.Context) (Snapshot, error) { return relational, nil }), keycloak, "platform-admins")
+	if _, err := source.LoadSnapshot(context.Background()); err == nil {
+		t.Fatal("missing group path must fail rather than rebuild the team as empty")
+	}
+	if len(keycloak.groupCalls) != 0 {
+		t.Fatalf("group calls = %v, want no membership lookup for an invalid path", keycloak.groupCalls)
 	}
 }

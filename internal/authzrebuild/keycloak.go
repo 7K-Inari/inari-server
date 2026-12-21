@@ -15,7 +15,7 @@ func loadKeycloak(ctx context.Context, snapshot Snapshot, reader KeycloakReader,
 	}
 	for _, team := range snapshot.Teams {
 		if team.GroupPath == "" {
-			continue
+			return Snapshot{}, fmt.Errorf("authzrebuild: team %q has no Keycloak group path", team.TeamID)
 		}
 		users, err := reader.ListGroupMemberUsers(ctx, team.GroupPath)
 		if err != nil {

@@ -119,10 +119,19 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 			return err
 		}
 		tuples = append(tuples, members...)
-		if len(tuples) == 0 {
-			return nil
+		// OpenFGA accepts at most 100 deletions per write. Large teams must not
+		// make the entire team.deleted event fail after members are included.
+		for len(tuples) > 0 {
+			batch := tuples
+			if len(batch) > 100 {
+				batch = batch[:100]
+			}
+			if err := w.store.DeleteTuples(ctx, batch); err != nil {
+				return err
+			}
+			tuples = tuples[len(batch):]
 		}
-		return w.store.DeleteTuples(ctx, tuples)
+		return nil
 	case types.EventMembershipAdded, types.EventMembershipRemoved:
 		var p types.MembershipPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {

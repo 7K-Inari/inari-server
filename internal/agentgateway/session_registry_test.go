@@ -8,7 +8,9 @@ import (
 	"time"
 
 	agentv1 "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -127,6 +129,40 @@ func TestRenewSessionsUsesOneSetBasedCallAndDrainsLostGeneration(t *testing.T) {
 	case <-h2.done:
 		t.Fatal("renewed generation was drained")
 	default:
+	}
+}
+
+type lateRunStore struct{ sessionStore }
+
+func (lateRunStore) ReleaseOwnedBatch(context.Context, string, []string) error { return nil }
+
+func TestRunAfterCompletedShutdownDoesNotRestartGateway(t *testing.T) {
+	// pgxpool.New is lazy: the loopback-only pool lets the broken path start
+	// its listener without Docker, while the fixed path never starts anything.
+	pool, err := pgxpool.New(context.Background(), "postgres://127.0.0.1:1/postgres?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	gw := &Gateway{
+		db:            &db.DB{Pool: pool},
+		sessionStore:  lateRunStore{},
+		cfg:           (&Config{}).withDefaults(),
+		accepting:     true,
+		listenerReady: make(chan struct{}),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := gw.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gw.Run(context.Background())
+	if gw.runCancel != nil {
+		gw.runCancel()
+		if err := waitForWG(ctx, &gw.runWG); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("Run restarted gateway listener/renewal after Shutdown completed")
 	}
 }
 

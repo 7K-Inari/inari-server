@@ -52,6 +52,9 @@ func (g *Gateway) admitSession(ctx context.Context, clusterID string, cancel con
 	if g.sessionStore == nil || g.db == nil {
 		return nil, errors.New("agentgateway: session store is not configured")
 	}
+	if !g.admissionAllowed() {
+		return nil, errors.New("agentgateway: gateway is draining")
+	}
 	// Admission may start the module before W4 wires the process lifecycle,
 	// but a stream must never own the gateway-wide listener/renewal lifetime.
 	// An explicit process-level Run call still supplies its own context.

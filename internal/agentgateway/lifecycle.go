@@ -13,6 +13,13 @@ func (g *Gateway) Run(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Serialize startup with the shutdown transition so runCancel is either
+	// visible to Shutdown or no goroutines are created after shutdown begins.
+	g.lifecycleMu.Lock()
+	defer g.lifecycleMu.Unlock()
+	if g.shuttingDown {
+		return
+	}
 	g.runOnce.Do(func() {
 		if g.db == nil || g.sessionStore == nil {
 			return

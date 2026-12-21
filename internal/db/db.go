@@ -32,11 +32,21 @@ type Querier interface {
 }
 
 type DB struct {
-	Pool *pgxpool.Pool
+	Pool      *pgxpool.Pool
+	component Component
 }
 
-func Connect(ctx context.Context, url string) (*DB, error) {
-	pool, err := pgxpool.New(ctx, url)
+// ConnectWithPoolConfig creates and verifies a pool with an explicit component budget.
+// Every failure after pool construction closes the pool before returning.
+func ConnectWithPoolConfig(ctx context.Context, url string, cfg PoolConfig) (*DB, error) {
+	parsed, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("db: connect: %w", err)
+	}
+	if err := cfg.ApplyTo(parsed); err != nil {
+		return nil, fmt.Errorf("db: connect: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, parsed)
 	if err != nil {
 		return nil, fmt.Errorf("db: connect: %w", err)
 	}
@@ -44,7 +54,12 @@ func Connect(ctx context.Context, url string) (*DB, error) {
 		pool.Close()
 		return nil, fmt.Errorf("db: ping: %w", err)
 	}
-	return &DB{Pool: pool}, nil
+	return &DB{Pool: pool, component: cfg.Component}, nil
+}
+
+// Connect preserves the library/test entrypoint with the explicit tool budget.
+func Connect(ctx context.Context, url string) (*DB, error) {
+	return ConnectWithPoolConfig(ctx, url, DefaultPoolConfig(ComponentTool))
 }
 
 func (d *DB) Close() { d.Pool.Close() }

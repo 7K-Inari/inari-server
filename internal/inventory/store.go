@@ -270,7 +270,10 @@ func sameStatusTime(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Equal(*b)
+	// pgx encodes timestamptz at PostgreSQL's microsecond precision. Compare
+	// the values as they are actually persisted so an identical replay cannot
+	// become a material change merely because the proto carried nanoseconds.
+	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
 }
 
 // MarkFailed moves an instance out of deploying/upgrading into failed with

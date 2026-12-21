@@ -149,6 +149,60 @@ func TestAppStatusComparesEveryMaterialFieldAndSuppressesDuplicates(t *testing.T
 	}
 }
 
+func TestAppStatusPostgresMicrosecondReplayIsNoOp(t *testing.T) {
+	database, ctx := setupStoreTest(t)
+	seedOrg(t, database, ctx, "org:1", "acme")
+	clusterID := seedCluster(t, database, ctx, "org:1", "prod")
+	inst := newStatusInstance(t, database, "org:1", clusterID, types.ResourceRef{})
+	svc := NewService(database, NewStore(), audit.NewStore(), nil)
+	finished := time.Date(2026, 11, 21, 1, 1, 0, 123456789, time.UTC)
+	upd := StatusUpdate{
+		Resource: types.ResourceRef{Kind: "Application", Name: "inari-" + strings.ToLower(inst.ID), Namespace: "argocd"},
+		Health:   "healthy", Sync: "synced", Message: "ready", ObservedRevision: "rev-1",
+		SyncOperationID: "op-1", SyncOperationPhase: "succeeded", OperationFinishedAt: finished,
+	}
+	if matched, err := svc.ApplyStatus(ctx, "org:1", clusterID, upd); err != nil || !matched {
+		t.Fatalf("first app status matched=%v err=%v", matched, err)
+	}
+	var stored time.Time
+	if err := database.Pool.QueryRow(ctx, `SELECT operation_finished_at FROM resource_instances WHERE id = $1`, inst.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Nanosecond() != 123456000 {
+		t.Fatalf("stored operation_finished_at = %s, want pgx/PostgreSQL microsecond truncation", stored)
+	}
+	firstUpdated := instanceUpdatedAt(t, database, inst.ID)
+	auditCount, outboxCount := inventoryEventCounts(t, database, "instance.app_status", types.EventInstanceStatus)
+	if auditCount != 1 || outboxCount != 1 {
+		t.Fatalf("initial app status audit/outbox = %d/%d, want 1/1", auditCount, outboxCount)
+	}
+
+	if matched, err := svc.ApplyStatus(ctx, "org:1", clusterID, upd); err != nil || !matched {
+		t.Fatalf("identical app replay matched=%v err=%v", matched, err)
+	}
+	if got := instanceUpdatedAt(t, database, inst.ID); !got.Equal(firstUpdated) {
+		t.Fatalf("identical sub-microsecond replay bumped updated_at: %v -> %v", firstUpdated, got)
+	}
+	auditCount, outboxCount = inventoryEventCounts(t, database, "instance.app_status", types.EventInstanceStatus)
+	if auditCount != 1 || outboxCount != 1 {
+		t.Fatalf("identical sub-microsecond replay audit/outbox = %d/%d, want 1/1", auditCount, outboxCount)
+	}
+
+	// A change visible at PostgreSQL precision must remain material.
+	time.Sleep(time.Millisecond)
+	upd.OperationFinishedAt = finished.Add(time.Microsecond)
+	if matched, err := svc.ApplyStatus(ctx, "org:1", clusterID, upd); err != nil || !matched {
+		t.Fatalf("material timestamp change matched=%v err=%v", matched, err)
+	}
+	auditCount, outboxCount = inventoryEventCounts(t, database, "instance.app_status", types.EventInstanceStatus)
+	if auditCount != 2 || outboxCount != 2 {
+		t.Fatalf("material timestamp change audit/outbox = %d/%d, want 2/2", auditCount, outboxCount)
+	}
+	if got := instanceUpdatedAt(t, database, inst.ID); !got.After(firstUpdated) {
+		t.Fatalf("material timestamp change did not advance updated_at: %v -> %v", firstUpdated, got)
+	}
+}
+
 func TestConcurrentIdenticalAddonStatusProducesOneEvent(t *testing.T) {
 	database, ctx := setupStoreTest(t)
 	seedOrg(t, database, ctx, "org:1", "acme")

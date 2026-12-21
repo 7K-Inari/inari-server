@@ -106,6 +106,43 @@ func TestWebhookSenderNoSecretNoSignature(t *testing.T) {
 	}
 }
 
+func TestSendersPropagateStableIdempotency(t *testing.T) {
+	for _, kind := range []string{types.NotificationKindSlack, types.NotificationKindWebhook} {
+		t.Run(kind, func(t *testing.T) {
+			var key, eventID string
+			var body []byte
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key = r.Header.Get("Idempotency-Key")
+				eventID = r.Header.Get("X-Inari-Event-ID")
+				body, _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			ep := &types.NotificationEndpoint{Kind: kind, URL: srv.URL}
+			message := Message{Text: "hello", EventType: "approval.requested", EventID: 42, IdempotencyKey: "outbox:42:endpoint:ep-1"}
+			sender, err := SenderFor(kind, NewSlackSender(nil), NewWebhookSender(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sender.Send(context.Background(), ep, message); err != nil {
+				t.Fatal(err)
+			}
+			if key != message.IdempotencyKey || eventID != "42" {
+				t.Fatalf("idempotency headers = %q/%q", key, eventID)
+			}
+			if kind == types.NotificationKindWebhook {
+				var envelope map[string]any
+				if err := json.Unmarshal(body, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				if envelope["eventId"] != float64(42) {
+					t.Fatalf("webhook eventId = %v", envelope["eventId"])
+				}
+			}
+		})
+	}
+}
+
 func TestWebhookSenderErrorOn500(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

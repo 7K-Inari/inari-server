@@ -170,7 +170,8 @@ func TestHandleDeliversAndRecords(t *testing.T) {
 		t.Fatalf("delivery: %s %d", status, attempts)
 	}
 
-	// Failing endpoint must not fail Handle and must record a failed row.
+	// A transient sender failure is durably recorded and returned for retry.
+	// The already-delivered hook must not send again during that replay.
 	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -180,8 +181,8 @@ func TestHandleDeliversAndRecords(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Handle(ctx, ev); err != nil {
-		t.Fatal(err)
+	if err := svc.Handle(ctx, ev); err == nil {
+		t.Fatal("transient sender failure was falsely acknowledged")
 	}
 	var failed int
 	if err := database.Pool.QueryRow(ctx,
@@ -201,13 +202,138 @@ func TestHandleDeliversAndRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := atomic.LoadInt32(&hits)
+	if err := svc.Handle(ctx, ev); err == nil {
+		t.Fatal("still-failing endpoint was falsely acknowledged")
+	}
+	if atomic.LoadInt32(&hits) != before {
+		t.Fatal("delivered endpoint sent a duplicate while filtered/broken endpoints were retried")
+	}
+	_ = filtered
+}
+
+func TestHandleRetriesTransientFailureAndSuppressesDeliveredReplay(t *testing.T) {
+	database := itDB(t)
+	ctx := context.Background()
+	var hits int32
+	var firstKey, secondKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempt := atomic.AddInt32(&hits, 1)
+		if attempt == 1 {
+			firstKey = r.Header.Get("Idempotency-Key")
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		secondKey = r.Header.Get("Idempotency-Key")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	svc := newService(t, database, nil, nil)
+	ep, err := svc.CreateEndpoint(ctx, "user-1", "org:1", notifications.EndpointInput{
+		Name: "flaky-replay", Kind: types.NotificationKindWebhook, URL: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := &types.OutboxEvent{ID: 2, OrgID: "org:1", EventType: types.EventApprovalRequested, Payload: json.RawMessage(`{"orgId":"org:1"}`)}
+	if err := svc.Handle(ctx, ev); err == nil {
+		t.Fatal("transient failure was acknowledged")
+	}
+	if err := svc.Handle(ctx, ev); err != nil {
+		t.Fatalf("retry did not recover: %v", err)
+	}
+	if firstKey == "" || firstKey != secondKey {
+		t.Fatalf("idempotency keys changed across retry: %q -> %q", firstKey, secondKey)
+	}
 	if err := svc.Handle(ctx, ev); err != nil {
 		t.Fatal(err)
 	}
-	if atomic.LoadInt32(&hits) != before+1 { // only the unfiltered "hook" endpoint
-		t.Fatalf("filtered endpoint should not receive event")
+	if atomic.LoadInt32(&hits) != 2 {
+		t.Fatalf("delivered replay caused another send: hits = %d", hits)
 	}
-	_ = filtered
+	var rows, attempts int
+	var status string
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*),max(attempts),max(status) FROM notification_deliveries WHERE endpoint_id=$1`, ep.ID).Scan(&rows, &attempts, &status); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || attempts != 2 || status != types.DeliveryStatusDelivered {
+		t.Fatalf("durable delivery rows=%d attempts=%d status=%s", rows, attempts, status)
+	}
+}
+
+func TestHandleTerminalFailureSuppressesRetry(t *testing.T) {
+	database := itDB(t)
+	ctx := context.Background()
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	svc := newService(t, database, nil, nil)
+	if _, err := svc.CreateEndpoint(ctx, "user-1", "org:1", notifications.EndpointInput{
+		Name: "terminal", Kind: types.NotificationKindWebhook, URL: srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev := &types.OutboxEvent{ID: 2, OrgID: "org:1", EventType: types.EventApprovalRequested, Payload: json.RawMessage(`{"orgId":"org:1"}`)}
+	for attempt := 1; attempt <= 5; attempt++ {
+		err := svc.Handle(ctx, ev)
+		if attempt < 5 && err == nil {
+			t.Fatalf("attempt %d was falsely acknowledged before terminal state", attempt)
+		}
+		if attempt == 5 && err != nil {
+			t.Fatalf("terminal failed delivery was not acknowledged: %v", err)
+		}
+	}
+	if err := svc.Handle(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&hits) != 5 {
+		t.Fatalf("terminal failed delivery was sent again: hits = %d", hits)
+	}
+}
+
+func TestHandleRetriesPersistenceFailure(t *testing.T) {
+	database := itDB(t)
+	ctx := context.Background()
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	svc := newService(t, database, nil, nil)
+	if _, err := svc.CreateEndpoint(ctx, "user-1", "org:1", notifications.EndpointInput{
+		Name: "persistence", Kind: types.NotificationKindWebhook, URL: srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `ALTER TABLE notification_deliveries RENAME TO notification_deliveries_offline`); err != nil {
+		t.Fatal(err)
+	}
+	renamed := true
+	t.Cleanup(func() {
+		if renamed {
+			_, _ = database.Pool.Exec(context.Background(), `ALTER TABLE notification_deliveries_offline RENAME TO notification_deliveries`)
+		}
+	})
+	ev := &types.OutboxEvent{ID: 2, OrgID: "org:1", EventType: types.EventApprovalRequested, Payload: json.RawMessage(`{"orgId":"org:1"}`)}
+	if err := svc.Handle(ctx, ev); err == nil {
+		t.Fatal("persistence outage was falsely acknowledged")
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatal("sender ran before the persistence lookup succeeded")
+	}
+	if _, err := database.Pool.Exec(ctx, `ALTER TABLE notification_deliveries_offline RENAME TO notification_deliveries`); err != nil {
+		t.Fatal(err)
+	}
+	renamed = false
+	if err := svc.Handle(ctx, ev); err != nil {
+		t.Fatalf("persistence recovery did not deliver: %v", err)
+	}
+	if atomic.LoadInt32(&hits) != 1 {
+		t.Fatalf("hits = %d, want 1 after recovery", hits)
+	}
 }
 
 func TestRetryFailed(t *testing.T) {
@@ -232,8 +358,8 @@ func TestRetryFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload, _ := json.Marshal(types.ApprovalPayload{OrgID: "org:1", ApprovalID: "ap-9", ItemID: "redis"})
-	if err := svc.Handle(ctx, &types.OutboxEvent{ID: 2, OrgID: "org:1", EventType: types.EventApprovalRequested, Payload: payload}); err != nil {
-		t.Fatal(err)
+	if err := svc.Handle(ctx, &types.OutboxEvent{ID: 2, OrgID: "org:1", EventType: types.EventApprovalRequested, Payload: payload}); err == nil {
+		t.Fatal("first transient send was falsely acknowledged")
 	}
 	var status string
 	if err := database.Pool.QueryRow(ctx,

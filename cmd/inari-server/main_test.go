@@ -56,6 +56,34 @@ func TestShutdownWithDrainWaitsBeforeClosing(t *testing.T) {
 	}
 }
 
+func TestGatewayLifecycleComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := os.ReadFile("lifecycle.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Join(strings.Fields(string(raw)+string(lifecycle)), " ")
+	for _, want := range []string{
+		"InstanceID: cfg.AgentInstanceID",
+		"SessionTTL: cfg.AgentSessionTTL",
+		"CommandPollInterval: cfg.AgentCommandPollInterval",
+		"ListenerReconnectMax: cfg.AgentListenerReconnectMax",
+		"gateway.Run(runtime.Context())",
+		"runtime.Stop()",
+		"gateway.Shutdown(",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("gateway lifecycle composition missing %q", want)
+		}
+	}
+	if strings.Index(source, "gateway.Run(runtime.Context())") > strings.Index(source, "srv.ListenAndServe()") {
+		t.Error("Gateway.Run must precede the HTTP listener")
+	}
+}
+
 func TestAuthorizationRebuildAndReadinessComposition(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {

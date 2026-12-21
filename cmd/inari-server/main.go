@@ -404,6 +404,8 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	runtime := newRuntimeSupervisor(ctx)
+	ctx = runtime.Context()
 
 	database, err := db.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -621,6 +623,16 @@ func run() error {
 		CurrentAgentVersion:     cfg.CurrentAgentVersion,
 		AgentSupportedRange:     cfg.AgentSupportedRange,
 		AgentRecommendedVersion: cfg.AgentRecommendedVersion,
+		InstanceID:              cfg.AgentInstanceID,
+		SessionTTL:              cfg.AgentSessionTTL,
+		SessionRenewInterval:    cfg.AgentSessionRenewInterval,
+		SessionRenewJitter:      cfg.AgentSessionRenewJitter,
+		ListenerReconnectMax:    cfg.AgentListenerReconnectMax,
+		CommandRetryAfter:       cfg.AgentCommandRetryAfter,
+		CommandPollInterval:     cfg.AgentCommandPollInterval,
+		CommandPollJitter:       cfg.AgentCommandPollJitter,
+		CommandAckFallback:      cfg.AgentCommandAckFallback,
+		PingInterval:            cfg.AgentPingInterval,
 		StreamMaxRecvBytes:      cfg.AgentStreamMaxRecvBytes,
 	}
 	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).
@@ -1062,7 +1074,9 @@ func run() error {
 		go leaderlease.Run(ctx, leaser, "resource-target-authz-sync", func(lctx context.Context) {
 			resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
 		}, log)
-		go worker.Run(ctx)
+		runtime.Go(func(ctx context.Context) {
+			worker.Run(ctx)
+		})
 	})
 
 	flagSvc := featureflags.NewService(database, flagStore, auditStore, cacheBackend, cfg.CacheBackend)
@@ -1198,6 +1212,7 @@ func run() error {
 		// connections at the timeout. Timeouts belong at the LB/proxy layer.
 		Protocols: protocols,
 	}
+	gateway.Run(runtime.Context())
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", cfg.HTTPAddr)
@@ -1211,7 +1226,7 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
-	return shutdownWithDrain(context.Background(), srv, cfg.ShutdownTimeout, shutdownDrainDelay)
+	return shutdownWithLifecycle(context.Background(), srv, gateway, runtime, cfg.ShutdownTimeout, shutdownDrainDelay)
 }
 
 // shutdownDrainDelay lets endpoint controllers observe the Terminating pod and

@@ -52,8 +52,7 @@ func itServerWithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitprovi
 	ctx := context.Background()
 	fake := gitprovider.NewFake()
 
-	// Seed the registry: default baseline (mirrors the tenant_git_configs
-	// row seeded by itDatabase) + a team repo.
+	// Seed the registry with the default baseline and a team repo.
 	if _, err := fake.EnsureRepo(ctx, "inari-dev/acme-inari-state"); err != nil {
 		t.Fatal(err)
 	}
@@ -511,18 +510,18 @@ func TestApprovalResumePreservesRepoID(t *testing.T) {
 	}
 }
 
-// TestQALegacyInstanceMutation pins the back-compat path for pre-0036
+// TestQAUnattributedInstanceMutation covers current discovered/unattributed
 // instances (repo_id NULL): mutations resolve the org default repo, accept
 // only the empty/"default" selector, and self-heal the attribution —
 // MarkDeployed backfills repo_id to the repo the mutation just wrote
 // (COALESCE: an already-attributed row is never moved).
-func TestQALegacyInstanceMutation(t *testing.T) {
+func TestQAUnattributedInstanceMutation(t *testing.T) {
 	srv, database, git, _, baselineID, teamRepoID := itServerWithRepoResolver(t)
 	defer srv.Close()
 	ctx := context.Background()
 
 	d := deployInstance(t, srv, deployBody(""))
-	// Simulate a pre-0036 row: clear the recorded repo.
+	// Start with a valid unattributed/discovered row.
 	if _, err := database.Pool.Exec(ctx,
 		`UPDATE resource_instances SET repo_id = NULL WHERE id = $1`, d.InstanceID); err != nil {
 		t.Fatal(err)
@@ -535,7 +534,7 @@ func TestQALegacyInstanceMutation(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("legacy upgrade with default row id: got %d, want 200 (%s)", code, body)
 	}
-	// A team repo id is rejected (422) — the legacy row's manifests are not
+	// A team repo id is rejected (422) — the unattributed row's manifests are not
 	// there.
 	code, body = itReq(t, srv, "POST", "/api/v1/tenants/acme/instances/"+d.InstanceID+"/upgrade", "good",
 		`{"toVersion":"1.1.0","repoId":"`+teamRepoID+`"}`)
@@ -556,15 +555,15 @@ func TestQALegacyInstanceMutation(t *testing.T) {
 	// The mutation self-heals the attribution: repo_id backfills to the
 	// default repo the upgrade wrote to.
 	if got := instanceRepoID(t, database, d.InstanceID); got != baselineID {
-		t.Errorf("legacy instance repo_id = %q after upgrade, want backfilled default %q", got, baselineID)
+		t.Errorf("unattributed instance repo_id = %q after upgrade, want backfilled default %q", got, baselineID)
 	}
 
-	// Delete resolves the default repo for the legacy row.
+	// Delete resolves the default repo for the unattributed row.
 	code, body = itReq(t, srv, "DELETE", "/api/v1/tenants/acme/instances/"+d.InstanceID, "good", "")
 	if code != http.StatusOK {
 		t.Fatalf("legacy delete: %d %s", code, body)
 	}
 	if _, ok := git.Files("inari-dev/acme-inari-state", "main")["clusters/cluster-1/core/postgres-aws/my-db/instance.yaml"]; ok {
-		t.Error("legacy instance manifest still present in default repo after delete")
+		t.Error("unattributed instance manifest still present in default repo after delete")
 	}
 }

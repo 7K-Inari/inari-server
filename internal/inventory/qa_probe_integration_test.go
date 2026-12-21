@@ -105,8 +105,7 @@ func TestQANilKeyRef(t *testing.T) {
 	}
 }
 
-// QA: same nil-KeyRef probe against the legacy config path (pre-existing
-// pattern, but the new syncDefaultRepoFromConfig doubles the exposure).
+// QA: nil-KeyRef rejection through the effective config/default-repo write.
 func TestQANilKeyRefConfig(t *testing.T) {
 	database, ctx := setupStoreTest(t)
 	seedOrg(t, database, ctx, "org:1", "acme")

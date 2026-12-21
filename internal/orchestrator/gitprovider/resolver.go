@@ -16,7 +16,7 @@ const (
 	AuthModelPlatform AuthModel = "platform"
 	// AuthModelBYO is a tenant-supplied GitHub App (model B override).
 	AuthModelBYO AuthModel = "byo"
-	// AuthModelStatic is a fixed provider (fake/dev or legacy wiring).
+	// AuthModelStatic is a fixed provider (fake/dev wiring).
 	AuthModelStatic AuthModel = "static"
 	// AuthModelUser is the calling user's own git identity (model C): a
 	// per-user OAuth connection (ADR-0012) minting user access tokens.
@@ -148,7 +148,7 @@ func (rr *RepoResolver) effectiveConfig(row *types.TenantGitRepo) *types.TenantG
 	}
 }
 
-// StaticResolver wraps a single Provider (fake/dev and legacy wiring).
+// StaticResolver wraps a single Provider (fake/dev wiring).
 type StaticResolver struct{ P Provider }
 
 func (s StaticResolver) ForTenant(context.Context, *types.TenantGitConfig) (Provider, *AuthInfo, error) {

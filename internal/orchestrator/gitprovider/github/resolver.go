@@ -443,12 +443,6 @@ func (r *Resolver) noteNotFound(login string) {
 	r.mu.Unlock()
 }
 
-// appGet performs one App-JWT-authenticated GET against the platform base.
-func (r *Resolver) appGet(ctx context.Context, path string, out any) error {
-	_, err := r.appGetURL(ctx, r.apiBase+path, out)
-	return err
-}
-
 // appGetPage GETs one installations page, returning the Link header.
 func (r *Resolver) appGetPage(ctx context.Context, page int, out any) (string, error) {
 	return r.appGetURL(ctx, fmt.Sprintf("%s/app/installations?per_page=100&page=%d", r.apiBase, page), out)

@@ -179,10 +179,9 @@ func (s *Store) ApplyStatus(ctx context.Context, q db.Querier, clusterID string,
 	return it, true, nil
 }
 
-// MarkDeployed records the git outcome of a deploy/upgrade. repoID
-// backfills the instance's repo attribution (Feature A): a legacy NULL row
-// self-heals to the repo the mutation just wrote; an already-attributed row
-// is never moved (repo immutability).
+// MarkDeployed records the git outcome of a deploy/upgrade. repoID records
+// the first attribution for a currently unattributed/discovered instance;
+// an already-attributed row is never moved (repo immutability).
 func (s *Store) MarkDeployed(ctx context.Context, q db.Querier, id, version, commitSHA, prURL, repoID string, state types.InstanceState, bumpGeneration bool) error {
 	sql := `UPDATE resource_instances
         SET version = $2, commit_sha = $3, pr_url = $4, state = $5, updated_at = now(),
@@ -358,7 +357,7 @@ func gitAppFromColumns(appID int64, installationID *int64, keySecret, keyKey, ap
 // settings in the caller's transaction. No repository or credential columns
 // are mirrored into tenant_git_configs.
 func (s *Store) UpsertGitConfig(ctx context.Context, q db.Querier, c *types.TenantGitConfig) error {
-	if err := s.syncDefaultRepoFromConfig(ctx, q, c); err != nil {
+	if err := s.upsertDefaultRepoFromConfig(ctx, q, c); err != nil {
 		return err
 	}
 	var scaffoldOrg *string
@@ -378,9 +377,9 @@ func (s *Store) UpsertGitConfig(ctx context.Context, q db.Querier, c *types.Tena
 	return err
 }
 
-// syncDefaultRepoFromConfig upserts the org's default platform repo from a
-// legacy TenantGitConfig write.
-func (s *Store) syncDefaultRepoFromConfig(ctx context.Context, q db.Querier, c *types.TenantGitConfig) error {
+// upsertDefaultRepoFromConfig upserts the org's default platform registry row
+// from an effective TenantGitConfig write.
+func (s *Store) upsertDefaultRepoFromConfig(ctx context.Context, q db.Querier, c *types.TenantGitConfig) error {
 	var existing *string
 	err := q.QueryRow(ctx, `SELECT id FROM tenant_git_repos WHERE org_id = $1 AND is_default`, c.OrgID).
 		Scan(&existing)
@@ -658,10 +657,9 @@ func (s *Store) SetDefaultGitRepo(ctx context.Context, q db.Querier, orgID, id s
 }
 
 // ListGitReposWithoutWebhook returns every repo (all orgs) with no
-// provisioned webhook — rows created outside gitrepos.Register (TZF
-// baseline upsert, legacy git-config mirror), rows predating the webhook
-// milestone, and rows whose registration-time provisioning failed. The
-// webhook reconcile loop reprovisions them.
+// provisioned webhook — rows created outside gitrepos.Register (TZF/effective
+// config baseline upserts) and rows whose registration-time provisioning
+// failed. The webhook reconcile loop reprovisions them.
 func (s *Store) ListGitReposWithoutWebhook(ctx context.Context, q db.Querier) ([]*types.TenantGitRepo, error) {
 	rows, err := q.Query(ctx, `SELECT `+gitRepoCols+` FROM tenant_git_repos WHERE webhook_url IS NULL ORDER BY created_at`)
 	if err != nil {

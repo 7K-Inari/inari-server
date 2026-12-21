@@ -73,7 +73,7 @@ func TestRegisterNoProvisioner(t *testing.T) {
 }
 
 // The reconcile sweeper provisions repos created outside Register (TZF
-// baseline, legacy git-config mirror) or whose registration-time provision
+// baseline/effective config upsert) or whose registration-time provision
 // failed; already-provisioned repos are skipped; per-repo failures don't
 // abort the sweep.
 func TestReconcileWebhooks(t *testing.T) {

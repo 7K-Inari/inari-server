@@ -124,7 +124,7 @@ type Queue interface {
 // ErrNoGitConfig is returned when the tenant has no state repo configured.
 var ErrNoGitConfig = fmt.Errorf("orchestrator: tenant has no git config (provisioned by the tenant zone factory)")
 
-// ErrGitConfigRepoConflict rejects a legacy git-config write whose repository
+// ErrGitConfigRepoConflict rejects an effective git-config write whose repository
 // is already registered. The registry enforces global case-insensitive repo
 // uniqueness so webhook delivery always resolves to exactly one organization.
 var ErrGitConfigRepoConflict = errors.New("orchestrator: git repository is already registered")
@@ -805,9 +805,9 @@ var ErrRepoMismatch = fmt.Errorf("orchestrator: repoId does not match the instan
 // checkRepoSelector enforces the repo-immutability rule on instance
 // mutations: an explicit selector must equal the recorded repo. The
 // "default" sentinel matches when the recorded repo IS the org's current
-// default; a legacy row (no recorded repo) accepts any selector that
-// resolves to the current default (its manifests live there by
-// definition). Any other disagreement is ErrRepoMismatch.
+// default; a currently unattributed/discovered instance accepts a selector
+// resolving to the current default for its first mutation. Any other
+// disagreement is ErrRepoMismatch.
 func (s *Service) checkRepoSelector(ctx context.Context, existing *types.ResourceInstance, selector string) error {
 	if selector == "" || selector == existing.RepoID {
 		return nil

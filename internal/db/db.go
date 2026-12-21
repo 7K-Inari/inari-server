@@ -225,7 +225,11 @@ func validateMigrationState(ctx context.Context, conn *sql.Conn) error {
 		return fmt.Errorf("db: inspect schema signature: %w", err)
 	}
 	if !hasGooseTable {
-		if signature != (schemaSignature{}) {
+		var hasOrphanGooseSequence bool
+		if err := conn.QueryRowContext(ctx, "SELECT to_regclass('public.goose_db_version_id_seq') IS NOT NULL").Scan(&hasOrphanGooseSequence); err != nil {
+			return fmt.Errorf("db: inspect migration state: %w", err)
+		}
+		if hasOrphanGooseSequence || signature != (schemaSignature{}) {
 			return unsafeMigrationStateError("an existing unversioned schema was detected")
 		}
 		return nil

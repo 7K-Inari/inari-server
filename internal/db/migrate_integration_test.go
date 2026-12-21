@@ -348,6 +348,55 @@ func TestMigrateV1SignatureDrift(t *testing.T) {
 	}
 }
 
+// TestMigrateRejectsOrphanGooseSequence ensures goose bookkeeping exclusions
+// cannot make an unrecognized nonempty database look empty.
+func TestMigrateRejectsOrphanGooseSequence(t *testing.T) {
+	dsn := startPostgres(t)
+	name := fmt.Sprintf("orphan_goose_sequence_%d", time.Now().UnixNano())
+	createDatabase(t, dsn("inari"), name)
+	ctx := context.Background()
+	database, err := Connect(ctx, dsn(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err = database.Pool.Exec(ctx, "CREATE SEQUENCE public.goose_db_version_id_seq"); err != nil {
+		t.Fatal(err)
+	}
+
+	err = database.Migrate(ctx)
+	if !errors.Is(err, ErrUnsafeMigrationState) || !strings.Contains(err.Error(), "recreate the environment") {
+		t.Fatalf("orphan goose sequence migration error = %v, want safe recreation guidance", err)
+	}
+	for _, relation := range []string{"goose_db_version", "outbox_deliveries"} {
+		var present bool
+		if err = database.Pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", "public."+relation).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		if present {
+			t.Fatalf("rejected orphan-sequence database acquired %s", relation)
+		}
+	}
+	var lastValue int64
+	var isCalled bool
+	if err = database.Pool.QueryRow(ctx, "SELECT last_value,is_called FROM public.goose_db_version_id_seq").Scan(&lastValue, &isCalled); err != nil {
+		t.Fatal(err)
+	}
+	if lastValue != 1 || isCalled {
+		t.Fatalf("orphan sequence changed: last_value=%d is_called=%t", lastValue, isCalled)
+	}
+
+	independent, err := Connect(ctx, dsn(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer independent.Close()
+	err = independent.Migrate(ctx, WithLockWaitTimeout(6*time.Second))
+	if !errors.Is(err, ErrUnsafeMigrationState) {
+		t.Fatalf("independent orphan-sequence migration error = %v, want unsafe state rather than lock timeout", err)
+	}
+}
+
 // TestMigrateConcurrentFreshBoot simulates two replicas first-booting against
 // the same fresh database at the same time: both must serialize on the
 // migration lock and converge on the latest schema version. Before the

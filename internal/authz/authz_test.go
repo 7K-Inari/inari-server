@@ -356,17 +356,26 @@ func TestTupleWriterPolicyPackLifecycle(t *testing.T) {
 		t.Fatalf("written = %+v, want [%+v]", fs.written, tuple)
 	}
 
-	for _, typ := range []string{types.EventPolicyPackUnassigned, types.EventPolicyPackDeleted} {
-		fs.deleted = nil
-		ev := event(t, typ, types.PolicyPackAssignedPayload{
-			OrgID: "org:1", PackID: "policypack:p1", AssignmentID: "policyassignment:a1",
-			TargetType: "cluster", TargetID: "cluster:1",
-		})
-		if err := w.Handle(context.Background(), ev); err != nil {
-			t.Fatalf("Handle %s: %v", typ, err)
-		}
-		if len(fs.deleted) != 1 || fs.deleted[0] != tuple {
-			t.Fatalf("%s: deleted = %+v, want [%+v]", typ, fs.deleted, tuple)
-		}
+	fs.deleted = nil
+	unassigned := event(t, types.EventPolicyPackUnassigned, types.PolicyPackAssignedPayload{
+		OrgID: "org:1", PackID: "policypack:p1", AssignmentID: "policyassignment:a1",
+		TargetType: "cluster", TargetID: "cluster:1",
+	})
+	if err := w.Handle(context.Background(), unassigned); err != nil {
+		t.Fatalf("Handle unassigned: %v", err)
+	}
+	if len(fs.deleted) != 0 {
+		t.Fatalf("unassignment deleted the still-existing pack parent: %+v", fs.deleted)
+	}
+
+	deleted := event(t, types.EventPolicyPackDeleted, types.PolicyPackAssignedPayload{
+		OrgID: "org:1", PackID: "policypack:p1", AssignmentID: "policyassignment:a1",
+		TargetType: "cluster", TargetID: "cluster:1",
+	})
+	if err := w.Handle(context.Background(), deleted); err != nil {
+		t.Fatalf("Handle deleted: %v", err)
+	}
+	if len(fs.deleted) != 1 || fs.deleted[0] != tuple {
+		t.Fatalf("deleted = %+v, want [%+v]", fs.deleted, tuple)
 	}
 }

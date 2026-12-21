@@ -71,6 +71,14 @@ type Store interface {
 	DeleteTuples(ctx context.Context, tuples []Tuple) error
 }
 
+// TupleSnapshotStore is implemented by stores that also support an unfiltered
+// paginated read for complete rebuilds. It is separate from Store so existing
+// incremental consumers and test fakes keep their narrow contract.
+type TupleSnapshotStore interface {
+	Store
+	ReadAllTuples(ctx context.Context) ([]Tuple, error)
+}
+
 // Authorizer is the module-facing fine-PEP interface.
 type Authorizer interface {
 	Check(ctx context.Context, user, relation, object string) (bool, error)
@@ -92,7 +100,9 @@ func (a *fgaAuthorizer) ListObjects(ctx context.Context, user, relation, objectT
 
 // OpenFGAStore implements Store against a running OpenFGA server.
 type OpenFGAStore struct {
-	client *client.OpenFgaClient
+	client       *client.OpenFgaClient
+	modelID      string
+	modelVersion string
 }
 
 // NewOpenFGAStore connects to OpenFGA, ensures the named store exists, and
@@ -103,6 +113,9 @@ func NewOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGASto
 		return nil, fmt.Errorf("authz: sdk client: %w", err)
 	}
 	s := &OpenFGAStore{client: c}
+	if err := ValidateModelV1Release(); err != nil {
+		return nil, err
+	}
 	if err := s.ensureStore(ctx, storeName); err != nil {
 		return nil, err
 	}
@@ -111,6 +124,12 @@ func NewOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGASto
 	}
 	return s, nil
 }
+
+// AuthorizationModelID returns the exact model selected during bootstrap.
+func (s *OpenFGAStore) AuthorizationModelID() string { return s.modelID }
+
+// AuthorizationModelVersion returns the content-pinned release version.
+func (s *OpenFGAStore) AuthorizationModelVersion() string { return s.modelVersion }
 
 func (s *OpenFGAStore) ensureStore(ctx context.Context, name string) error {
 	resp, err := s.client.ListStores(ctx).Execute()
@@ -127,14 +146,6 @@ func (s *OpenFGAStore) ensureStore(ctx context.Context, name string) error {
 		return fmt.Errorf("authz: create store: %w", err)
 	}
 	return s.client.SetStoreId(created.Id)
-}
-
-func (s *OpenFGAStore) ensureModel(ctx context.Context) error {
-	resp, err := s.client.WriteAuthorizationModel(ctx).Body(ModelV1()).Execute()
-	if err != nil {
-		return fmt.Errorf("authz: write model: %w", err)
-	}
-	return s.client.SetAuthorizationModelId(resp.AuthorizationModelId)
 }
 
 func (s *OpenFGAStore) Check(ctx context.Context, user, relation, object string) (bool, error) {
@@ -174,6 +185,30 @@ func (s *OpenFGAStore) ReadTuples(ctx context.Context, object, relation string) 
 		}).Options(opts).Execute()
 		if err != nil {
 			return nil, fmt.Errorf("authz: read tuples: %w", err)
+		}
+		for _, t := range resp.Tuples {
+			out = append(out, Tuple{User: t.Key.User, Relation: t.Key.Relation, Object: t.Key.Object})
+		}
+		if resp.ContinuationToken == "" {
+			return out, nil
+		}
+		token = &resp.ContinuationToken
+	}
+}
+
+// ReadAllTuples returns every tuple in the selected store using an unfiltered
+// paginated read. It is used only by full rebuild/verify operations.
+func (s *OpenFGAStore) ReadAllTuples(ctx context.Context) ([]Tuple, error) {
+	var out []Tuple
+	var token *string
+	for {
+		opts := client.ClientReadOptions{PageSize: openfga.PtrInt32(100)}
+		if token != nil {
+			opts.ContinuationToken = token
+		}
+		resp, err := s.client.Read(ctx).Body(client.ClientReadRequest{}).Options(opts).Execute()
+		if err != nil {
+			return nil, fmt.Errorf("authz: read all tuples: %w", err)
 		}
 		for _, t := range resp.Tuples {
 			out = append(out, Tuple{User: t.Key.User, Relation: t.Key.Relation, Object: t.Key.Object})
@@ -244,11 +279,11 @@ func isTupleMissingErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "does not exist")
 }
 
-// ModelV1 is the authorization model (ADR-0013): one organization relation
-// per permission-catalog slug, granted directly via team#member usersets.
-// The model is static — role CRUD rewrites tuples, never the model. Child
-// types derive from domain-matched permission relations through their
-// parent chain. Includes the global platform type (M1). Mirrors model.fga.
+// ModelV1 is the canonical authorization model (ADR-0013): one organization
+// relation per permission-catalog slug, granted directly via team#member
+// usersets. The model is static — role CRUD rewrites tuples, never the model.
+// Child types derive through parent chains. model.go owns its content-pinned
+// release lifecycle and deterministic JSON export.
 func ModelV1() client.ClientWriteAuthorizationModelRequest {
 	this := func() *map[string]any { m := map[string]any{}; return &m }
 	computed := func(rel string) openfga.Userset {

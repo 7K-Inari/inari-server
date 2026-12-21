@@ -4,8 +4,6 @@
 package authz
 
 import (
-	"fmt"
-
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -14,23 +12,27 @@ import (
 // tuples, and org parent tuples per child object.
 func TuplesForTenantDeletion(p *types.TenantDeletingPayload) ([]Tuple, error) {
 	var tuples []Tuple
-	for _, t := range p.Teams {
-		tuples = append(tuples, permissionTuples(p.OrgID, t.TeamID, t.Permissions)...)
+	for _, team := range p.Teams {
+		teamTuples, err := RolePermissionTuples(p.OrgID, team.TeamID, team.Permissions)
+		if err != nil {
+			return nil, err
+		}
+		tuples = append(tuples, teamTuples...)
 	}
-	for _, m := range p.Members {
-		tuples = append(tuples, Tuple{
-			User: UserObject(m.UserID), Relation: RelationMember, Object: TeamObject(m.TeamID),
-		})
+	for _, member := range p.Members {
+		tuple, err := MembershipTuple(member.UserID, member.TeamID)
+		if err != nil {
+			return nil, err
+		}
+		tuples = append(tuples, tuple)
 	}
-	for typ, ids := range p.Objects {
+	for objectType, ids := range p.Objects {
 		for _, id := range ids {
-			obj, err := tenantDeletionObjectString(typ, id)
+			tuple, err := ParentTuple(objectType, id, OrgObject(p.OrgID))
 			if err != nil {
 				return nil, err
 			}
-			tuples = append(tuples, Tuple{
-				User: OrgObject(p.OrgID), Relation: RelationParent, Object: obj,
-			})
+			tuples = append(tuples, tuple)
 		}
 	}
 	grants, err := resourceTargetGrantTuples(p.TargetGrants)
@@ -43,42 +45,11 @@ func TuplesForTenantDeletion(p *types.TenantDeletingPayload) ([]Tuple, error) {
 func resourceTargetGrantTuples(grants []types.ResourceTargetGrant) ([]Tuple, error) {
 	out := make([]Tuple, 0, len(grants))
 	for _, grant := range grants {
-		var relation string
-		switch grant.Relation {
-		case "view":
-			relation = RelationViewGrant
-		case "use":
-			relation = RelationUseGrant
-		case "provision":
-			relation = RelationProvisionGrant
-		default:
-			return nil, fmt.Errorf("authz: unknown resource target grant %q", grant.Relation)
+		tuple, err := ResourceTargetGrantTuple(grant)
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, Tuple{User: TeamMemberUserset(grant.TeamID), Relation: relation, Object: ResourceTargetObject(grant.TargetID)})
+		out = append(out, tuple)
 	}
 	return out, nil
-}
-
-func tenantDeletionObjectString(typ, id string) (string, error) {
-	switch typ {
-	case "cluster":
-		return ClusterObject(id), nil
-	case "cloud_account":
-		return CloudAccountObject(id), nil
-	case "cluster_set":
-		return ClusterSetObject(id), nil
-	case "policy_pack":
-		return PolicyPackObject(id), nil
-	case "extension":
-		return ExtensionObject(id), nil
-	case "rollout":
-		return RolloutObject(id), nil
-	case "drift_event":
-		return DriftEventObject(id), nil
-	case "tenant_zone":
-		return TenantZoneObject(id), nil
-	case TypeResourceTarget:
-		return ResourceTargetObject(id), nil
-	}
-	return "", fmt.Errorf("authz: unknown tenant-deletion object type %q", typ)
 }

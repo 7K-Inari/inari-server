@@ -41,19 +41,6 @@ func (s *AuthzSync) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 	return s.SyncTarget(ctx, payload.OrgID, payload.TargetID)
 }
 
-func grantObjectRelation(action Action) (string, error) {
-	switch action {
-	case ActionView:
-		return authz.RelationViewGrant, nil
-	case ActionUse:
-		return authz.RelationUseGrant, nil
-	case ActionProvision:
-		return authz.RelationProvisionGrant, nil
-	default:
-		return "", fmt.Errorf("resourcetargets: invalid grant relation %q", action)
-	}
-}
-
 func authzTupleKey(tuple authz.Tuple) string {
 	return tuple.User + "|" + tuple.Relation + "|" + tuple.Object
 }
@@ -75,19 +62,19 @@ func (s *AuthzSync) SyncTarget(ctx context.Context, orgID, targetID string) erro
 		err = ErrTargetNotFound
 	}
 	if err == nil {
-		object := authz.ResourceTargetObject(targetID)
-		parent := authz.Tuple{User: authz.OrgObject(orgID), Relation: authz.RelationParent, Object: object}
-		desired[authzTupleKey(parent)] = parent
 		grants, err := s.store.ListGrants(ctx, s.db.Pool, orgID, targetID)
 		if err != nil {
 			return err
 		}
+		grantRefs := make([]types.ResourceTargetGrant, 0, len(grants))
 		for _, grant := range grants {
-			relation, err := grantObjectRelation(grant.Relation)
-			if err != nil {
-				return err
-			}
-			tuple := authz.Tuple{User: authz.TeamMemberUserset(grant.TeamID), Relation: relation, Object: object}
+			grantRefs = append(grantRefs, types.ResourceTargetGrant{TargetID: grant.TargetID, TeamID: grant.TeamID, Relation: string(grant.Relation)})
+		}
+		tuples, err := authz.ResourceTargetTuples(orgID, targetID, grantRefs)
+		if err != nil {
+			return err
+		}
+		for _, tuple := range tuples {
 			desired[authzTupleKey(tuple)] = tuple
 		}
 	} else if !errors.Is(err, ErrTargetNotFound) {

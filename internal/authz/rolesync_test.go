@@ -68,6 +68,15 @@ func refs(refs ...TeamGroupRef) TeamGroupLister {
 	return TeamGroupListerFunc(func(context.Context) ([]TeamGroupRef, error) { return refs, nil })
 }
 
+type roleScopeLister struct{ scope RoleScope }
+
+func (f roleScopeLister) ListRoleScope(context.Context) (RoleScope, error) {
+	return f.scope, nil
+}
+func (f roleScopeLister) ListTeamGroups(context.Context) ([]TeamGroupRef, error) {
+	return f.scope.Teams, nil
+}
+
 func TestOrgRoleSyncPopulatesAndConverges(t *testing.T) {
 	store := newRecordingStore()
 	// Drift: a stale tuple for a team that no longer grants the permission,
@@ -92,27 +101,41 @@ func TestOrgRoleSyncPopulatesAndConverges(t *testing.T) {
 			t.Errorf("missing desired tuple %s", want)
 		}
 	}
-	// Stale and legacy tuples retracted.
-	for _, gone := range []string{
-		key("team:t-old#member", "tenant_read", "organization:1"),
-		key("team:t1#member", "admin", "organization:1"),
-	} {
-		if store.tuples[gone] {
-			t.Errorf("tuple %s should have been retracted", gone)
-		}
+	// The current-model stale tuple is retracted. Retired relations are no
+	// longer read or swept as a compatibility path.
+	if store.tuples[key("team:t-old#member", "tenant_read", "organization:1")] {
+		t.Error("stale current-model tuple should have been retracted")
+	}
+	if !store.tuples[key("team:t1#member", "admin", "organization:1")] {
+		t.Error("retired relation must not be read or swept")
 	}
 	// Idempotent: second pass converges to a no-op.
 	if err := s.SyncOnce(context.Background()); err != nil {
 		t.Fatalf("second SyncOnce: %v", err)
 	}
-	if len(store.tuples) != 3 {
-		t.Fatalf("tuples after second pass = %v, want 3", store.tuples)
+	if len(store.tuples) != 4 {
+		t.Fatalf("tuples after second pass = %v, want 3 desired plus one unmanaged retired tuple", store.tuples)
 	}
 }
 
-func TestOrgRoleSyncToleratesLegacyRelationNotFound(t *testing.T) {
+func TestOrgRoleSyncConvergesActiveOrganizationWithNoTeams(t *testing.T) {
 	store := newRecordingStore()
-	for _, rel := range legacyOrgRelations {
+	store.tuples[key("team:deleted#member", "tenant_read", "organization:empty")] = true
+	lister := roleScopeLister{scope: RoleScope{
+		Organizations: []string{"org:empty", "org:also-empty"},
+	}}
+	s := NewOrgRoleSync(store, lister)
+	if err := s.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce: %v", err)
+	}
+	if len(store.tuples) != 0 {
+		t.Fatalf("empty active organizations were not converged: %+v", store.tuples)
+	}
+}
+
+func TestOrgRoleSyncDoesNotReadRetiredRelations(t *testing.T) {
+	store := newRecordingStore()
+	for _, rel := range []string{"admin", "platform_engineer", "developer", "viewer"} {
 		store.readErr[rel] = fmt.Errorf("read: relation %q not found in model", rel)
 	}
 	s := NewOrgRoleSync(store, refs(
@@ -126,15 +149,12 @@ func TestOrgRoleSyncToleratesLegacyRelationNotFound(t *testing.T) {
 	}
 }
 
-func TestOrgRoleSyncSkipsUnknownPermissionSlugs(t *testing.T) {
+func TestOrgRoleSyncRejectsUnknownPermissionSlugs(t *testing.T) {
 	store := newRecordingStore()
 	s := NewOrgRoleSync(store, refs(
 		TeamGroupRef{TeamID: "t1", OrgID: "org:1", RoleID: "r1", Permissions: []string{"tenant.read", "retired.slug"}, GroupPath: "p"},
 	))
-	if err := s.SyncOnce(context.Background()); err != nil {
-		t.Fatalf("SyncOnce: %v", err)
-	}
-	if len(store.tuples) != 1 || !store.tuples[key("team:t1#member", "tenant_read", "organization:1")] {
-		t.Fatalf("tuples = %v, want only tenant_read", store.tuples)
+	if err := s.SyncOnce(context.Background()); err == nil {
+		t.Fatal("unknown permission must fail the critical reconciliation")
 	}
 }

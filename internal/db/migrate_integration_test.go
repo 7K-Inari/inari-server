@@ -118,10 +118,13 @@ func TestMigrateRejectsLegacyDatabase(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		gooseVersion int64
+		skipSentinel bool
 	}{
 		{name: "unversioned"},
 		{name: "legacy_goose", gooseVersion: 46},
 		{name: "newer_goose", gooseVersion: 999},
+		{name: "stamped_v1_without_schema", gooseVersion: 1, skipSentinel: true},
+		{name: "stamped_v1_with_unrecognized_schema", gooseVersion: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := fmt.Sprintf("reject_%s_%d", tc.name, time.Now().UnixNano())
@@ -143,23 +146,27 @@ func TestMigrateRejectsLegacyDatabase(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err = database.Pool.Exec(ctx, "CREATE TABLE legacy_sentinel (id int PRIMARY KEY, note text NOT NULL)"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = database.Pool.Exec(ctx, "INSERT INTO legacy_sentinel VALUES (1, 'preserve me')"); err != nil {
-				t.Fatal(err)
+			if !tc.skipSentinel {
+				if _, err = database.Pool.Exec(ctx, "CREATE TABLE legacy_sentinel (id int PRIMARY KEY, note text NOT NULL)"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = database.Pool.Exec(ctx, "INSERT INTO legacy_sentinel VALUES (1, 'preserve me')"); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			err = database.Migrate(ctx)
 			if !errors.Is(err, ErrUnsafeMigrationState) || !strings.Contains(err.Error(), "recreate the environment") {
 				t.Fatalf("legacy migrate error = %v, want recreate-the-environment rejection", err)
 			}
-			var note string
-			if queryErr := database.Pool.QueryRow(ctx, "SELECT note FROM legacy_sentinel WHERE id = 1").Scan(&note); queryErr != nil {
-				t.Fatalf("sentinel was changed or removed: %v", queryErr)
-			}
-			if note != "preserve me" {
-				t.Fatalf("sentinel note = %q, want unchanged data", note)
+			if !tc.skipSentinel {
+				var note string
+				if queryErr := database.Pool.QueryRow(ctx, "SELECT note FROM legacy_sentinel WHERE id = 1").Scan(&note); queryErr != nil {
+					t.Fatalf("sentinel was changed or removed: %v", queryErr)
+				}
+				if note != "preserve me" {
+					t.Fatalf("sentinel note = %q, want unchanged data", note)
+				}
 			}
 			var deliveredTable bool
 			if queryErr := database.Pool.QueryRow(ctx, "SELECT to_regclass('public.outbox_deliveries') IS NOT NULL").Scan(&deliveredTable); queryErr != nil {
@@ -167,6 +174,32 @@ func TestMigrateRejectsLegacyDatabase(t *testing.T) {
 			}
 			if deliveredTable {
 				t.Fatal("rejected database acquired v1 schema objects")
+			}
+			if tc.gooseVersion > 0 {
+				var gooseRows int
+				if queryErr := database.Pool.QueryRow(ctx, "SELECT count(*) FROM goose_db_version").Scan(&gooseRows); queryErr != nil {
+					t.Fatal(queryErr)
+				}
+				if gooseRows != 1 {
+					t.Fatalf("rejected goose history changed: rows = %d, want original single row", gooseRows)
+				}
+				var persistedVersion int64
+				if queryErr := database.Pool.QueryRow(ctx, "SELECT max(version_id) FROM goose_db_version").Scan(&persistedVersion); queryErr != nil {
+					t.Fatal(queryErr)
+				}
+				if persistedVersion != tc.gooseVersion {
+					t.Fatalf("rejected goose version = %d, want unchanged %d", persistedVersion, tc.gooseVersion)
+				}
+			}
+			if tc.skipSentinel {
+				var userTables int
+				if queryErr := database.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_tables
+					WHERE schemaname='public' AND tablename <> 'goose_db_version'`).Scan(&userTables); queryErr != nil {
+					t.Fatal(queryErr)
+				}
+				if userTables != 0 {
+					t.Fatalf("stamped empty database acquired %d v1/user tables", userTables)
+				}
 			}
 			if tc.gooseVersion == 0 {
 				var gooseTable bool
@@ -189,6 +222,47 @@ func TestMigrateRejectsLegacyDatabase(t *testing.T) {
 			err = retry.Migrate(ctx, WithLockWaitTimeout(6*time.Second))
 			if !errors.Is(err, ErrUnsafeMigrationState) {
 				t.Fatalf("second rejected migrate = %v, want unsafe-state rejection rather than lock timeout", err)
+			}
+		})
+	}
+}
+
+// TestMigrateEmptyGooseTableRecovers allows a previous boot that created only
+// goose bookkeeping to recover, without weakening applied-v1 validation.
+func TestMigrateEmptyGooseTableRecovers(t *testing.T) {
+	dsn := startPostgres(t)
+	for _, withZeroRow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("zero_row_%t", withZeroRow), func(t *testing.T) {
+			name := fmt.Sprintf("empty_goose_%t_%d", withZeroRow, time.Now().UnixNano())
+			createDatabase(t, dsn("inari"), name)
+			ctx := context.Background()
+			database, err := Connect(ctx, dsn(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			if _, err = database.Pool.Exec(ctx, `CREATE TABLE goose_db_version (
+				id serial PRIMARY KEY, version_id bigint NOT NULL, is_applied boolean NOT NULL,
+				tstamp timestamp NOT NULL DEFAULT now())`); err != nil {
+				t.Fatal(err)
+			}
+			if withZeroRow {
+				if _, err = database.Pool.Exec(ctx, "INSERT INTO goose_db_version (version_id,is_applied) VALUES (0,true)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = database.Migrate(ctx); err != nil {
+				t.Fatalf("migrate from empty goose bookkeeping: %v", err)
+			}
+			if err = database.Migrate(ctx); err != nil {
+				t.Fatalf("second migrate after empty-goose recovery: %v", err)
+			}
+			var present bool
+			if err = database.Pool.QueryRow(ctx, "SELECT to_regclass('public.outbox_deliveries') IS NOT NULL").Scan(&present); err != nil {
+				t.Fatal(err)
+			}
+			if !present {
+				t.Fatal("empty-goose recovery did not create the v1 baseline")
 			}
 		})
 	}

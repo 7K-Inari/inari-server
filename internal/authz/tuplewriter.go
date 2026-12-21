@@ -248,6 +248,10 @@ func (w *TupleWriter) Handle(ctx context.Context, ev *types.OutboxEvent) error {
 	case types.EventPolicyPackUnassigned:
 		// The pack still exists and may have other assignments. Only pack
 		// deletion retracts its parent edge.
+		var p types.PolicyPackAssignedPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return err
+		}
 		return nil
 	case types.EventPolicyPackDeleted:
 		var p types.PolicyPackAssignedPayload

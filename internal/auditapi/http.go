@@ -6,16 +6,21 @@ package auditapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
@@ -65,9 +70,19 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		OperationID: "listAuditEvents",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/tenants/{org}/audit-events",
-		Summary:     "List org audit events, newest first (filterable by action and actor)",
+		Summary:     "List org audit events, newest first (filterable by actor, action, objectType, and time)",
 		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.list)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "exportAuditEvents",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/tenants/{org}/audit-events/export",
+		Summary:     "Org audit events as CSV (same filters as the canonical list)",
+		Security:    httpserver.SecurityRequirement(),
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+	}, h.exportCSV)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "listAuditLog",
@@ -192,33 +207,118 @@ func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*typ
 }
 
 type listEventsInput struct {
-	Org    string `path:"org"`
-	Action string `query:"action" doc:"Exact action filter, e.g. cluster.created"`
-	Actor  string `query:"actor" doc:"Exact actor (subject) filter"`
-	Limit  int    `query:"limit" doc:"Max events to return (default 100, max 500)"`
+	Org        string `path:"org"`
+	Action     string `query:"action" doc:"Exact action filter, e.g. cluster.created"`
+	Actor      string `query:"actor" doc:"Exact actor (subject) filter"`
+	ObjectType string `query:"objectType" doc:"Exact object type filter"`
+	From       string `query:"from" doc:"Inclusive RFC3339 created-at lower bound"`
+	To         string `query:"to" doc:"Inclusive RFC3339 created-at upper bound"`
+	Limit      int    `query:"limit" doc:"Max events to return (default 100, max 500)"`
+	Cursor     string `query:"cursor" maxLength:"2048" doc:"Opaque keyset continuation from nextCursor"`
+}
+
+type exportEventsInput struct {
+	Org        string `path:"org"`
+	Action     string `query:"action" doc:"Exact action filter, e.g. cluster.created"`
+	Actor      string `query:"actor" doc:"Exact actor (subject) filter"`
+	ObjectType string `query:"objectType" doc:"Exact object type filter"`
+	From       string `query:"from" doc:"Inclusive RFC3339 created-at lower bound"`
+	To         string `query:"to" doc:"Inclusive RFC3339 created-at upper bound"`
+	Limit      int    `query:"limit" doc:"Max events to return (default 100, max 500)"`
 }
 
 type listEventsOutput struct {
 	Body struct {
-		Events []types.AuditEvent `json:"events"`
+		Events     []types.AuditEvent `json:"events"`
+		NextCursor string             `json:"nextCursor,omitempty"`
 	}
 }
 
+const auditCursorVersion = 1
+
+type auditCursorPayload struct {
+	Version   int       `json:"v"`
+	OrgID     string    `json:"orgId"`
+	Filter    string    `json:"filter"`
+	CreatedAt time.Time `json:"createdAt"`
+	ID        string    `json:"id"`
+}
+
+func auditFilterFingerprint(in *listEventsInput) string {
+	raw, _ := json.Marshal([5]string{in.Action, in.Actor, in.ObjectType, in.From, in.To})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func encodeAuditCursor(in *listEventsInput, orgID string, cursor audit.EventCursor) string {
+	raw, _ := json.Marshal(auditCursorPayload{
+		Version: auditCursorVersion, OrgID: orgID, Filter: auditFilterFingerprint(in),
+		CreatedAt: cursor.CreatedAt.UTC(), ID: cursor.ID,
+	})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func invalidAuditCursor() error {
+	return huma.Error400BadRequest("cursor is invalid or does not match the audit query")
+}
+
+func decodeAuditCursor(raw string, in *listEventsInput, orgID string) (audit.EventCursor, error) {
+	if raw == "" {
+		return audit.EventCursor{}, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return audit.EventCursor{}, invalidAuditCursor()
+	}
+	var payload auditCursorPayload
+	decoder := json.NewDecoder(strings.NewReader(string(decoded)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&payload); err != nil {
+		return audit.EventCursor{}, invalidAuditCursor()
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return audit.EventCursor{}, invalidAuditCursor()
+	}
+	if payload.Version != auditCursorVersion || payload.OrgID != orgID ||
+		payload.Filter != auditFilterFingerprint(in) || payload.CreatedAt.IsZero() {
+		return audit.EventCursor{}, invalidAuditCursor()
+	}
+	if _, err := uuid.Parse(payload.ID); err != nil {
+		return audit.EventCursor{}, invalidAuditCursor()
+	}
+	return audit.EventCursor{CreatedAt: payload.CreatedAt.UTC(), ID: payload.ID}, nil
+}
+
 func (h *Handler) list(ctx context.Context, in *listEventsInput) (*listEventsOutput, error) {
+	if err := normalizeAuditTimestamps(&in.From, &in.To); err != nil {
+		return nil, err
+	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
 	if err != nil {
 		return nil, err
 	}
-	events, err := h.store.ListFiltered(ctx, h.db.Pool, org.ID, audit.EventFilter{
-		Action: in.Action, Actor: in.Actor, Limit: in.Limit,
-	})
+	cursor, err := decodeAuditCursor(in.Cursor, in, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	filter := audit.EventFilter{
+		Action: in.Action, Actor: in.Actor, ObjectType: in.ObjectType, From: in.From, To: in.To, Limit: in.Limit,
+	}
+	if !cursor.CreatedAt.IsZero() {
+		filter.CursorCreatedAt = cursor.CreatedAt.Format(time.RFC3339Nano)
+		filter.CursorID = cursor.ID
+	}
+	page, err := h.store.ListFilteredPage(ctx, h.db.Pool, org.ID, filter)
 	if err != nil {
 		return nil, err
 	}
 	out := &listEventsOutput{}
-	out.Body.Events = events
+	out.Body.Events = page.Events
 	if out.Body.Events == nil {
 		out.Body.Events = []types.AuditEvent{}
+	}
+	if page.Next != nil {
+		out.Body.NextCursor = encodeAuditCursor(in, org.ID, *page.Next)
 	}
 	return out, nil
 }
@@ -254,13 +354,13 @@ var rfc3339Syntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-
 // normalizeAuditTimestamps validates the bounds and converts them to UTC so
 // PostgreSQL accepts every RFC3339 offset. PostgreSQL has no year zero, so
 // non-positive astronomical years use the equivalent BC notation.
-func normalizeAuditTimestamps(in *listAuditUIInput) error {
+func normalizeAuditTimestamps(from, to *string) error {
 	for _, filter := range []struct {
 		name  string
 		value *string
 	}{
-		{name: "from", value: &in.From},
-		{name: "to", value: &in.To},
+		{name: "from", value: from},
+		{name: "to", value: to},
 	} {
 		if *filter.value == "" {
 			continue
@@ -307,7 +407,7 @@ func toUIEvents(slug string, events []types.AuditEvent) []uiAuditEvent {
 }
 
 func (h *Handler) listUI(ctx context.Context, in *listAuditUIInput) (*listAuditUIOutput, error) {
-	if err := normalizeAuditTimestamps(in); err != nil {
+	if err := normalizeAuditTimestamps(&in.From, &in.To); err != nil {
 		return nil, err
 	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
@@ -326,11 +426,11 @@ func (h *Handler) listUI(ctx context.Context, in *listAuditUIInput) (*listAuditU
 }
 
 // exportCSV returns the same events as a text/csv download (raw body).
-func (h *Handler) exportCSV(ctx context.Context, in *listAuditUIInput) (*struct {
+func (h *Handler) exportCSV(ctx context.Context, in *exportEventsInput) (*struct {
 	ContentType string `header:"Content-Type"`
 	Body        []byte
 }, error) {
-	if err := normalizeAuditTimestamps(in); err != nil {
+	if err := normalizeAuditTimestamps(&in.From, &in.To); err != nil {
 		return nil, err
 	}
 	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)

@@ -17,13 +17,13 @@ func TestAuditTimestampFiltersReturn400(t *testing.T) {
 		path       string
 		wantDetail string
 	}{
-		{name: "list from", path: "/api/v1/tenants/acme/audit?from=not-a-time", wantDetail: "from must be a valid RFC3339 timestamp"},
-		{name: "list to", path: "/api/v1/tenants/acme/audit?to=not-a-time", wantDetail: "to must be a valid RFC3339 timestamp"},
-		{name: "csv from", path: "/api/v1/tenants/acme/audit/export?from=not-a-time", wantDetail: "from must be a valid RFC3339 timestamp"},
-		{name: "csv to", path: "/api/v1/tenants/acme/audit/export?to=not-a-time", wantDetail: "to must be a valid RFC3339 timestamp"},
-		{name: "zone hour", path: "/api/v1/tenants/acme/audit?from=" + url.QueryEscape("2026-01-01T00:00:00+24:00"), wantDetail: "from must be a valid RFC3339 timestamp"},
-		{name: "zone minute", path: "/api/v1/tenants/acme/audit?to=" + url.QueryEscape("2026-01-01T00:00:00+00:60"), wantDetail: "to must be a valid RFC3339 timestamp"},
-		{name: "comma fraction", path: "/api/v1/tenants/acme/audit/export?from=" + url.QueryEscape("2026-01-01T00:00:00,123Z"), wantDetail: "from must be a valid RFC3339 timestamp"},
+		{name: "list from", path: "/api/v1/tenants/acme/audit-events?from=not-a-time", wantDetail: "from must be a valid RFC3339 timestamp"},
+		{name: "list to", path: "/api/v1/tenants/acme/audit-events?to=not-a-time", wantDetail: "to must be a valid RFC3339 timestamp"},
+		{name: "csv from", path: "/api/v1/tenants/acme/audit-events/export?from=not-a-time", wantDetail: "from must be a valid RFC3339 timestamp"},
+		{name: "csv to", path: "/api/v1/tenants/acme/audit-events/export?to=not-a-time", wantDetail: "to must be a valid RFC3339 timestamp"},
+		{name: "zone hour", path: "/api/v1/tenants/acme/audit-events?from=" + url.QueryEscape("2026-01-01T00:00:00+24:00"), wantDetail: "from must be a valid RFC3339 timestamp"},
+		{name: "zone minute", path: "/api/v1/tenants/acme/audit-events?to=" + url.QueryEscape("2026-01-01T00:00:00+00:60"), wantDetail: "to must be a valid RFC3339 timestamp"},
+		{name: "comma fraction", path: "/api/v1/tenants/acme/audit-events/export?from=" + url.QueryEscape("2026-01-01T00:00:00,123Z"), wantDetail: "from must be a valid RFC3339 timestamp"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, raw := auditRequest(t, server, http.MethodGet, tc.path, "reader", "")
@@ -42,7 +42,7 @@ func TestAuditTimestampFiltersReturn400(t *testing.T) {
 		})
 	}
 
-	for _, base := range []string{"/api/v1/tenants/acme/audit", "/api/v1/tenants/acme/audit/export"} {
+	for _, base := range []string{"/api/v1/tenants/acme/audit-events", "/api/v1/tenants/acme/audit-events/export"} {
 		status, raw := auditRequest(t, server, http.MethodGet, base, "reader", "")
 		if status != http.StatusOK {
 			t.Errorf("empty timestamp filters %s status = %d, want 200; body = %s", base, status, raw)
@@ -68,7 +68,7 @@ func TestAuditTimestampFiltersReturn400(t *testing.T) {
 		}
 	}
 
-	status, raw := auditRequest(t, server, http.MethodGet, "/api/v1/tenants/acme/audit?limit=not-an-integer", "reader", "")
+	status, raw := auditRequest(t, server, http.MethodGet, "/api/v1/tenants/acme/audit-events?limit=not-an-integer", "reader", "")
 	if status != http.StatusUnprocessableEntity {
 		t.Errorf("structural query validation status = %d, want 422; body = %s", status, raw)
 	}

@@ -121,6 +121,7 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		"/api/v1/platform/admins/{subject}",
 		// auditapi
 		"/api/v1/tenants/{org}/audit-events",
+		"/api/v1/tenants/{org}/audit-events/export",
 		"/api/v1/tenants/{org}/audit",
 		"/api/v1/tenants/{org}/audit/export",
 		// platformresources
@@ -191,6 +192,8 @@ func TestExportMalformedInputResponses(t *testing.T) {
 		{method: "GET", path: "/api/v1/tenants/{org}/approvals/{id}", statuses: []string{"400", "404"}},
 		{method: "POST", path: "/api/v1/tenants/{org}/approvals/{id}/decide", statuses: []string{"400", "404"}},
 		{method: "POST", path: "/api/v1/tenants/{org}/approvals/{id}/cancel", statuses: []string{"400", "404"}},
+		{method: "GET", path: "/api/v1/tenants/{org}/audit-events", statuses: []string{"400"}},
+		{method: "GET", path: "/api/v1/tenants/{org}/audit-events/export", statuses: []string{"400"}},
 		{method: "GET", path: "/api/v1/tenants/{org}/audit", statuses: []string{"400"}},
 		{method: "GET", path: "/api/v1/tenants/{org}/audit/export", statuses: []string{"400"}},
 		{method: "POST", path: "/api/v1/tenants", statuses: []string{"400"}},
@@ -233,7 +236,61 @@ func TestExportMalformedInputResponses(t *testing.T) {
 	}
 }
 
-func providerCompatResponseBodySchema(t *testing.T, api huma.API, method, path string) *huma.Schema {
+func TestExportCanonicalAuditContract(t *testing.T) {
+	api := buildAPI()
+	const listPath = "/api/v1/tenants/{org}/audit-events"
+	listItem := api.OpenAPI().Paths[listPath]
+	if listItem == nil || listItem.Get == nil {
+		t.Fatal("canonical audit list operation is not exported")
+	}
+	parameters := map[string]bool{}
+	for _, parameter := range listItem.Get.Parameters {
+		if parameter.In == "query" {
+			parameters[parameter.Name] = true
+		}
+	}
+	for _, name := range []string{"action", "actor", "objectType", "from", "to", "limit", "cursor"} {
+		if !parameters[name] {
+			t.Errorf("canonical audit list is missing query parameter %q", name)
+		}
+	}
+
+	body := responseBodySchema(t, api, http.MethodGet, listPath)
+	events := body.Properties["events"]
+	if events == nil || events.Items == nil || events.Items.Ref != "#/components/schemas/AuditEvent" {
+		t.Errorf("canonical audit events schema = %+v, want AuditEvent array", events)
+	}
+	if cursor := body.Properties["nextCursor"]; cursor == nil || cursor.Type != "string" {
+		t.Errorf("nextCursor schema = %+v, want string", cursor)
+	}
+	for _, required := range body.Required {
+		if required == "nextCursor" {
+			t.Error("nextCursor must remain optional")
+		}
+	}
+
+	const exportPath = "/api/v1/tenants/{org}/audit-events/export"
+	exportItem := api.OpenAPI().Paths[exportPath]
+	if exportItem == nil || exportItem.Get == nil {
+		t.Fatal("canonical audit export operation is not exported")
+	}
+	exportParameters := map[string]bool{}
+	for _, parameter := range exportItem.Get.Parameters {
+		if parameter.In == "query" {
+			exportParameters[parameter.Name] = true
+		}
+	}
+	for _, name := range []string{"action", "actor", "objectType", "from", "to", "limit"} {
+		if !exportParameters[name] {
+			t.Errorf("canonical audit export is missing query parameter %q", name)
+		}
+	}
+	if exportParameters["cursor"] {
+		t.Error("canonical audit export must not accept keyset cursor")
+	}
+}
+
+func responseBodySchema(t *testing.T, api huma.API, method, path string) *huma.Schema {
 	t.Helper()
 	item := api.OpenAPI().Paths[path]
 	if item == nil {
@@ -283,7 +340,7 @@ func TestExportIdentityProviderCompatSchema(t *testing.T) {
 		{method: http.MethodPut, path: "/api/v1/tenants/{org}/identity/provider/domains", wantRequired: true},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			body := providerCompatResponseBodySchema(t, api, tc.method, tc.path)
+			body := responseBodySchema(t, api, tc.method, tc.path)
 			provider := body.Properties["provider"]
 			if provider == nil {
 				t.Fatalf("response body has no provider property")

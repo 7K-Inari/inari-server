@@ -885,7 +885,7 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 	if err != nil || result.Requeued != 1 {
 		t.Fatalf("archived terminal trigger replay = %+v, %v", result, err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, survivor); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, survivor); err != nil {
 		t.Fatalf("archived terminal marker was not honored: %v", err)
 	}
 	if metrics.delivered != 3 {

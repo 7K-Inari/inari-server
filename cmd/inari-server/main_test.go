@@ -56,6 +56,19 @@ func TestShutdownWithDrainWaitsBeforeClosing(t *testing.T) {
 	}
 }
 
+func TestMaintenanceEntrypointComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "runMaintenance(") {
+		t.Fatal("server image has no maintenance entrypoint")
+	}
+	if _, err := os.Stat("maintenance.go"); err != nil {
+		t.Fatalf("maintenance implementation is missing: %v", err)
+	}
+}
+
 func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {

@@ -42,3 +42,5 @@ curl -s http://localhost:8081/realms/inari/protocol/openid-connect/token \
 ```
 
 Module boundaries: everything under `internal/<module>` is reachable only through its exported service interfaces; wiring lives in `cmd/inari-server/main.go`. Contract packages are pinned from `inari-api`. Internal events use the PostgreSQL transactional outbox and per-handler delivery workers; no broker is required for development.
+
+The server image also provides bounded `outbox replay`, `outbox prune`, `authz rebuild`, and `authz verify` maintenance operations. See the [event and authorization maintenance runbook](https://github.com/7K-Inari/inari-docs/blob/main/docs/operator-guide/event-and-authorization-maintenance.md) for selection limits, backup/writer shutdown requirements, readiness, and pool budgets.

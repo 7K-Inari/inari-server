@@ -77,6 +77,13 @@ import (
 )
 
 func main() {
+	if handled, err := runMaintenance(context.Background(), os.Args[1:], os.Stdout); handled {
+		if err != nil {
+			slog.Error("maintenance failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "error", err)
 		os.Exit(1)
@@ -1059,6 +1066,11 @@ func run() error {
 		}, log)
 		runtime.Go(func(ctx context.Context) {
 			worker.Run(ctx)
+		})
+		runtime.Go(func(ctx context.Context) {
+			leaderlease.Run(ctx, leaser, "outbox-retention", func(lctx context.Context) {
+				runOutboxRetention(lctx, worker, cfg, log)
+			}, log)
 		})
 	})
 

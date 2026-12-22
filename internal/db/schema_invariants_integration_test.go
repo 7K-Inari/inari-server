@@ -257,6 +257,56 @@ func TestAuditAccessIndexAndNoRLS(t *testing.T) {
 	}
 }
 
+func TestAuditRetentionIndexesAtRepresentativeVolume(t *testing.T) {
+	fixture := newSchemaFixture(t)
+	ctx := context.Background()
+	if _, err := fixture.db.Pool.Exec(ctx, `INSERT INTO audit_events
+		(id,org_id,actor,action,object_type,object_id,created_at)
+		SELECT gen_random_uuid(),'org:'||(g%20),'system','retention.seed','test',g::text,
+			now()-g*interval '1 minute' FROM generate_series(1,5000) g;
+		INSERT INTO audit_archive
+		(id,org_id,actor,action,object_type,object_id,created_at,archived_at)
+		SELECT gen_random_uuid(),'org:'||(g%20),'system','retention.seed','test',g::text,
+			now()-g*interval '1 minute',now()-g*interval '1 minute' FROM generate_series(1,5000) g;
+		ANALYZE audit_events; ANALYZE audit_archive; SET enable_seqscan=off`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		query string
+		index string
+	}{
+		{name: "hot", index: "audit_events_retention_idx", query: `EXPLAIN (COSTS OFF)
+			SELECT id,org_id,actor,impersonator,action,object_type,object_id,payload,created_at
+			FROM audit_events WHERE created_at < now()-interval '24 hours' ORDER BY created_at,id LIMIT 100`},
+		{name: "archive", index: "audit_archive_retention_idx", query: `EXPLAIN (COSTS OFF)
+			SELECT archived_at,id FROM audit_archive WHERE archived_at < now()-interval '24 hours'
+			ORDER BY archived_at,id LIMIT 100`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := fixture.db.Pool.Query(ctx, tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var plan strings.Builder
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					t.Fatal(err)
+				}
+				plan.WriteString(line + "\n")
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(plan.String(), tc.index) {
+				t.Fatalf("retention query does not use %s:\n%s", tc.index, plan.String())
+			}
+		})
+	}
+}
+
 func TestOutboxDeliveryClaimSchema(t *testing.T) {
 	fixture := newSchemaFixture(t)
 	ctx := context.Background()

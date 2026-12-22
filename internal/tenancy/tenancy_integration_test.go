@@ -29,13 +29,17 @@ import (
 )
 
 type fakeIdP struct {
-	mu         sync.Mutex
-	orgs       map[string]string
-	groups     []string
-	orgMembers map[string][]string
-	grpMembers map[string][]string
-	users      map[string]bool
-	nextID     int
+	mu              sync.Mutex
+	orgs            map[string]string
+	groups          []string
+	orgMembers      map[string][]string
+	grpMembers      map[string][]string
+	users           map[string]bool
+	nextID          int
+	nextGroupID     int
+	groupIDs        map[string]string
+	deleteGroupErr  error
+	deletedGroupIDs []string
 }
 
 func newFakeIdP() *fakeIdP {
@@ -44,6 +48,7 @@ func newFakeIdP() *fakeIdP {
 		orgMembers: map[string][]string{},
 		grpMembers: map[string][]string{},
 		users:      map[string]bool{},
+		groupIDs:   map[string]string{},
 	}
 }
 
@@ -86,18 +91,51 @@ func (f *fakeIdP) UpdateOrganization(_ context.Context, id, displayName string) 
 	f.orgs[id] = displayName
 	return nil
 }
-func (f *fakeIdP) DeleteGroup(_ context.Context, path string) error {
+func (f *fakeIdP) GroupID(_ context.Context, path string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.groups = removeStr(f.groups, path)
-	delete(f.grpMembers, path)
+	id, ok := f.groupIDs[path]
+	if !ok {
+		return "", tenancy.ErrGroupNotFound
+	}
+	return id, nil
+}
+func (f *fakeIdP) DeleteGroupByID(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteGroupErr != nil {
+		return f.deleteGroupErr
+	}
+	for path, candidate := range f.groupIDs {
+		if candidate == id {
+			delete(f.groupIDs, path)
+			f.groups = removeStr(f.groups, path)
+			delete(f.grpMembers, path)
+		}
+	}
+	f.deletedGroupIDs = append(f.deletedGroupIDs, id)
 	return nil
+}
+func (f *fakeIdP) DeleteGroup(ctx context.Context, path string) error {
+	id, err := f.GroupID(ctx, path)
+	if errors.Is(err, tenancy.ErrGroupNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.DeleteGroupByID(ctx, id)
 }
 func (f *fakeIdP) CreateGroup(_ context.Context, path string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.groups = append(f.groups, path)
-	return "grp-" + path, nil
+	f.nextGroupID++
+	id := fmt.Sprintf("grp-%d", f.nextGroupID)
+	if _, exists := f.groupIDs[path]; !exists {
+		f.groups = append(f.groups, path)
+	}
+	f.groupIDs[path] = id
+	return id, nil
 }
 func (f *fakeIdP) ListOrganizations(context.Context, string) ([]string, error) { return nil, nil }
 func (f *fakeIdP) AddOrganizationMember(_ context.Context, kcOrgID, userID string) error {

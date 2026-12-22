@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -67,6 +68,16 @@ func TestMatchesEvents(t *testing.T) {
 	scaffoldSub := &types.NotificationEndpoint{Events: []string{types.EventScaffoldRunCompleted}}
 	if !matchesEvents(scaffoldSub, types.EventScaffoldRunCompleted) || matchesEvents(scaffoldSub, types.EventScaffoldRunFailed) {
 		t.Fatal("scaffold event filter mismatch")
+	}
+}
+
+func TestDecryptSecretDistinguishesNULLFromEmptyCiphertext(t *testing.T) {
+	store := NewStore()
+	if secret, err := store.decryptSecret("nep:1", nil, nil); err != nil || secret != "" {
+		t.Fatalf("NULL secret = %q, %v; want secretless endpoint", secret, err)
+	}
+	if _, err := store.decryptSecret("nep:1", []byte{}, []byte{}); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("empty non-NULL ciphertext error = %v, want fail-closed unavailable cipher", err)
 	}
 }
 

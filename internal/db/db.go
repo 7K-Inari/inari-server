@@ -32,11 +32,21 @@ type Querier interface {
 }
 
 type DB struct {
-	Pool *pgxpool.Pool
+	Pool      *pgxpool.Pool
+	component Component
 }
 
-func Connect(ctx context.Context, url string) (*DB, error) {
-	pool, err := pgxpool.New(ctx, url)
+// ConnectWithPoolConfig creates and verifies a pool with an explicit component budget.
+// Every failure after pool construction closes the pool before returning.
+func ConnectWithPoolConfig(ctx context.Context, url string, cfg PoolConfig) (*DB, error) {
+	parsed, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("db: connect: %w", err)
+	}
+	if err := cfg.ApplyTo(parsed); err != nil {
+		return nil, fmt.Errorf("db: connect: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, parsed)
 	if err != nil {
 		return nil, fmt.Errorf("db: connect: %w", err)
 	}
@@ -44,7 +54,12 @@ func Connect(ctx context.Context, url string) (*DB, error) {
 		pool.Close()
 		return nil, fmt.Errorf("db: ping: %w", err)
 	}
-	return &DB{Pool: pool}, nil
+	return &DB{Pool: pool, component: cfg.Component}, nil
+}
+
+// Connect preserves the library/test entrypoint with the explicit tool budget.
+func Connect(ctx context.Context, url string) (*DB, error) {
+	return ConnectWithPoolConfig(ctx, url, DefaultPoolConfig(ComponentTool))
 }
 
 func (d *DB) Close() { d.Pool.Close() }
@@ -87,13 +102,15 @@ func unsafeMigrationStateError(reason string) error {
 // schemas. The fresh/idempotent migration tests keep this manifest in sync
 // with 0001_v1_schema.sql.
 type schemaSignature struct {
-	tables         string
-	outboxColumns  string
-	otherRelations string
-	sequences      string
-	enums          string
-	functions      string
-	triggers       string
+	tables                      string
+	outboxColumns               string
+	notificationEndpointColumns string
+	auditRetentionIndexes       string
+	otherRelations              string
+	sequences                   string
+	enums                       string
+	functions                   string
+	triggers                    string
 }
 
 var recognizedV1SchemaSignature = schemaSignature{
@@ -125,6 +142,7 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"feature_flags",
 		"identity_clients",
 		"idp_brokers",
+		"keycloak_lifecycle_intents",
 		"leader_leases",
 		"memberships",
 		"notification_deliveries",
@@ -167,8 +185,11 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"verification_suite_grants",
 		"verification_suite_releases",
 	}, ","),
-	outboxColumns: "id,org_id,event_type,payload,occurred_at",
-	sequences:     "outbox_id_seq",
+	outboxColumns:               "id,org_id,event_type,payload,occurred_at",
+	notificationEndpointColumns: "id,org_id,name,kind,url,secret_enc,secret_dek_enc,events,enabled,created_at",
+	auditRetentionIndexes: "audit_archive_retention_idx:CREATE INDEX audit_archive_retention_idx ON public.audit_archive USING btree (archived_at, id);" +
+		"audit_events_retention_idx:CREATE INDEX audit_events_retention_idx ON public.audit_events USING btree (created_at, id)",
+	sequences: "outbox_id_seq",
 	enums: "approval_policy:auto,peer,platform-admin," +
 		"capability_kind:crd,olm-csv,crossplane-xrd,crossplane-provider,kro-rgd,helm-release,cluster-addon,cluster-metadata," +
 		"catalog_source:discovered,curated,platform,template," +
@@ -189,6 +210,12 @@ func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, 
 		COALESCE((SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
 			FROM information_schema.columns
 			WHERE table_schema='public' AND table_name='outbox'), ''),
+		COALESCE((SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
+			FROM information_schema.columns
+			WHERE table_schema='public' AND table_name='notification_endpoints'), ''),
+		COALESCE((SELECT string_agg(indexname || ':' || indexdef, ';' ORDER BY indexname) FROM pg_catalog.pg_indexes
+			WHERE schemaname='public' AND ((tablename='audit_events' AND indexname='audit_events_retention_idx')
+				OR (tablename='audit_archive' AND indexname='audit_archive_retention_idx'))), ''),
 		COALESCE((SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname, c.relkind)
 			FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname='public' AND c.relkind IN ('v','m','f')), ''),
@@ -212,8 +239,8 @@ func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, 
 			JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
 			JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname='public' AND NOT t.tgisinternal AND c.relname <> 'goose_db_version'), '')`).
-		Scan(&signature.tables, &signature.outboxColumns, &signature.otherRelations, &signature.sequences,
-			&signature.enums, &signature.functions, &signature.triggers)
+		Scan(&signature.tables, &signature.outboxColumns, &signature.notificationEndpointColumns, &signature.auditRetentionIndexes,
+			&signature.otherRelations, &signature.sequences, &signature.enums, &signature.functions, &signature.triggers)
 	return signature, err
 }
 

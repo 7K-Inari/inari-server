@@ -106,6 +106,14 @@ func TestMigrateFreshBaseline(t *testing.T) {
 	if want := "id,org_id,event_type,payload,occurred_at"; outboxColumns != want {
 		t.Errorf("outbox columns = %q, want %q", outboxColumns, want)
 	}
+	var notificationColumns string
+	if err := database.Pool.QueryRow(ctx, `SELECT string_agg(column_name,',' ORDER BY ordinal_position)
+		FROM information_schema.columns WHERE table_schema='public' AND table_name='notification_endpoints'`).Scan(&notificationColumns); err != nil {
+		t.Fatal(err)
+	}
+	if want := "id,org_id,name,kind,url,secret_enc,secret_dek_enc,events,enabled,created_at"; notificationColumns != want {
+		t.Errorf("notification endpoint columns = %q, want encrypted columns %q", notificationColumns, want)
+	}
 	var bridgeIndex bool
 	if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes
 		WHERE schemaname='public' AND tablename='outbox' AND indexname='outbox_unpublished_idx')`).Scan(&bridgeIndex); err != nil {
@@ -124,6 +132,93 @@ func TestMigrateFreshBaseline(t *testing.T) {
 	}
 	if applied != 1 {
 		t.Fatalf("applied v1 rows = %d after second boot, want 1", applied)
+	}
+}
+
+func TestMigrateRejectsPlaintextNotificationSecretBaseline(t *testing.T) {
+	dsn := startPostgres(t)
+	name := fmt.Sprintf("plaintext_notification_%d", time.Now().UnixNano())
+	createDatabase(t, dsn("inari"), name)
+	ctx := context.Background()
+	database, err := Connect(ctx, dsn(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `ALTER TABLE notification_endpoints
+		DROP COLUMN secret_enc, DROP COLUMN secret_dek_enc,
+		ADD COLUMN secret TEXT NOT NULL DEFAULT ''`); err != nil {
+		t.Fatal(err)
+	}
+	canary := "legacy-plaintext-canary"
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO organizations(id,slug,display_name,keycloak_org_id)
+		VALUES('org:1','acme','Acme','kc-1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO notification_endpoints(id,org_id,name,kind,url,secret)
+		VALUES('nep:1','org:1','alerts','webhook','https://example.io',$1)`, canary); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx); !errors.Is(err, ErrUnsafeMigrationState) {
+		t.Fatalf("plaintext baseline migrate error = %v, want unsafe-schema rejection", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(ctx, `SELECT secret FROM notification_endpoints WHERE id='nep:1'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != canary {
+		t.Fatalf("legacy secret changed during rejected migration: got %q", stored)
+	}
+}
+
+func TestMigrateRejectsAuditRetentionIndexDrift(t *testing.T) {
+	dsn := startPostgres(t)
+	for _, tc := range []struct {
+		name  string
+		drift string
+	}{
+		{name: "wrong_column", drift: `DROP INDEX audit_events_retention_idx;
+			CREATE INDEX audit_events_retention_idx ON audit_events (org_id,id)`},
+		{name: "wrong_order", drift: `DROP INDEX audit_events_retention_idx;
+			CREATE INDEX audit_events_retention_idx ON audit_events (id,created_at)`},
+		{name: "wrong_predicate", drift: `DROP INDEX audit_archive_retention_idx;
+			CREATE INDEX audit_archive_retention_idx ON audit_archive (archived_at,id) WHERE org_id='org:1'`},
+		{name: "missing", drift: `DROP INDEX audit_events_retention_idx, audit_archive_retention_idx`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("audit_retention_%s_%d", tc.name, time.Now().UnixNano())
+			createDatabase(t, dsn("inari"), name)
+			ctx := context.Background()
+			database, err := Connect(ctx, dsn(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sentinel := "00000000-0000-0000-0000-00000000a909"
+			if _, err := database.Pool.Exec(ctx, `INSERT INTO audit_events
+				(id,org_id,actor,action,object_type,object_id) VALUES ($1::uuid,'org:1','system','sentinel','test',$1::text)`, sentinel); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, tc.drift); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.Migrate(ctx); !errors.Is(err, ErrUnsafeMigrationState) {
+				t.Fatalf("audit-retention index drift migrate error = %v, want unsafe-schema rejection", err)
+			}
+			var action string
+			if err := database.Pool.QueryRow(ctx, `SELECT action FROM audit_events WHERE id=$1`, sentinel).Scan(&action); err != nil {
+				t.Fatal(err)
+			}
+			if action != "sentinel" {
+				t.Fatalf("sentinel changed during rejected migration: %q", action)
+			}
+		})
 	}
 }
 

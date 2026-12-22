@@ -47,6 +47,8 @@ func (f *fakeIdP) DeleteOrganization(context.Context, string) error         { re
 func (f *fakeIdP) CreateGroup(_ context.Context, path string) (string, error) {
 	return "grp-" + path, nil
 }
+func (f *fakeIdP) GroupID(_ context.Context, path string) (string, error)         { return "grp-" + path, nil }
+func (f *fakeIdP) DeleteGroupByID(context.Context, string) error                  { return nil }
 func (f *fakeIdP) DeleteGroup(context.Context, string) error                      { return nil }
 func (f *fakeIdP) ListOrganizations(context.Context, string) ([]string, error)    { return nil, nil }
 func (f *fakeIdP) AddOrganizationMember(context.Context, string, string) error    { return nil }

@@ -1,5 +1,5 @@
 // Package testutil provides sync.Once-guarded shared testcontainers helpers
-// (Postgres, Redis, NATS, OpenFGA) for integration tests. A TestMain in each
+// (Postgres, Redis, NATS, OpenFGA, Keycloak) for integration tests. A TestMain in each
 // integration test package pre-warms the containers it needs and terminates
 // them after m.Run() via TerminateShared; per-test skip behavior stays with
 // the existing t.Skipf("testcontainers unavailable: ...") pattern.
@@ -37,6 +37,10 @@ var (
 	fgaCtr      testcontainers.Container
 	fgaEndpoint string
 	fgaErr      error
+	kcOnce      sync.Once
+	kcCtr       testcontainers.Container
+	kcShared    *SharedKeycloak
+	kcErr       error
 )
 
 // SharedPostgres is the process-wide shared Postgres container.
@@ -216,6 +220,46 @@ func SharedOpenFGA(ctx context.Context) (string, error) {
 	return fgaEndpoint, fgaErr
 }
 
+// SharedKeycloak identifies the pinned isolated Keycloak server and its
+// bootstrap test credentials. These credentials are local test fixtures only.
+type SharedKeycloak struct {
+	BaseURL       string
+	AdminUsername string
+	AdminPassword string
+}
+
+// SharedKeycloakServer starts one pinned Keycloak 26.8.1 server per test binary.
+func SharedKeycloakServer(ctx context.Context) (*SharedKeycloak, error) {
+	kcOnce.Do(func() {
+		ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+			ContainerRequest: testcontainers.ContainerRequest{
+				Image:        "quay.io/keycloak/keycloak:26.8.1",
+				Cmd:          []string{"start-dev", "--hostname-strict=false"},
+				ExposedPorts: []string{"8080/tcp"},
+				Env: map[string]string{
+					"KEYCLOAK_ADMIN":          "admin",
+					"KEYCLOAK_ADMIN_PASSWORD": "admin",
+				},
+				WaitingFor: wait.ForHTTP("/realms/master").WithPort("8080/tcp").WithStartupTimeout(3 * time.Minute),
+			},
+			Started: true,
+		})
+		if err != nil {
+			kcErr = err
+			return
+		}
+		endpoint, err := ctr.Endpoint(ctx, "http")
+		if err != nil {
+			kcErr = err
+			_ = ctr.Terminate(ctx)
+			return
+		}
+		kcCtr = ctr
+		kcShared = &SharedKeycloak{BaseURL: endpoint, AdminUsername: "admin", AdminPassword: "admin"}
+	})
+	return kcShared, kcErr
+}
+
 // TerminateShared tears down every shared container/server that was started.
 // It is idempotent and safe to call when nothing was started.
 func TerminateShared(ctx context.Context) error {
@@ -237,6 +281,12 @@ func TerminateShared(ctx context.Context) error {
 			firstErr = err
 		}
 		fgaCtr = nil
+	}
+	if kcCtr != nil {
+		if err := kcCtr.Terminate(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		kcCtr = nil
 	}
 	if natsSrv != nil {
 		natsSrv.Shutdown()

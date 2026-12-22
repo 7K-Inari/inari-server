@@ -37,7 +37,12 @@ func NewDeletionResumeHandler(svc *Service, deleter *Deleter, approvals Deletion
 
 func (h *DeletionResumeHandler) deletionCompleted(ctx context.Context, orgID, approvalID string) (bool, error) {
 	var completed bool
-	err := h.svc.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM audit_events
+	err := h.svc.db.Pool.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM audit_events
+		WHERE org_id=$1 AND actor='system:tenant-deletion' AND action='tenant.deleted'
+		  AND object_type='organization' AND object_id=$1 AND payload->>'approvalId'=$2
+		UNION ALL
+		SELECT 1 FROM audit_archive
 		WHERE org_id=$1 AND actor='system:tenant-deletion' AND action='tenant.deleted'
 		  AND object_type='organization' AND object_id=$1 AND payload->>'approvalId'=$2)`,
 		orgID, approvalID).Scan(&completed)

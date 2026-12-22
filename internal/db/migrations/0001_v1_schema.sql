@@ -56,6 +56,38 @@ CREATE TABLE memberships (
         REFERENCES teams(id, org_id) ON DELETE CASCADE
 );
 
+CREATE TABLE keycloak_lifecycle_intents (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    kind                TEXT NOT NULL CHECK (kind = 'delete_group'),
+    org_id              TEXT NOT NULL,
+    subject_id          TEXT NOT NULL,
+    resource_path       TEXT NOT NULL,
+    expected_resource_id TEXT NOT NULL DEFAULT '',
+    payload             JSONB NOT NULL DEFAULT '{}',
+    state               TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','claimed','completed')),
+    attempts            INT NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claim_token         UUID,
+    leased_by           TEXT,
+    lease_expires_at    TIMESTAMPTZ,
+    last_error          TEXT NOT NULL DEFAULT '',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at        TIMESTAMPTZ,
+    UNIQUE (kind, subject_id),
+    CONSTRAINT keycloak_intent_terminal_fields CHECK (
+        (state = 'completed' AND completed_at IS NOT NULL)
+        OR (state <> 'completed' AND completed_at IS NULL)
+    )
+);
+
+CREATE UNIQUE INDEX keycloak_lifecycle_intents_active_path_idx
+    ON keycloak_lifecycle_intents (kind, resource_path) WHERE state <> 'completed';
+CREATE INDEX keycloak_lifecycle_intents_eligible_idx
+    ON keycloak_lifecycle_intents (next_attempt_at, id) WHERE state = 'pending';
+CREATE INDEX keycloak_lifecycle_intents_retention_idx
+    ON keycloak_lifecycle_intents (completed_at, id) WHERE state = 'completed';
+
 -- Audit and outbox rows deliberately have no organization FK: archival,
 -- retention and replay own their lifetime independently of tenant cascades.
 CREATE TABLE audit_events (
@@ -72,6 +104,7 @@ CREATE TABLE audit_events (
 );
 
 CREATE INDEX audit_events_org_created_id_idx ON audit_events (org_id, created_at DESC, id);
+CREATE INDEX audit_events_retention_idx ON audit_events (created_at, id);
 
 -- +goose StatementBegin
 CREATE FUNCTION reject_audit_mutation() RETURNS trigger AS $$
@@ -556,12 +589,17 @@ CREATE TABLE notification_endpoints (
     name       TEXT NOT NULL,
     kind       TEXT NOT NULL,
     url        TEXT NOT NULL,
-    secret     TEXT NOT NULL DEFAULT '',
+    secret_enc BYTEA,
+    secret_dek_enc BYTEA,
     events     TEXT[] NOT NULL DEFAULT '{}',
     enabled    BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (org_id, name),
-    UNIQUE (id, org_id)
+    UNIQUE (id, org_id),
+    CONSTRAINT notification_endpoints_secret_pair CHECK (
+        (secret_enc IS NULL AND secret_dek_enc IS NULL)
+        OR (secret_enc IS NOT NULL AND secret_dek_enc IS NOT NULL)
+    )
 );
 
 CREATE INDEX notification_endpoints_org_idx ON notification_endpoints (org_id);
@@ -857,6 +895,7 @@ CREATE TABLE audit_archive (
 
 CREATE UNIQUE INDEX audit_archive_id_idx ON audit_archive (id);
 CREATE INDEX audit_archive_org_retention_idx ON audit_archive (org_id, archived_at, id);
+CREATE INDEX audit_archive_retention_idx ON audit_archive (archived_at, id);
 
 CREATE TABLE user_git_connections (
     id                TEXT PRIMARY KEY,

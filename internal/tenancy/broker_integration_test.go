@@ -320,6 +320,28 @@ func TestBrokeredIdPHTTPRoutes(t *testing.T) {
 		t.Error("secret not rotated")
 	}
 
+	// Legacy routes must be absent even while a provider is configured; after
+	// deletion, their former handlers could also return 404 for a missing IdP.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "get", method: http.MethodGet, path: "/api/v1/tenants/acme/identity/provider"},
+		{name: "put", method: http.MethodPut, path: "/api/v1/tenants/acme/identity/provider", body: `{"alias":"sso","issuerUrl":"https://idp.example.com","clientId":"inari-acme-2","clientSecret":"rotated"}`},
+		{name: "delete", method: http.MethodDelete, path: "/api/v1/tenants/acme/identity/provider"},
+		{name: "domains", method: http.MethodPut, path: "/api/v1/tenants/acme/identity/provider/domains", body: `{"domainHints":["legacy.example.com"]}`},
+		{name: "rotate", method: http.MethodPost, path: "/api/v1/tenants/acme/identity/provider/secret:rotate", body: `{"clientSecret":"rotated"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := do(tc.method, tc.path, tc.body)
+			if resp.StatusCode != http.StatusNotFound {
+				t.Errorf("legacy route status = %d, want 404", resp.StatusCode)
+			}
+		})
+	}
+
 	// Delete.
 	resp = do(http.MethodDelete, "/api/v1/tenants/acme/identity/providers/sso", "")
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {

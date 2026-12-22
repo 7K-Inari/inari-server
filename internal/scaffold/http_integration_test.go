@@ -525,3 +525,32 @@ func TestHTTPRetryRunMapsAdmissionFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyScaffoldRoutesNotFound(t *testing.T) {
+	f := newITFixture(t)
+	code, body := f.req(t, http.MethodPost, "/api/v1/tenants/acme/templates/template:go-service/runs", "good", `{"displayName":"payments-api","values":{"name":"payments-api"}}`)
+	if code != http.StatusCreated {
+		t.Fatalf("canonical create status = %d, want 201: %s", code, body)
+	}
+	var created struct {
+		Run struct {
+			ID string `json:"id"`
+		} `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodPost, path: "/api/v1/tenants/acme/scaffolds", body: `{"templateId":"template:go-service","name":"payments-api","parameters":{"name":"payments-api"}}`},
+		{method: http.MethodGet, path: "/api/v1/tenants/acme/scaffolds/" + created.Run.ID},
+	} {
+		status, responseBody := f.req(t, tc.method, tc.path, "good", tc.body)
+		if status != http.StatusNotFound {
+			t.Errorf("%s %s status = %d, want 404; body = %s", tc.method, tc.path, status, responseBody)
+		}
+	}
+}

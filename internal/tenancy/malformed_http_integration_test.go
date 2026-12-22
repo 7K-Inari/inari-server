@@ -212,19 +212,6 @@ func TestBrokeredIssuerURLValidationReturns400(t *testing.T) {
 			body:         `{"issuerUrl":"https://"}`,
 			seedProvider: true,
 		},
-		{
-			name:   "compat create",
-			method: http.MethodPut,
-			path:   "/api/v1/tenants/beta/identity/provider",
-			body:   `{"alias":"bad","issuerUrl":"0","clientId":"c","clientSecret":"s"}`,
-		},
-		{
-			name:         "compat replace",
-			method:       http.MethodPut,
-			path:         "/api/v1/tenants/acme/identity/provider",
-			body:         `{"alias":"sso","issuerUrl":"0","clientId":"c"}`,
-			seedProvider: true,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database := setupDB(t)

@@ -15,7 +15,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// Malformed / boundary request bodies on the UI adapter route.
+// Malformed / boundary request bodies on the canonical scaffold-run route.
 func TestQAMalformedBodies(t *testing.T) {
 	f := newITFixture(t)
 
@@ -25,13 +25,12 @@ func TestQAMalformedBodies(t *testing.T) {
 	}{
 		{"empty body", ""},
 		{"empty object", `{}`},
-		{"null fields", `{"templateId":null,"name":null,"parameters":null}`},
-		{"parameters as string", `{"templateId":"template:go-service","name":"x","parameters":"nope"}`},
-		{"parameters as array", `{"templateId":"template:go-service","name":"x","parameters":[1,2]}`},
-		{"empty templateId", `{"templateId":"","name":"x","parameters":{"name":"payments-api"}}`},
+		{"null fields", `{"displayName":null,"values":null}`},
+		{"parameters as string", `{"displayName":"x","values":"nope"}`},
+		{"parameters as array", `{"displayName":"x","values":[1,2]}`},
 	}
 	for _, tc := range cases {
-		code, body := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good", tc.body)
+		code, body := f.req(t, "POST", "/api/v1/tenants/acme/templates/template:go-service/runs", "good", tc.body)
 		if code >= 500 {
 			t.Errorf("%s: got %d (server error): %s", tc.name, code, body)
 		} else {
@@ -44,14 +43,14 @@ func TestQAMalformedBodies(t *testing.T) {
 	}
 }
 
-// Unauthenticated requests on the UI adapter routes.
+// Unauthenticated requests on the canonical scaffold-run routes.
 func TestQAUnauthenticated(t *testing.T) {
 	f := newITFixture(t)
-	if code, _ := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "",
-		`{"templateId":"template:go-service","name":"x","parameters":{"name":"payments-api"}}`); code != http.StatusUnauthorized {
+	if code, _ := f.req(t, "POST", "/api/v1/tenants/acme/templates/template:go-service/runs", "",
+		`{"displayName":"x","values":{"name":"payments-api"}}`); code != http.StatusUnauthorized {
 		t.Fatalf("want 401, got %d", code)
 	}
-	if code, _ := f.req(t, "GET", "/api/v1/tenants/acme/scaffolds/run:x", "", ""); code != http.StatusUnauthorized {
+	if code, _ := f.req(t, "GET", "/api/v1/tenants/acme/scaffold-runs/run:x", "", ""); code != http.StatusUnauthorized {
 		t.Fatalf("want 401, got %d", code)
 	}
 }
@@ -60,10 +59,10 @@ func TestQAUnauthenticated(t *testing.T) {
 // must not fork two runs — the idempotency key should canonicalize numbers.
 func TestQANumericLiteralIdempotency(t *testing.T) {
 	f := newITFixture(t)
-	body1 := `{"templateId":"template:go-service","name":"a","parameters":{"name":"payments-api","replicas":2}}`
-	body2 := `{"templateId":"template:go-service","name":"a","parameters":{"name":"payments-api","replicas":2.0}}`
-	code1, resp1 := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good", body1)
-	code2, resp2 := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good", body2)
+	body1 := `{"displayName":"a","values":{"name":"payments-api","replicas":2}}`
+	body2 := `{"displayName":"a","values":{"name":"payments-api","replicas":2.0}}`
+	code1, resp1 := f.req(t, "POST", "/api/v1/tenants/acme/templates/template:go-service/runs", "good", body1)
+	code2, resp2 := f.req(t, "POST", "/api/v1/tenants/acme/templates/template:go-service/runs", "good", body2)
 	t.Logf("first: %d, second: %d", code1, code2)
 	var n int
 	if err := f.db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM scaffold_runs`).Scan(&n); err != nil {
@@ -88,8 +87,8 @@ func TestQAUnslugifiableComponentName(t *testing.T) {
 	})
 
 	// "!!!" is 3 chars so it passes minLength:3 and additionalProperties:false.
-	code, body := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:go-service","name":"!!!","parameters":{"name":"!!!"}}`)
+	code, body := f.req(t, "POST", "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+		`{"displayName":"!!!","values":{"name":"!!!"}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("want 201 (schema-valid), got %d: %s", code, body)
 	}
@@ -99,7 +98,7 @@ func TestQAUnslugifiableComponentName(t *testing.T) {
 	var got *types.ScaffoldRun
 	for range 10 {
 		f.svc.reconcileOnce(ctx, time.Minute)
-		got, _, _ = f.svc.GetRun(ctx, "org:acme", decodeScaffold(t, body).ID)
+		got, _, _ = f.svc.GetRun(ctx, "org:acme", decodeRun(t, body).ID)
 		if got.Phase == types.ScaffoldPhaseFailed {
 			break
 		}
@@ -117,9 +116,9 @@ func TestQAUnslugifiableComponentName(t *testing.T) {
 	}
 }
 
-// Cancel via the canonical route a run created through the UI adapter;
-// the UI poll surface must then reflect the settled failure.
-func TestQACancelCrossSurface(t *testing.T) {
+// Cancel through the canonical lifecycle and verify the settled failure is
+// reflected by the canonical RunView polling response.
+func TestQACancelCanonicalRun(t *testing.T) {
 	f := newITFixture(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -130,12 +129,12 @@ func TestQACancelCrossSurface(t *testing.T) {
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 
-	code, body := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:go-service","name":"payments-api","parameters":{"name":"payments-api"}}`)
+	code, body := f.req(t, "POST", "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+		`{"displayName":"payments-api","values":{"name":"payments-api"}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("want 201, got %d: %s", code, body)
 	}
-	id := decodeScaffold(t, body).ID
+	id := decodeRun(t, body).ID
 
 	// Cancel while idle (before any reconcile) via the canonical route.
 	if code, _ := f.req(t, "POST", "/api/v1/tenants/acme/scaffold-runs/"+id+"/cancel", "good", ""); code != http.StatusNoContent {
@@ -143,24 +142,23 @@ func TestQACancelCrossSurface(t *testing.T) {
 	}
 	f.svc.reconcileOnce(ctx, time.Minute)
 
-	code, body = f.req(t, "GET", "/api/v1/tenants/acme/scaffolds/"+id, "good", "")
+	code, body = f.req(t, "GET", "/api/v1/tenants/acme/scaffold-runs/"+id, "good", "")
 	if code != http.StatusOK {
 		t.Fatalf("want 200, got %d", code)
 	}
-	sc := decodeScaffold(t, body)
-	if sc.Phase != "failed" || sc.Message == nil || *sc.Message != "cancelled" {
+	sc := decodeRun(t, body)
+	if sc.Phase != "failed" || sc.Error != "cancelled" {
 		t.Fatalf("UI poll after cancel = %+v", sc)
 	}
 }
 
-// Replay through the adapter with a *different* top-level name but
-// identical parameters: idempotency keys on parameters, so the UI gets the
-// original run back — verify the response reflects the stored display name.
+// Replay with a different top-level display name but identical values:
+// idempotency keys on values, so the original run is returned.
 func TestQAReplayDifferentDisplayName(t *testing.T) {
 	f := newITFixture(t)
 	mk := func(name string) (int, string) {
-		return f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-			`{"templateId":"template:go-service","name":"`+name+`","parameters":{"name":"payments-api"}}`)
+		return f.req(t, "POST", "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+			`{"displayName":"`+name+`","values":{"name":"payments-api"}}`)
 	}
 	code, body := mk("first-name")
 	if code != http.StatusCreated {
@@ -170,10 +168,10 @@ func TestQAReplayDifferentDisplayName(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("want 200 replay, got %d", code)
 	}
-	if decodeScaffold(t, body).ID != decodeScaffold(t, body2).ID {
+	if decodeRun(t, body).ID != decodeRun(t, body2).ID {
 		t.Fatalf("same parameters must replay the same run")
 	}
-	t.Logf("replay name: %q (created as %q)", decodeScaffold(t, body2).Name, decodeScaffold(t, body).Name)
+	t.Logf("replay name: %q (created as %q)", decodeRun(t, body2).DisplayName, decodeRun(t, body).DisplayName)
 }
 
 // Canonical create with the template addressed by catalog item ID

@@ -122,13 +122,11 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		// auditapi
 		"/api/v1/tenants/{org}/audit-events",
 		"/api/v1/tenants/{org}/audit-events/export",
-		"/api/v1/tenants/{org}/audit",
-		"/api/v1/tenants/{org}/audit/export",
 		// platformresources
 		"/api/v1/tenants/{org}/platform-resources",
 		"/api/v1/tenants/{org}/platform-resources/{id}",
 		"/api/v1/tenants/{org}/platform-resources/reconcile",
-		// scaffold (canonical + UI-compat)
+		// scaffold (canonical)
 		"/api/v1/tenants/{org}/templates",
 		"/api/v1/tenants/{org}/templates/{name}",
 		"/api/v1/tenants/{org}/templates/{name}/runs",
@@ -137,8 +135,6 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		"/api/v1/tenants/{org}/scaffold-runs/{runId}",
 		"/api/v1/tenants/{org}/scaffold-runs/{runId}/cancel",
 		"/api/v1/tenants/{org}/scaffold-runs/{runId}/retry",
-		"/api/v1/tenants/{org}/scaffolds",
-		"/api/v1/tenants/{org}/scaffolds/{runId}",
 		// secretstores
 		"/api/v1/tenants/{org}/secret-stores",
 		"/api/v1/tenants/{org}/secret-stores/{name}",
@@ -146,7 +142,6 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		// tenancy: rbac + identity brokering + deletion
 		"/api/v1/tenants/{org}/rbac",
 		"/api/v1/tenants/{org}/rbac/mappings",
-		"/api/v1/tenants/{org}/identity/provider",
 		"/api/v1/tenants/{org}/identity/providers",
 		"/api/v1/tenants/{org}/identity/providers/{alias}",
 		"/api/v1/tenants/{org}/identity/scopes",
@@ -161,6 +156,23 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 	for _, p := range paths {
 		if !strings.Contains(spec, p+":") {
 			t.Errorf("spec missing path %s", p)
+		}
+	}
+}
+
+func TestExportOmitsLegacyCompatibilitySurface(t *testing.T) {
+	api := buildAPI()
+	for _, path := range []string{
+		"/api/v1/tenants/{org}/scaffolds",
+		"/api/v1/tenants/{org}/scaffolds/{runId}",
+		"/api/v1/tenants/{org}/identity/provider",
+		"/api/v1/tenants/{org}/identity/provider/domains",
+		"/api/v1/tenants/{org}/identity/provider/secret:rotate",
+		"/api/v1/tenants/{org}/audit",
+		"/api/v1/tenants/{org}/audit/export",
+	} {
+		if item := api.OpenAPI().Paths[path]; item != nil {
+			t.Errorf("legacy compatibility path is exported: %s", path)
 		}
 	}
 }
@@ -194,15 +206,12 @@ func TestExportMalformedInputResponses(t *testing.T) {
 		{method: "POST", path: "/api/v1/tenants/{org}/approvals/{id}/cancel", statuses: []string{"400", "404"}},
 		{method: "GET", path: "/api/v1/tenants/{org}/audit-events", statuses: []string{"400"}},
 		{method: "GET", path: "/api/v1/tenants/{org}/audit-events/export", statuses: []string{"400"}},
-		{method: "GET", path: "/api/v1/tenants/{org}/audit", statuses: []string{"400"}},
-		{method: "GET", path: "/api/v1/tenants/{org}/audit/export", statuses: []string{"400"}},
 		{method: "POST", path: "/api/v1/tenants", statuses: []string{"400"}},
 		{method: "PATCH", path: "/api/v1/tenants/{org}", statuses: []string{"400"}},
 		{method: "PUT", path: "/api/v1/platform/admins/{subject}", statuses: []string{"400", "404"}},
 		{method: "DELETE", path: "/api/v1/platform/admins/{subject}", statuses: []string{"400", "404"}},
 		{method: "POST", path: "/api/v1/tenants/{org}/identity/providers", statuses: []string{"400"}},
 		{method: "PATCH", path: "/api/v1/tenants/{org}/identity/providers/{alias}", statuses: []string{"400"}},
-		{method: "PUT", path: "/api/v1/tenants/{org}/identity/provider", statuses: []string{"400"}},
 		{method: "PUT", path: "/api/v1/admin/catalog/{item}/visibility", statuses: []string{"404"}},
 		{method: "PUT", path: "/api/v1/admin/catalog/{source}/{name}/visibility", statuses: []string{"404"}},
 	} {
@@ -326,49 +335,4 @@ func responseBodySchema(t *testing.T, api huma.API, method, path string) *huma.S
 		t.Fatalf("%s %s response component %q is missing", method, path, name)
 	}
 	return body
-}
-
-func TestExportIdentityProviderCompatSchema(t *testing.T) {
-	api := buildAPI()
-	for _, tc := range []struct {
-		method       string
-		path         string
-		wantRequired bool
-	}{
-		{method: http.MethodGet, path: "/api/v1/tenants/{org}/identity/provider", wantRequired: false},
-		{method: http.MethodPut, path: "/api/v1/tenants/{org}/identity/provider", wantRequired: true},
-		{method: http.MethodPut, path: "/api/v1/tenants/{org}/identity/provider/domains", wantRequired: true},
-	} {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			body := responseBodySchema(t, api, tc.method, tc.path)
-			provider := body.Properties["provider"]
-			if provider == nil {
-				t.Fatalf("response body has no provider property")
-			}
-			const brokeredRef = "#/components/schemas/BrokeredIdP"
-			if provider.Ref != brokeredRef {
-				t.Errorf("provider ref = %q, want %q", provider.Ref, brokeredRef)
-			}
-			if provider.Nullable {
-				t.Error("provider reference is nullable")
-			}
-			brokered := api.OpenAPI().Components.Schemas.Map()["BrokeredIdP"]
-			if brokered == nil {
-				t.Fatal("BrokeredIdP component is missing")
-			}
-			if brokered.Type != "object" || brokered.Nullable {
-				t.Errorf("BrokeredIdP type = %q, nullable = %v; want non-nullable object", brokered.Type, brokered.Nullable)
-			}
-			required := false
-			for _, name := range body.Required {
-				if name == "provider" {
-					required = true
-					break
-				}
-			}
-			if required != tc.wantRequired {
-				t.Errorf("provider required = %v, want %v; body required = %v", required, tc.wantRequired, body.Required)
-			}
-		})
-	}
 }

@@ -174,36 +174,51 @@ func TestMigrateRejectsPlaintextNotificationSecretBaseline(t *testing.T) {
 	}
 }
 
-func TestMigrateRejectsMissingAuditRetentionIndexes(t *testing.T) {
+func TestMigrateRejectsAuditRetentionIndexDrift(t *testing.T) {
 	dsn := startPostgres(t)
-	name := fmt.Sprintf("missing_audit_retention_%d", time.Now().UnixNano())
-	createDatabase(t, dsn("inari"), name)
-	ctx := context.Background()
-	database, err := Connect(ctx, dsn(name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	sentinel := "00000000-0000-0000-0000-00000000a909"
-	if _, err := database.Pool.Exec(ctx, `INSERT INTO audit_events
-		(id,org_id,actor,action,object_type,object_id) VALUES ($1::uuid,'org:1','system','sentinel','test',$1::text)`, sentinel); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `DROP INDEX audit_events_retention_idx, audit_archive_retention_idx`); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.Migrate(ctx); !errors.Is(err, ErrUnsafeMigrationState) {
-		t.Fatalf("missing audit-retention indexes migrate error = %v, want unsafe-schema rejection", err)
-	}
-	var action string
-	if err := database.Pool.QueryRow(ctx, `SELECT action FROM audit_events WHERE id=$1`, sentinel).Scan(&action); err != nil {
-		t.Fatal(err)
-	}
-	if action != "sentinel" {
-		t.Fatalf("sentinel changed during rejected migration: %q", action)
+	for _, tc := range []struct {
+		name  string
+		drift string
+	}{
+		{name: "wrong_column", drift: `DROP INDEX audit_events_retention_idx;
+			CREATE INDEX audit_events_retention_idx ON audit_events (org_id,id)`},
+		{name: "wrong_order", drift: `DROP INDEX audit_events_retention_idx;
+			CREATE INDEX audit_events_retention_idx ON audit_events (id,created_at)`},
+		{name: "wrong_predicate", drift: `DROP INDEX audit_archive_retention_idx;
+			CREATE INDEX audit_archive_retention_idx ON audit_archive (archived_at,id) WHERE org_id='org:1'`},
+		{name: "missing", drift: `DROP INDEX audit_events_retention_idx, audit_archive_retention_idx`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("audit_retention_%s_%d", tc.name, time.Now().UnixNano())
+			createDatabase(t, dsn("inari"), name)
+			ctx := context.Background()
+			database, err := Connect(ctx, dsn(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sentinel := "00000000-0000-0000-0000-00000000a909"
+			if _, err := database.Pool.Exec(ctx, `INSERT INTO audit_events
+				(id,org_id,actor,action,object_type,object_id) VALUES ($1::uuid,'org:1','system','sentinel','test',$1::text)`, sentinel); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, tc.drift); err != nil {
+				t.Fatal(err)
+			}
+			if err := database.Migrate(ctx); !errors.Is(err, ErrUnsafeMigrationState) {
+				t.Fatalf("audit-retention index drift migrate error = %v, want unsafe-schema rejection", err)
+			}
+			var action string
+			if err := database.Pool.QueryRow(ctx, `SELECT action FROM audit_events WHERE id=$1`, sentinel).Scan(&action); err != nil {
+				t.Fatal(err)
+			}
+			if action != "sentinel" {
+				t.Fatalf("sentinel changed during rejected migration: %q", action)
+			}
+		})
 	}
 }
 

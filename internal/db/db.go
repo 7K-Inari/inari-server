@@ -187,8 +187,9 @@ var recognizedV1SchemaSignature = schemaSignature{
 	}, ","),
 	outboxColumns:               "id,org_id,event_type,payload,occurred_at",
 	notificationEndpointColumns: "id,org_id,name,kind,url,secret_enc,secret_dek_enc,events,enabled,created_at",
-	auditRetentionIndexes:       "audit_archive_retention_idx,audit_events_retention_idx",
-	sequences:                   "outbox_id_seq",
+	auditRetentionIndexes: "audit_archive_retention_idx:CREATE INDEX audit_archive_retention_idx ON public.audit_archive USING btree (archived_at, id);" +
+		"audit_events_retention_idx:CREATE INDEX audit_events_retention_idx ON public.audit_events USING btree (created_at, id)",
+	sequences: "outbox_id_seq",
 	enums: "approval_policy:auto,peer,platform-admin," +
 		"capability_kind:crd,olm-csv,crossplane-xrd,crossplane-provider,kro-rgd,helm-release,cluster-addon,cluster-metadata," +
 		"catalog_source:discovered,curated,platform,template," +
@@ -212,7 +213,7 @@ func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, 
 		COALESCE((SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
 			FROM information_schema.columns
 			WHERE table_schema='public' AND table_name='notification_endpoints'), ''),
-		COALESCE((SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_catalog.pg_indexes
+		COALESCE((SELECT string_agg(indexname || ':' || indexdef, ';' ORDER BY indexname) FROM pg_catalog.pg_indexes
 			WHERE schemaname='public' AND ((tablename='audit_events' AND indexname='audit_events_retention_idx')
 				OR (tablename='audit_archive' AND indexname='audit_archive_retention_idx'))), ''),
 		COALESCE((SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname, c.relkind)

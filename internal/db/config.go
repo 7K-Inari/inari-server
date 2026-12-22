@@ -3,6 +3,7 @@ package db
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -161,7 +162,11 @@ func (b DatabaseBudget) RequiredMaxConnections() (int32, error) {
 			return 0, err
 		}
 	}
-	return b.Server.MaxConns*b.ServerReplicas +
-		b.Kubeproxy.MaxConns*b.KubeproxyReplicas +
-		b.Maintenance.MaxConns*b.MaintenanceJobs + b.Headroom, nil
+	total := uint64(b.Server.MaxConns)*uint64(b.ServerReplicas) +
+		uint64(b.Kubeproxy.MaxConns)*uint64(b.KubeproxyReplicas) +
+		uint64(b.Maintenance.MaxConns)*uint64(b.MaintenanceJobs) + uint64(b.Headroom)
+	if total > uint64(math.MaxInt32) {
+		return 0, errors.New("db: required max_connections exceeds int32")
+	}
+	return int32(total), nil
 }

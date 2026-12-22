@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +147,43 @@ func TestConnectWithPoolConfigPingFailure(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "db: ping") {
 		t.Fatalf("error = %v, want db: ping", err)
+	}
+}
+
+func TestDatabaseBudgetRejectsMultiplicationOverflow(t *testing.T) {
+	t.Parallel()
+	budget := DefaultDatabaseBudget()
+	budget.Server.MaxConns = math.MaxInt32
+	budget.ServerReplicas = 2
+	if got, err := budget.RequiredMaxConnections(); err == nil {
+		t.Fatalf("RequiredMaxConnections() = %d, nil; multiplication overflow must be rejected", got)
+	}
+}
+
+func TestDatabaseBudgetRejectsAdditionOverflow(t *testing.T) {
+	t.Parallel()
+	budget := DefaultDatabaseBudget()
+	budget.Server.MaxConns = math.MaxInt32
+	budget.ServerReplicas = 1
+	budget.KubeproxyReplicas = 0
+	budget.MaintenanceJobs = 0
+	budget.Headroom = 1
+	if got, err := budget.RequiredMaxConnections(); err == nil {
+		t.Fatalf("RequiredMaxConnections() = %d, nil; addition overflow must be rejected", got)
+	}
+}
+
+func TestDatabaseBudgetAcceptsMaxInt32Boundary(t *testing.T) {
+	t.Parallel()
+	budget := DefaultDatabaseBudget()
+	budget.Server.MaxConns = math.MaxInt32
+	budget.ServerReplicas = 1
+	budget.KubeproxyReplicas = 0
+	budget.MaintenanceJobs = 0
+	budget.Headroom = 0
+	got, err := budget.RequiredMaxConnections()
+	if err != nil || got != math.MaxInt32 {
+		t.Fatalf("RequiredMaxConnections() = %d, %v; want valid MaxInt32 boundary", got, err)
 	}
 }
 

@@ -1,14 +1,7 @@
 //go:build integration
 
-// UI-contract tests (M8.W5): the inari-ui /templates wizard client
-// (inari-ui/src/api/templates.ts) is hand-written and must not change, so
-// these tests pin the exact JSON shapes the server exposes to it:
-//
-//	POST /api/v1/tenants/{org}/scaffolds      {templateId,name,parameters} → 201 {scaffold}
-//	GET  /api/v1/tenants/{org}/scaffolds/{id} → {scaffold: ScaffoldRun}
-//
-// ScaffoldRun = {id, templateId, templateName, name, tenant, phase,
-// message, outputs{repoUrl,pipelineUrl,catalogItemId}, createdAt}.
+// Canonical UI-contract tests for the inari-ui templates wizard. These pin the
+// generated RunView envelope consumed by src/api/templates.ts.
 package scaffold
 
 import (
@@ -24,93 +17,68 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// uiScaffold mirrors the UI client's ScaffoldRun interface field-for-field.
-type uiScaffold struct {
-	ID           string  `json:"id"`
-	TemplateID   string  `json:"templateId"`
-	TemplateName string  `json:"templateName"`
-	Name         string  `json:"name"`
-	Tenant       string  `json:"tenant"`
-	Phase        string  `json:"phase"`
-	Message      *string `json:"message"`
-	Outputs      struct {
-		RepoURL       *string `json:"repoUrl"`
-		PipelineURL   *string `json:"pipelineUrl"`
-		CatalogItemID *string `json:"catalogItemId"`
-	} `json:"outputs"`
-	CreatedAt string `json:"createdAt"`
-}
-
-func decodeScaffold(t *testing.T, body string) uiScaffold {
+func decodeRun(t *testing.T, body string) runView {
 	t.Helper()
 	var env struct {
-		Schema   string     `json:"$schema"` // huma OpenAPI schema link; the UI client ignores it
-		Scaffold uiScaffold `json:"scaffold"`
+		Schema string  `json:"$schema"`
+		Run    runView `json:"run"`
 	}
 	dec := json.NewDecoder(strings.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&env); err != nil {
-		t.Fatalf("scaffold envelope must match the UI ScaffoldRun shape exactly: %v\n%s", err, body)
+		t.Fatalf("run envelope must match the canonical RunView shape exactly: %v\n%s", err, body)
 	}
-	return env.Scaffold
+	return env.Run
 }
 
-func TestUIScaffoldContract(t *testing.T) {
+func TestCanonicalScaffoldRunContract(t *testing.T) {
 	f := newITFixture(t)
 
-	// Create via the UI contract: {templateId, name, parameters} → 201 {scaffold}.
-	code, body := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:go-service","name":"payments-api","parameters":{"name":"payments-api","replicas":2}}`)
+	code, body := f.req(t, http.MethodPost, "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+		`{"displayName":"payments-api","values":{"name":"payments-api","replicas":2}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("want 201, got %d: %s", code, body)
 	}
-	sc := decodeScaffold(t, body)
-	if sc.ID == "" || sc.TemplateID != "template:go-service" || sc.TemplateName != "go-service" ||
-		sc.Name != "payments-api" || sc.Tenant != "acme" || sc.Phase != "pending" ||
-		sc.Message != nil || sc.CreatedAt == "" {
-		t.Fatalf("create contract mismatch: %+v", sc)
+	run := decodeRun(t, body)
+	if run.ID == "" || run.TemplateID != "template:go-service" || run.TemplateName != "go-service" ||
+		run.DisplayName != "payments-api" || run.Phase != "pending" || run.CreatedAt.IsZero() {
+		t.Fatalf("create contract mismatch: %+v", run)
 	}
-	if sc.Outputs.RepoURL != nil || sc.Outputs.PipelineURL != nil || sc.Outputs.CatalogItemID != nil {
-		t.Fatalf("fresh run outputs must be nulls, got %+v", sc.Outputs)
+	if len(run.Outputs) != 0 && string(run.Outputs) != "null" && string(run.Outputs) != "{}" {
+		t.Fatalf("fresh run outputs must be empty: %s", run.Outputs)
 	}
 
-	// Idempotent replay → 200 with the same run id.
-	code, body = f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:go-service","name":"payments-api","parameters":{"name":"payments-api","replicas":2}}`)
+	code, body = f.req(t, http.MethodPost, "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+		`{"displayName":"payments-api","values":{"name":"payments-api","replicas":2}}`)
 	if code != http.StatusOK {
 		t.Fatalf("want 200 on replay, got %d: %s", code, body)
 	}
-	if again := decodeScaffold(t, body); again.ID != sc.ID {
-		t.Fatalf("replay must return the same run id: %+v", again)
+	if replay := decodeRun(t, body); replay.ID != run.ID {
+		t.Fatalf("replay must return the same run id: %+v", replay)
 	}
 
-	// Poll → same contract shape.
-	code, body = f.req(t, "GET", "/api/v1/tenants/acme/scaffolds/"+sc.ID, "good", "")
+	code, body = f.req(t, http.MethodGet, "/api/v1/tenants/acme/scaffold-runs/"+run.ID, "good", "")
 	if code != http.StatusOK {
 		t.Fatalf("want 200, got %d: %s", code, body)
 	}
-	if polled := decodeScaffold(t, body); polled.ID != sc.ID || polled.Phase != "pending" {
+	if polled := decodeRun(t, body); polled.ID != run.ID || polled.Phase != "pending" {
 		t.Fatalf("poll contract mismatch: %+v", polled)
 	}
 
-	// Unknown run → 404; cross-org → 404.
-	if code, _ := f.req(t, "GET", "/api/v1/tenants/acme/scaffolds/run:nope", "good", ""); code != http.StatusNotFound {
+	if code, _ := f.req(t, http.MethodGet, "/api/v1/tenants/acme/scaffold-runs/run:nope", "good", ""); code != http.StatusNotFound {
 		t.Fatalf("want 404 for unknown run, got %d", code)
 	}
-	if code, _ := f.req(t, "GET", "/api/v1/tenants/other/scaffolds/"+sc.ID, "other", ""); code != http.StatusNotFound {
+	if code, _ := f.req(t, http.MethodGet, "/api/v1/tenants/other/scaffold-runs/"+run.ID, "other", ""); code != http.StatusNotFound {
 		t.Fatalf("want 404 for foreign run, got %d", code)
 	}
-
-	// Unknown template → 404.
-	if code, _ := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:nope","name":"x","parameters":{"name":"payments-api"}}`); code != http.StatusNotFound {
+	if code, _ := f.req(t, http.MethodPost, "/api/v1/tenants/acme/templates/template:nope/runs", "good",
+		`{"displayName":"x","values":{"name":"payments-api"}}`); code != http.StatusNotFound {
 		t.Fatalf("want 404 for unknown template, got %d", code)
 	}
 
-	// Schema-violating parameters → 422 before any run row exists.
 	before := countRuns(t, f)
-	code, body = f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:go-service","name":"bad","parameters":{"name":"x","bogus":1}}`)
+	code, body = f.req(t, http.MethodPost, "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+		`{"displayName":"bad","values":{"name":"x","bogus":1}}`)
 	if code != http.StatusUnprocessableEntity {
 		t.Fatalf("want 422, got %d: %s", code, body)
 	}
@@ -118,16 +86,15 @@ func TestUIScaffoldContract(t *testing.T) {
 		t.Fatalf("422 must not create a run row")
 	}
 
-	// Authz: non-member → 403; developer denied → create forbidden, read ok.
-	if code, _ := f.req(t, "GET", "/api/v1/tenants/acme/scaffolds/"+sc.ID, "other", ""); code != http.StatusForbidden {
+	if code, _ := f.req(t, http.MethodGet, "/api/v1/tenants/acme/scaffold-runs/"+run.ID, "other", ""); code != http.StatusForbidden {
 		t.Fatalf("want 403 for non-member, got %d", code)
 	}
 	f.az.deny[authz.RelationDeploymentsCreate] = true
-	if code, _ := f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:go-service","name":"orders-api","parameters":{"name":"orders-api"}}`); code != http.StatusForbidden {
+	if code, _ := f.req(t, http.MethodPost, "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+		`{"displayName":"orders-api","values":{"name":"orders-api"}}`); code != http.StatusForbidden {
 		t.Fatalf("want 403 when developer denied, got %d", code)
 	}
-	if code, _ := f.req(t, "GET", "/api/v1/tenants/acme/scaffolds/"+sc.ID, "good", ""); code != http.StatusOK {
+	if code, _ := f.req(t, http.MethodGet, "/api/v1/tenants/acme/scaffold-runs/"+run.ID, "good", ""); code != http.StatusOK {
 		t.Fatalf("want 200 for viewer read, got %d", code)
 	}
 	f.az.deny[authz.RelationDeploymentsCreate] = false
@@ -142,9 +109,7 @@ func countRuns(t *testing.T, f *itFixture) int {
 	return n
 }
 
-// TestUIFullRunContract drives a run end-to-end through the UI surface:
-// list → detail → create → poll until completed with all outputs populated.
-func TestUIFullRunContract(t *testing.T) {
+func TestCanonicalFullRunContract(t *testing.T) {
 	f := newITFixture(t)
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -160,15 +125,12 @@ func TestUIFullRunContract(t *testing.T) {
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 
-	// List templates: TemplateSummary keys exactly as the UI client declares
-	// (kind is the Feature B additive field — the UI client tolerates
-	// additive fields, same as scope in W6).
-	code, body := f.req(t, "GET", "/api/v1/tenants/acme/templates", "good", "")
+	code, body := f.req(t, http.MethodGet, "/api/v1/tenants/acme/templates", "good", "")
 	if code != http.StatusOK {
 		t.Fatalf("want 200, got %d: %s", code, body)
 	}
 	var list struct {
-		Schema    string `json:"$schema"` // huma OpenAPI schema link; ignored by the UI client
+		Schema    string `json:"$schema"`
 		Templates []struct {
 			ID             string   `json:"id"`
 			Name           string   `json:"name"`
@@ -192,8 +154,7 @@ func TestUIFullRunContract(t *testing.T) {
 		t.Fatalf("packageVersion = %q, want 1.0.0", list.Templates[0].PackageVersion)
 	}
 
-	// Detail: TemplateDetail adds schema + uiSchema (RJSF wizard inputs).
-	code, body = f.req(t, "GET", "/api/v1/tenants/acme/templates/template:go-service", "good", "")
+	code, body = f.req(t, http.MethodGet, "/api/v1/tenants/acme/templates/template:go-service", "good", "")
 	if code != http.StatusOK {
 		t.Fatalf("want 200, got %d: %s", code, body)
 	}
@@ -215,42 +176,47 @@ func TestUIFullRunContract(t *testing.T) {
 		t.Fatalf("uiSchema must be a JSON object for RJSF: %s", detail.Template.UISchema)
 	}
 
-	// Create + drive the reconcile loop until terminal.
-	code, body = f.req(t, "POST", "/api/v1/tenants/acme/scaffolds", "good",
-		`{"templateId":"template:go-service","name":"payments-api","parameters":{"name":"payments-api"}}`)
+	code, body = f.req(t, http.MethodPost, "/api/v1/tenants/acme/templates/template:go-service/runs", "good",
+		`{"displayName":"payments-api","values":{"name":"payments-api"}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("want 201, got %d: %s", code, body)
 	}
-	sc := decodeScaffold(t, body)
+	run := decodeRun(t, body)
 	for range 10 {
 		f.svc.reconcileOnce(ctx, time.Millisecond)
-		run, _, err := f.svc.GetRun(ctx, "org:acme", sc.ID)
+		current, _, err := f.svc.GetRun(ctx, "org:acme", run.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if run.Phase == types.ScaffoldPhaseCompleted || run.Phase == types.ScaffoldPhaseFailed {
+		if current.Phase == types.ScaffoldPhaseCompleted || current.Phase == types.ScaffoldPhaseFailed {
 			break
 		}
 	}
 
-	code, body = f.req(t, "GET", "/api/v1/tenants/acme/scaffolds/"+sc.ID, "good", "")
+	code, body = f.req(t, http.MethodGet, "/api/v1/tenants/acme/scaffold-runs/"+run.ID, "good", "")
 	if code != http.StatusOK {
 		t.Fatalf("want 200, got %d: %s", code, body)
 	}
-	done := decodeScaffold(t, body)
+	done := decodeRun(t, body)
 	if done.Phase != "completed" {
-		t.Fatalf("phase = %q, want completed (message=%v)", done.Phase, done.Message)
+		t.Fatalf("phase = %q, want completed (error=%q)", done.Phase, done.Error)
 	}
-	if done.Message != nil {
-		t.Fatalf("successful run must have null message, got %q", *done.Message)
+	if done.Error != "" {
+		t.Fatalf("successful run must have no error, got %q", done.Error)
 	}
-	if done.Outputs.RepoURL == nil || !strings.Contains(*done.Outputs.RepoURL, "acme-payments-api") {
-		t.Fatalf("repoUrl missing: %+v", done.Outputs)
+	var outputs map[string]any
+	if err := json.Unmarshal(done.Outputs, &outputs); err != nil {
+		t.Fatalf("outputs must be an object: %v; body = %s", err, done.Outputs)
 	}
-	if done.Outputs.PipelineURL == nil || *done.Outputs.PipelineURL == "" {
-		t.Fatalf("pipelineUrl missing: %+v", done.Outputs)
+	repoURL, _ := outputs["repoUrl"].(string)
+	if !strings.Contains(repoURL, "acme-payments-api") {
+		t.Fatalf("repoUrl missing: %+v", outputs)
 	}
-	if done.Outputs.CatalogItemID == nil || *done.Outputs.CatalogItemID != "component:acme--payments-api" {
-		t.Fatalf("catalogItemId missing: %+v", done.Outputs)
+	pipelineURL, _ := outputs["pipelineUrl"].(string)
+	if pipelineURL == "" {
+		t.Fatalf("pipelineUrl missing: %+v", outputs)
+	}
+	if outputs["catalogItemId"] != "component:acme--payments-api" {
+		t.Fatalf("catalogItemId missing: %+v", outputs)
 	}
 }

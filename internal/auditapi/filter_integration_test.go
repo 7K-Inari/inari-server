@@ -73,3 +73,13 @@ func TestAuditTimestampFiltersReturn400(t *testing.T) {
 		t.Errorf("structural query validation status = %d, want 422; body = %s", status, raw)
 	}
 }
+
+func TestLegacyAuditRoutesNotFound(t *testing.T) {
+	server, _ := setupAuditServer(t)
+	for _, path := range []string{"/api/v1/tenants/acme/audit", "/api/v1/tenants/acme/audit/export"} {
+		status, raw := auditRequest(t, server, http.MethodGet, path, "reader", "")
+		if status != http.StatusNotFound {
+			t.Errorf("legacy route %s status = %d, want 404; body = %s", path, status, raw)
+		}
+	}
+}

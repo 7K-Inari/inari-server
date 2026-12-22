@@ -84,23 +84,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, h.exportCSV)
 
-	huma.Register(api, huma.Operation{
-		OperationID: "listAuditLog",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/tenants/{org}/audit",
-		Summary:     "Org audit log in the console's shape (filterable by actor/action/objectType/from/to)",
-		Security:    httpserver.SecurityRequirement(),
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, h.listUI)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "exportAuditLog",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/tenants/{org}/audit/export",
-		Summary:     "Org audit log as CSV (same filters as the list)",
-		Security:    httpserver.SecurityRequirement(),
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, h.exportCSV)
 }
 
 const auditServiceScope = "audit"
@@ -337,16 +320,6 @@ type uiAuditEvent struct {
 	At         string `json:"at"`
 }
 
-type listAuditUIInput struct {
-	Org        string `path:"org"`
-	Actor      string `query:"actor"`
-	Action     string `query:"action"`
-	ObjectType string `query:"objectType"`
-	From       string `query:"from"`
-	To         string `query:"to"`
-	Limit      int    `query:"limit"`
-}
-
 // time.Parse accepts comma fractions and normalizes out-of-range zone
 // components, so check the RFC3339 lexical form in addition to parsing.
 var rfc3339Syntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
@@ -383,12 +356,6 @@ func normalizeAuditTimestamps(from, to *string) error {
 	return nil
 }
 
-type listAuditUIOutput struct {
-	Body struct {
-		Events []uiAuditEvent `json:"events"`
-	}
-}
-
 func toUIEvents(slug string, events []types.AuditEvent) []uiAuditEvent {
 	out := make([]uiAuditEvent, 0, len(events))
 	for _, ev := range events {
@@ -404,25 +371,6 @@ func toUIEvents(slug string, events []types.AuditEvent) []uiAuditEvent {
 		})
 	}
 	return out
-}
-
-func (h *Handler) listUI(ctx context.Context, in *listAuditUIInput) (*listAuditUIOutput, error) {
-	if err := normalizeAuditTimestamps(&in.From, &in.To); err != nil {
-		return nil, err
-	}
-	org, _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
-	if err != nil {
-		return nil, err
-	}
-	events, err := h.store.ListFiltered(ctx, h.db.Pool, org.ID, audit.EventFilter{
-		Action: in.Action, Actor: in.Actor, ObjectType: in.ObjectType, From: in.From, To: in.To, Limit: in.Limit,
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := &listAuditUIOutput{}
-	out.Body.Events = toUIEvents(org.Slug, events)
-	return out, nil
 }
 
 // exportCSV returns the same events as a text/csv download (raw body).

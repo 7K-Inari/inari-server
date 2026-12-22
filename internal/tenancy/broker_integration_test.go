@@ -328,4 +328,24 @@ func TestBrokeredIdPHTTPRoutes(t *testing.T) {
 	if resp := do(http.MethodDelete, "/api/v1/tenants/acme/identity/providers/sso", ""); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("re-delete: got %d, want 404", resp.StatusCode)
 	}
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "get", method: http.MethodGet, path: "/api/v1/tenants/acme/identity/provider"},
+		{name: "put", method: http.MethodPut, path: "/api/v1/tenants/acme/identity/provider", body: `{"alias":"legacy","issuerUrl":"https://idp.example.com","clientId":"legacy","clientSecret":"super-secret"}`},
+		{name: "delete", method: http.MethodDelete, path: "/api/v1/tenants/acme/identity/provider"},
+		{name: "domains", method: http.MethodPut, path: "/api/v1/tenants/acme/identity/provider/domains", body: `{"domainHints":["legacy.example.com"]}`},
+		{name: "rotate", method: http.MethodPost, path: "/api/v1/tenants/acme/identity/provider/secret:rotate", body: `{"clientSecret":"rotated"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := do(tc.method, tc.path, tc.body)
+			if resp.StatusCode != http.StatusNotFound {
+				t.Errorf("legacy route status = %d, want 404", resp.StatusCode)
+			}
+		})
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,35 @@ func (r *retryingAuthorizationRebuilder) RebuildAndVerify(context.Context) (auth
 		return authzrebuild.Report{}, errors.New("OpenFGA unavailable")
 	}
 	return authzrebuild.Report{Verified: true}, nil
+}
+
+func TestInitialAuthorizationSecurityFailurePreventsRebuildAndWriters(t *testing.T) {
+	gate := httpserver.NewInitialReconciliationGate()
+	rebuilder := &retryingAuthorizationRebuilder{}
+	called := make(chan struct{})
+	var once sync.Once
+	var starts atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runInitialAuthorization(ctx, gate, rebuilder, time.Hour, slog.Default(), func() { starts.Add(1) }, func(context.Context) error {
+		once.Do(func() { close(called) })
+		return errors.New("realm access token lifespan is invalid")
+	})
+	select {
+	case <-called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("production security check was not invoked")
+	}
+	cancel()
+	if got := rebuilder.calls.Load(); got != 0 {
+		t.Fatalf("rebuild ran before realm security; calls=%d", got)
+	}
+	if got := starts.Load(); got != 0 {
+		t.Fatalf("writers started after failed realm security; starts=%d", got)
+	}
+	if err := gate.Ping(context.Background()); err == nil {
+		t.Fatal("gate is ready after realm security failure")
+	}
 }
 
 func TestInitialAuthorizationRetriesAndStartsWritersOnce(t *testing.T) {

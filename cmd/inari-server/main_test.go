@@ -69,6 +69,26 @@ func TestMaintenanceEntrypointComposition(t *testing.T) {
 	}
 }
 
+func TestProductionRealmSecurityComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{
+		"KeycloakAccessTokenLifespanSeconds",
+		"NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate)",
+		"keycloakSecurityGate.Validate",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("realm security composition missing %q", want)
+		}
+	}
+	if _, err := os.Stat("realm_security.go"); err != nil {
+		t.Fatalf("realm security adapter is missing: %v", err)
+	}
+}
+
 func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {
@@ -94,7 +114,8 @@ func TestGatewayLifecycleComposition(t *testing.T) {
 	}
 	source := strings.Join(strings.Fields(string(raw)+string(lifecycle)), " ")
 	for _, want := range []string{
-		"InstanceID: cfg.AgentInstanceID",
+		"InstanceID: instanceID",
+		"instanceID := cfg.AgentInstanceID",
 		"SessionTTL: cfg.AgentSessionTTL",
 		"CommandPollInterval: cfg.AgentCommandPollInterval",
 		"ListenerReconnectMax: cfg.AgentListenerReconnectMax",
@@ -121,7 +142,7 @@ func TestAuthorizationRebuildAndReadinessComposition(t *testing.T) {
 		"authzrebuild.NewPostgresSourceFromDB(database)",
 		"authzrebuild.NewRebuilder(authzSource, fgaInvalidating)",
 		"httpserver.NewInitialReconciliationGate()",
-		"httpserver.NewCompositeReadiness(database, fgaStore, initialGate)",
+		"httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate)",
 		"authz.NewOrgRoleSync(fgaInvalidating, projectionSource)",
 		"runInitialAuthorization(",
 	} {

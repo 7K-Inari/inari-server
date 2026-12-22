@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/db"
 )
 
 func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
@@ -38,6 +39,12 @@ func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
 	ObserveAuthorizationRebuild(ctx, "rebuild", time.Millisecond, nil)
 	ObserveAuthorizationReconciliation(ctx, "role", time.Millisecond, nil)
 	ObserveAuthorizationReconciliation(ctx, "team", time.Millisecond, errors.New("retry"))
+	PoolMetrics{}.RecordPoolStats(ctx, db.PoolStats{
+		Component: db.ComponentServer, MaxConns: 20, TotalConns: 10,
+		AcquiredConns: 4, IdleConns: 6, ConstructingConns: 1,
+		AcquireCount: 12, AcquireDuration: 3 * time.Millisecond,
+		EmptyAcquireCount: 2, CanceledAcquireCount: 1,
+	})
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
@@ -54,6 +61,13 @@ func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
 		"inari_status_reports_total",
 		"inari_authz_rebuild_operations_total",
 		"inari_authz_reconciliation_last_success_timestamp_seconds",
+		"inari_db_pool_max_connections",
+		"inari_db_pool_acquired_connections",
+		"inari_db_pool_acquire_count",
+		"inari_db_pool_acquire_duration_seconds",
+		"inari_db_pool_empty_acquires",
+		"inari_db_pool_canceled_acquires",
+		"component=\"server\"",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("metrics output missing %q", want)

@@ -40,11 +40,11 @@ func runMaintenance(ctx context.Context, args []string, stdout io.Writer) (bool,
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg, err := config.Load()
+	cfg, err := config.LoadForComponent(db.ComponentMaintenance)
 	if err != nil {
 		return true, err
 	}
-	database, err := db.Connect(ctx, cfg.DatabaseURL)
+	database, err := db.ConnectWithPoolConfig(ctx, cfg.DatabaseURL, cfg.DatabasePool)
 	if err != nil {
 		return true, err
 	}
@@ -95,6 +95,11 @@ func newMaintenanceWorker(ctx context.Context, database *db.DB, cfg *config.Conf
 
 func runAuthorizationMaintenance(ctx context.Context, cfg *config.Config, database *db.DB, request maintenanceRequest, stdout io.Writer) error {
 	idp := tenancy.NewKeycloakAdmin(cfg.KeycloakBaseURL, cfg.KeycloakRealm, cfg.KeycloakClientID, cfg.KeycloakClientSecret)
+	if cfg.DeploymentProfile == "production" {
+		if err := idp.ValidateRealmSecurity(ctx, cfg.KeycloakAccessTokenLifespanSeconds); err != nil {
+			return err
+		}
+	}
 	fgaStore, err := authz.NewOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
 	if err != nil {
 		return err

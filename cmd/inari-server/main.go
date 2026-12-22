@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-feature/go-sdk-contrib/providers/ofrep"
 	"github.com/open-feature/go-sdk/openfeature"
@@ -59,6 +60,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/policyservice"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
 	"github.com/7K-Inari/inari-server/internal/restsurface"
+	"github.com/7K-Inari/inari-server/internal/retention"
 	"github.com/7K-Inari/inari-server/internal/scaffold"
 	"github.com/7K-Inari/inari-server/internal/secrets"
 	"github.com/7K-Inari/inari-server/internal/secretstores"
@@ -413,7 +415,7 @@ func run() error {
 	runtime := newRuntimeSupervisor(ctx)
 	ctx = runtime.Context()
 
-	database, err := db.Connect(ctx, cfg.DatabaseURL)
+	database, err := db.ConnectWithPoolConfig(ctx, cfg.DatabaseURL, cfg.DatabasePool)
 	if err != nil {
 		return err
 	}
@@ -445,6 +447,9 @@ func run() error {
 		return err
 	}
 	defer func() { _ = metricsShutdown(context.Background()) }()
+	runtime.Go(func(ctx context.Context) {
+		runPoolMetrics(ctx, database, 15*time.Second, metrics.PoolMetrics{})
+	})
 
 	// Multi-replica safety (ADR-0011): DB-backed leader leases gate the
 	// singleton background loops below so exactly one replica drives each at
@@ -511,12 +516,21 @@ func run() error {
 	orgCache := tenancy.NewOrgCache(cacheBackend, cfg.CacheBackend, cfg.CacheTenantTTL)
 
 	auditStore := audit.NewStore()
+	notificationCipher, err := notificationCipherForProfile(cfg, log)
+	if err != nil {
+		return err
+	}
 
 	idp := tenancy.NewKeycloakAdmin(cfg.KeycloakBaseURL, cfg.KeycloakRealm, cfg.KeycloakClientID, cfg.KeycloakClientSecret)
 	projectionSource := authzrebuild.NewPostgresSourceFromDB(database)
 	authzSource := authzrebuild.NewSource(projectionSource, idp, cfg.PlatformAdminGroup)
 	authzRebuilder := authzrebuild.NewRebuilder(authzSource, fgaInvalidating)
 	initialGate := httpserver.NewInitialReconciliationGate()
+	keycloakSecurityGate := &realmSecurityGate{
+		validator: idp,
+		enabled:   cfg.DeploymentProfile == "production",
+		expected:  cfg.KeycloakAccessTokenLifespanSeconds,
+	}
 	var limitsProvider planlimits.PlanLimitsProvider = planlimits.UnlimitedProvider{}
 	if cfg.PlanLimitsProvider == "keycloak" {
 		limitsProvider = planlimits.NewKeycloakProvider(idp)
@@ -529,7 +543,8 @@ func run() error {
 	}
 	platformResourcesSvc := platformresources.NewService(database, platformresources.NewStore(), auditStore).
 		WithMetrics(metrics.PlatformResourceMetrics{})
-	svc := tenancy.NewService(database, idp, tenancy.NewStore(), auditStore).
+	tenantStore := tenancy.NewStore()
+	svc := tenancy.NewService(database, idp, tenantStore, auditStore).
 		WithLimitEvaluator(limitEvaluator).
 		WithMeteringEventEmitter(meteringEmitter).
 		WithClientManager(idp).
@@ -627,6 +642,14 @@ func run() error {
 	}
 	caps := capabilities.NewService(database, capsStore, auditStore).
 		WithMetrics(metrics.CapabilityMetrics{})
+	instanceID := cfg.AgentInstanceID
+	if instanceID == "" {
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "inari-server"
+		}
+		instanceID = host + "/" + uuid.NewString()
+	}
 	agentGWCfg := agentgateway.Config{
 		OIDCIssuerURL:           cfg.OIDCIssuerURL,
 		ESOSecretStore:          cfg.ESOSecretStore,
@@ -634,7 +657,7 @@ func run() error {
 		CurrentAgentVersion:     cfg.CurrentAgentVersion,
 		AgentSupportedRange:     cfg.AgentSupportedRange,
 		AgentRecommendedVersion: cfg.AgentRecommendedVersion,
-		InstanceID:              cfg.AgentInstanceID,
+		InstanceID:              instanceID,
 		SessionTTL:              cfg.AgentSessionTTL,
 		SessionRenewInterval:    cfg.AgentSessionRenewInterval,
 		SessionRenewJitter:      cfg.AgentSessionRenewJitter,
@@ -861,7 +884,8 @@ func run() error {
 	cloudAccountsSvc := cloudaccounts.NewService(database, cloudaccounts.NewStore(), auditStore, cloudaccounts.NewSTSValidator()).
 		WithLimitEvaluator(limitEvaluator)
 
-	notificationsSvc := notifications.NewService(database, notifications.NewStore(), auditStore,
+	notificationsStore := notifications.NewStore(notificationCipher)
+	notificationsSvc := notifications.NewService(database, notificationsStore, auditStore,
 		notifications.NewSlackSender(nil), notifications.NewWebhookSender(nil)).
 		WithLimitEvaluator(limitEvaluator)
 
@@ -1051,6 +1075,39 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	flagSvc := featureflags.NewService(database, flagStore, auditStore, cacheBackend, cfg.CacheBackend)
+	verificationStore := verification.NewStore()
+	verificationSvc := verification.NewService(database, verificationStore, catalogSvc, invStore, resourceTargetsSvc, auditStore)
+	verificationSvc.WithObservabilityConsumer(deploymentPlanSvc)
+	orchestratorSvc.WithPromotionGate(verificationSvc)
+	verificationSvc.WithPromoter(orchestratorSvc)
+	gateway.SetVerificationSink(verificationSvc)
+
+	nonOutboxSchedule := retention.ScheduleConfig{
+		Interval:         cfg.OutboxRetentionInterval,
+		Jitter:           cfg.NonOutboxRetentionJitter,
+		Batch:            cfg.NonOutboxRetentionBatch,
+		MaxBatchesPerRun: cfg.NonOutboxRetentionMaxBatches,
+		ReplayHorizon:    cfg.OutboxRetentionAge,
+		NotificationAge:  cfg.NotificationRetentionAge,
+	}
+	if cfg.AuditHotRetentionAge > 0 || cfg.AuditArchiveRetentionAge > 0 {
+		nonOutboxSchedule.Audit = &retention.AuditPolicy{
+			HotRetention:     cfg.AuditHotRetentionAge,
+			ArchiveRetention: cfg.AuditArchiveRetentionAge,
+		}
+	}
+	nonOutboxRunner, err := retention.NewRunner(nonOutboxSchedule, retention.Dependencies{
+		Database: database, Leaser: leaser, Logger: log,
+		Notifications: notificationsStore,
+		Verification:  verificationStore,
+		Audit:         auditStore,
+		Intents:       tenantStore,
+	})
+	if err != nil {
+		return err
+	}
+
 	runInitialAuthorization(ctx, initialGate, authzRebuilder, cfg.AuthzInitialRetryInterval, log, func() {
 		go leaderlease.Run(ctx, leaser, "authz-platform-group-sync", func(lctx context.Context) {
 			platformSync.Run(lctx, cfg.PlatformGroupSyncInterval)
@@ -1072,17 +1129,18 @@ func run() error {
 				runOutboxRetention(lctx, worker, cfg, log)
 			}, log)
 		})
-	})
-
-	flagSvc := featureflags.NewService(database, flagStore, auditStore, cacheBackend, cfg.CacheBackend)
-	verificationSvc := verification.NewService(database, verification.NewStore(), catalogSvc, invStore, resourceTargetsSvc, auditStore)
-	verificationSvc.WithObservabilityConsumer(deploymentPlanSvc)
-	orchestratorSvc.WithPromotionGate(verificationSvc)
-	verificationSvc.WithPromoter(orchestratorSvc)
-	gateway.SetVerificationSink(verificationSvc)
+		runtime.Go(func(ctx context.Context) {
+			nonOutboxRunner.Run(ctx)
+		})
+		runtime.Go(func(ctx context.Context) {
+			leaderlease.Run(ctx, leaser, "keycloak-lifecycle-intents", func(lctx context.Context) {
+				runKeycloakIntentReconciliation(lctx, svc, instanceID, cfg.KeycloakIntentReconcileInterval, log)
+			}, log)
+		})
+	}, keycloakSecurityGate.Validate)
 
 	router, api := httpserver.NewRouter(log, validator,
-		httpserver.NewCompositeReadiness(database, fgaStore, initialGate))
+		httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate))
 	// /metrics is a plain chi route (like /healthz): outside huma, so the
 	// published OpenAPI surface is unchanged (export parity preserved).
 	router.Handle("/metrics", metricsHandler)

@@ -8,6 +8,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/db"
 )
 
 var (
@@ -43,6 +44,16 @@ var (
 	authzReconciliationOperations, _  = meter.Int64Counter("inari.authz.reconciliation.operations")
 	authzReconciliationDuration, _    = meter.Float64Histogram("inari.authz.reconciliation.duration", metric.WithUnit("s"))
 	authzReconciliationLastSuccess, _ = meter.Float64Gauge("inari.authz.reconciliation.last_success_timestamp", metric.WithUnit("s"))
+
+	poolMaxConnections, _          = meter.Int64Gauge("inari.db.pool.max_connections")
+	poolTotalConnections, _        = meter.Int64Gauge("inari.db.pool.total_connections")
+	poolAcquiredConnections, _     = meter.Int64Gauge("inari.db.pool.acquired_connections")
+	poolIdleConnections, _         = meter.Int64Gauge("inari.db.pool.idle_connections")
+	poolConstructingConnections, _ = meter.Int64Gauge("inari.db.pool.constructing_connections")
+	poolAcquireCount, _            = meter.Int64Gauge("inari.db.pool.acquire_count")
+	poolAcquireDuration, _         = meter.Float64Gauge("inari.db.pool.acquire_duration", metric.WithUnit("s"))
+	poolEmptyAcquires, _           = meter.Int64Gauge("inari.db.pool.empty_acquires")
+	poolCanceledAcquires, _        = meter.Int64Gauge("inari.db.pool.canceled_acquires")
 )
 
 func operationResult(err error) string {
@@ -150,6 +161,22 @@ type AuthorizationMetrics struct{}
 
 func (AuthorizationMetrics) Reconciliation(ctx context.Context, sync string, duration time.Duration, err error) {
 	ObserveAuthorizationReconciliation(ctx, sync, duration, err)
+}
+
+// PoolMetrics emits recovery-owned pgxpool.Stat snapshots with bounded component labels.
+type PoolMetrics struct{}
+
+func (PoolMetrics) RecordPoolStats(ctx context.Context, stats db.PoolStats) {
+	attrs := metric.WithAttributes(attribute.String("component", string(stats.Component)))
+	poolMaxConnections.Record(ctx, int64(stats.MaxConns), attrs)
+	poolTotalConnections.Record(ctx, int64(stats.TotalConns), attrs)
+	poolAcquiredConnections.Record(ctx, int64(stats.AcquiredConns), attrs)
+	poolIdleConnections.Record(ctx, int64(stats.IdleConns), attrs)
+	poolConstructingConnections.Record(ctx, int64(stats.ConstructingConns), attrs)
+	poolAcquireCount.Record(ctx, stats.AcquireCount, attrs)
+	poolAcquireDuration.Record(ctx, stats.AcquireDuration.Seconds(), attrs)
+	poolEmptyAcquires.Record(ctx, stats.EmptyAcquireCount, attrs)
+	poolCanceledAcquires.Record(ctx, stats.CanceledAcquireCount, attrs)
 }
 
 func ObserveAuthorizationReconciliation(ctx context.Context, sync string, duration time.Duration, err error) {

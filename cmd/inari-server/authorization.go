@@ -23,11 +23,18 @@ func runInitialAuthorization(
 	retryInterval time.Duration,
 	log *slog.Logger,
 	onReady func(),
+	before ...func(context.Context) error,
 ) {
 	go func() {
 		for {
 			err := gate.RunInitial(ctx, func(ctx context.Context) error {
 				started := time.Now()
+				for _, check := range before {
+					if err := check(ctx); err != nil {
+						metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
+						return err
+					}
+				}
 				_, err := rebuilder.RebuildAndVerify(ctx)
 				metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
 				return err

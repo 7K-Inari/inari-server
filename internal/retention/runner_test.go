@@ -47,7 +47,7 @@ func TestRunOnceBoundsEveryClass(t *testing.T) {
 	intents := &fakePruner{series: []int{0}}
 	cfg := DefaultScheduleConfig()
 	cfg.Audit = &AuditPolicy{HotRetention: 24 * time.Hour, ArchiveRetention: 30 * 24 * time.Hour}
-	runner, err := NewRunner(cfg, Dependencies{Database: &db.DB{}, Notifications: notifications, Verification: verification, Audit: auditStore, Intents: intents})
+	runner, err := NewRunner(cfg, Dependencies{Database: &db.DB{}, Leaser: testLeaser{}, Notifications: notifications, Verification: verification, Audit: auditStore, Intents: intents})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestRunOnceSkipsNilAuditAndJoinsErrors(t *testing.T) {
 	notifications := &fakePruner{err: errors.New("notification failed")}
 	verification := &fakePruner{series: []int{3, 0}}
 	intents := &fakePruner{series: []int{2, 0}}
-	runner, err := NewRunner(DefaultScheduleConfig(), Dependencies{Database: &db.DB{}, Notifications: notifications, Verification: verification, Intents: intents})
+	runner, err := NewRunner(DefaultScheduleConfig(), Dependencies{Database: &db.DB{}, Leaser: testLeaser{}, Notifications: notifications, Verification: verification, Intents: intents})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,5 +111,14 @@ func TestScheduleConfigValidate(t *testing.T) {
 func TestNewRunnerRequiresDependencies(t *testing.T) {
 	if _, err := NewRunner(DefaultScheduleConfig(), Dependencies{}); err == nil {
 		t.Fatal("expected missing dependency error")
+	}
+	pruner := &fakePruner{}
+	deps := Dependencies{Database: &db.DB{}, Notifications: pruner, Verification: pruner, Intents: pruner}
+	if _, err := NewRunner(DefaultScheduleConfig(), deps); err == nil {
+		t.Fatal("expected nil leader lease to be rejected")
+	}
+	deps.Leaser = testLeaser{}
+	if _, err := NewRunner(DefaultScheduleConfig(), deps); err != nil {
+		t.Fatalf("complete dependencies rejected: %v", err)
 	}
 }

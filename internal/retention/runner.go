@@ -137,8 +137,8 @@ func NewRunner(cfg ScheduleConfig, deps Dependencies) (*Runner, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if deps.Database == nil || deps.Notifications == nil || deps.Verification == nil || deps.Intents == nil {
-		return nil, errors.New("retention: database, notifications, verification, and intent stores are required")
+	if deps.Database == nil || deps.Leaser == nil || deps.Notifications == nil || deps.Verification == nil || deps.Intents == nil {
+		return nil, errors.New("retention: database, leaser, notifications, verification, and intent stores are required")
 	}
 	if cfg.Audit != nil && deps.Audit == nil {
 		return nil, errors.New("retention: audit store is required when audit policy is configured")

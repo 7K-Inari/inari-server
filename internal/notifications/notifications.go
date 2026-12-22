@@ -136,7 +136,7 @@ func (s *Store) encryptSecret(id, secret string) (secretEnc, dekEnc []byte, err 
 }
 
 func (s *Store) decryptSecret(id string, secretEnc, dekEnc []byte) (string, error) {
-	if len(secretEnc) == 0 && len(dekEnc) == 0 {
+	if secretEnc == nil && dekEnc == nil {
 		return "", nil
 	}
 	if s.cipher == nil {

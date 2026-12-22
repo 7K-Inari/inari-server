@@ -5,6 +5,7 @@ package tenancy_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,4 +87,107 @@ func TestDeleteTeamFailureAfterCommitResumesWithoutDuplicateEvents(t *testing.T)
 		t.Fatalf("completed intent retention = %d, %v", cutoff, err)
 	}
 	_ = org
+}
+
+type blockedFirstCreateIDP struct {
+	*fakeIdP
+	armed    atomic.Bool
+	calls    atomic.Int32
+	resolved chan struct{}
+	resume   chan struct{}
+}
+
+func (f *blockedFirstCreateIDP) CreateGroup(ctx context.Context, path string) (string, error) {
+	id, err := f.fakeIdP.CreateGroup(ctx, path)
+	f.calls.Add(1)
+	if err == nil && f.armed.CompareAndSwap(true, false) {
+		close(f.resolved)
+		select {
+		case <-f.resume:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return id, err
+}
+
+type emptyGroupIDP struct{ *fakeIdP }
+
+func (f *emptyGroupIDP) GroupID(context.Context, string) (string, error) { return "", nil }
+
+func TestDeleteTeamRejectsEmptyResolvedGroupID(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := &emptyGroupIDP{fakeIdP: newFakeIdP()}
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), nil)
+	if _, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "temporary", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteTeam(ctx, "user-1", "acme", "temporary"); err == nil {
+		t.Fatal("empty resolved group ID was accepted")
+	}
+	if _, err := svc.GetTeamByName(ctx, "acme", "temporary"); err != nil {
+		t.Fatalf("team mutated after malformed group ID: %v", err)
+	}
+	var intents int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM keycloak_lifecycle_intents`).Scan(&intents); err != nil {
+		t.Fatal(err)
+	}
+	if intents != 0 {
+		t.Fatalf("malformed resolution created %d intents", intents)
+	}
+}
+
+func TestCreateTeamRecreatesGroupDeletedDuringCreate(t *testing.T) {
+	database := setupDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	idp := &blockedFirstCreateIDP{fakeIdP: newFakeIdP(), resolved: make(chan struct{}), resume: make(chan struct{})}
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), nil)
+	if _, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme"); err != nil {
+		t.Fatal(err)
+	}
+	team, err := svc.CreateTeam(ctx, "user-1", "acme", "temporary", "viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldGroupID, err := idp.GroupID(ctx, team.KeycloakGroupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := idp.calls.Load()
+	idp.armed.Store(true)
+	created := make(chan error, 1)
+	go func() {
+		_, err := svc.CreateTeam(ctx, "user-1", "acme", "temporary", "viewer")
+		created <- err
+	}()
+	select {
+	case <-idp.resolved:
+	case <-ctx.Done():
+		t.Fatal("create did not resolve the original group")
+	}
+	if err := svc.DeleteTeam(ctx, "user-1", "acme", "temporary"); err != nil {
+		t.Fatalf("delete during blocked create: %v", err)
+	}
+	close(idp.resume)
+	if err := <-created; err != nil {
+		t.Fatalf("create after completed deletion: %v", err)
+	}
+	if got := idp.calls.Load() - before; got != 2 {
+		t.Fatalf("external creates = %d, want stale-generation retry", got)
+	}
+	newGroupID, err := idp.GroupID(ctx, team.KeycloakGroupPath)
+	if err != nil {
+		t.Fatalf("committed team has no external group: %v", err)
+	}
+	if newGroupID == oldGroupID {
+		t.Fatalf("group generation was not recreated: %q", newGroupID)
+	}
+	if _, err := svc.GetTeamByName(ctx, "acme", "temporary"); err != nil {
+		t.Fatalf("committed team projection missing: %v", err)
+	}
 }

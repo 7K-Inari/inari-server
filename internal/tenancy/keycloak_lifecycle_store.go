@@ -38,6 +38,19 @@ func (s *Store) HasPendingGroupIntent(ctx context.Context, q db.Querier, path st
 	return pending, err
 }
 
+// HasCompletedGroupIntentForResource reports whether a resolved group
+// generation was already deleted. Creation must retry instead of committing a
+// projection for that stale generation.
+func (s *Store) HasCompletedGroupIntentForResource(ctx context.Context, q db.Querier, path, resourceID string) (bool, error) {
+	if resourceID == "" {
+		return false, errors.New("tenancy: resolved group id is empty")
+	}
+	var completed bool
+	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM keycloak_lifecycle_intents
+		WHERE kind='delete_group' AND resource_path=$1 AND state='completed' AND expected_resource_id=$2)`, path, resourceID).Scan(&completed)
+	return completed, err
+}
+
 func (s *Store) ClaimNextKeycloakIntent(ctx context.Context, database *db.DB, owner string, lease time.Duration) (*KeycloakLifecycleIntent, error) {
 	if database == nil || owner == "" || lease <= 0 {
 		return nil, errors.New("tenancy: intent owner and positive lease are required")

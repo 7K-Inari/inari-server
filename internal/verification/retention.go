@@ -24,7 +24,7 @@ func (s *Store) PruneHistory(ctx context.Context, q db.Querier, now time.Time, b
 	}
 	processed += int(tag.RowsAffected())
 	tag, err = q.Exec(ctx, `WITH ranked AS (
-		SELECT r.id, r.created_at, r.status,
+		SELECT r.id, r.created_at, r.updated_at, r.status,
 			(p.policy_spec->'retention'->>'resultDays')::int AS result_days,
 			(p.policy_spec->'retention'->>'successfulHistory')::int AS successful_history,
 			(p.policy_spec->'retention'->>'failedHistory')::int AS failed_history,
@@ -37,7 +37,7 @@ func (s *Store) PruneHistory(ctx context.Context, q db.Querier, now time.Time, b
 		WHERE r.status IN ('passed','failed')
 	), candidates AS (
 		SELECT id,created_at FROM ranked
-		WHERE created_at < $2::timestamptz - result_days * interval '1 day'
+		WHERE updated_at < $2::timestamptz - result_days * interval '1 day'
 		   OR history_rank > CASE WHEN status='passed' THEN successful_history ELSE failed_history END
 		ORDER BY created_at,id LIMIT $1
 	)

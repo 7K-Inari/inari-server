@@ -104,6 +104,7 @@ CREATE TABLE audit_events (
 );
 
 CREATE INDEX audit_events_org_created_id_idx ON audit_events (org_id, created_at DESC, id);
+CREATE INDEX audit_events_retention_idx ON audit_events (created_at, id);
 
 -- +goose StatementBegin
 CREATE FUNCTION reject_audit_mutation() RETURNS trigger AS $$
@@ -894,6 +895,7 @@ CREATE TABLE audit_archive (
 
 CREATE UNIQUE INDEX audit_archive_id_idx ON audit_archive (id);
 CREATE INDEX audit_archive_org_retention_idx ON audit_archive (org_id, archived_at, id);
+CREATE INDEX audit_archive_retention_idx ON audit_archive (archived_at, id);
 
 CREATE TABLE user_git_connections (
     id                TEXT PRIMARY KEY,

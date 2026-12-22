@@ -321,6 +321,9 @@ func (k *KeycloakAdmin) findChildGroup(ctx context.Context, parentID, name strin
 	}
 	for _, g := range groups {
 		if g.Name == name {
+			if g.ID == "" {
+				return "", fmt.Errorf("keycloak: group %q has an empty id", name)
+			}
 			return g.ID, nil
 		}
 	}

@@ -68,8 +68,8 @@ func TestPruneHistoryHonorsPolicyAgeHistoryAndPending(t *testing.T) {
 	policy.OrgID = instance.OrgID
 	policy.Binding.SuiteGrantID = grant.ID
 	policy.Retention.ResultDays = 1
-	policy.Retention.SuccessfulHistory = 1
-	policy.Retention.FailedHistory = 1
+	policy.Retention.SuccessfulHistory = 100
+	policy.Retention.FailedHistory = 100
 	if _, err := service.PutPolicy(ctx, instance.OrgID, "user:team", policy); err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +96,10 @@ func TestPruneHistoryHonorsPolicyAgeHistoryAndPending(t *testing.T) {
 	insertRun("run-recent-pass", "passed", now.Add(-time.Hour))
 	insertRun("run-old-fail", "failed", now.Add(-48*time.Hour))
 	insertRun("run-pending", "verification_pending", now.Add(-96*time.Hour))
+	insertRun("run-old-start-recent-completion", "passed", now.Add(-72*time.Hour))
+	if _, err := database.Pool.Exec(ctx, `UPDATE verification_runs SET updated_at=$1 WHERE id='run-old-start-recent-completion'`, now); err != nil {
+		t.Fatal(err)
+	}
 	store := verification.NewStore()
 	deleted, err := store.PruneHistory(ctx, database.Pool, now, 500)
 	if err != nil {
@@ -111,10 +115,10 @@ func TestPruneHistoryHonorsPolicyAgeHistoryAndPending(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("old terminal rows remaining = %d", remaining)
 	}
-	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM verification_runs WHERE id IN ('run-recent-pass','run-pending')`).Scan(&remaining); err != nil {
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM verification_runs WHERE id IN ('run-recent-pass','run-pending','run-old-start-recent-completion')`).Scan(&remaining); err != nil {
 		t.Fatal(err)
 	}
-	if remaining != 2 {
-		t.Fatalf("recent/pending rows remaining = %d, want 2", remaining)
+	if remaining != 3 {
+		t.Fatalf("recent/pending/newly completed rows remaining = %d, want 3", remaining)
 	}
 }

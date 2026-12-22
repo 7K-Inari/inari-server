@@ -54,6 +54,25 @@ func TestDeleteGroupDoesNotSwallowResolutionFailures(t *testing.T) {
 	}
 }
 
+func TestGroupIDRejectsMissingID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/realms/inari/protocol/openid-connect/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "token", "expires_in": 300})
+		case "/admin/realms/inari/groups":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "tenant-acme"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	admin := NewKeycloakAdmin(srv.URL, "inari", "client", "secret")
+	if id, err := admin.GroupID(context.Background(), "tenant-acme"); err == nil || id != "" {
+		t.Fatalf("GroupID = %q, %v; want malformed-ID error", id, err)
+	}
+}
+
 func TestDeleteGroupByIDStatus(t *testing.T) {
 	for _, tt := range []struct {
 		status  int

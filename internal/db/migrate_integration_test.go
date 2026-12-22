@@ -174,6 +174,39 @@ func TestMigrateRejectsPlaintextNotificationSecretBaseline(t *testing.T) {
 	}
 }
 
+func TestMigrateRejectsMissingAuditRetentionIndexes(t *testing.T) {
+	dsn := startPostgres(t)
+	name := fmt.Sprintf("missing_audit_retention_%d", time.Now().UnixNano())
+	createDatabase(t, dsn("inari"), name)
+	ctx := context.Background()
+	database, err := Connect(ctx, dsn(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := "00000000-0000-0000-0000-00000000a909"
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO audit_events
+		(id,org_id,actor,action,object_type,object_id) VALUES ($1::uuid,'org:1','system','sentinel','test',$1::text)`, sentinel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `DROP INDEX audit_events_retention_idx, audit_archive_retention_idx`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx); !errors.Is(err, ErrUnsafeMigrationState) {
+		t.Fatalf("missing audit-retention indexes migrate error = %v, want unsafe-schema rejection", err)
+	}
+	var action string
+	if err := database.Pool.QueryRow(ctx, `SELECT action FROM audit_events WHERE id=$1`, sentinel).Scan(&action); err != nil {
+		t.Fatal(err)
+	}
+	if action != "sentinel" {
+		t.Fatalf("sentinel changed during rejected migration: %q", action)
+	}
+}
+
 // TestMigrateRejectsLegacyDatabase proves that an existing legacy,
 // unversioned, or newer database is rejected before goose mutates it.
 func TestMigrateRejectsLegacyDatabase(t *testing.T) {

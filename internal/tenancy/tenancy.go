@@ -83,6 +83,8 @@ var (
 	ErrMembersTeamInUse = errors.New("members team is required by the brokered identity provider")
 )
 
+var errTeamGroupGenerationStale = errors.New("tenancy: keycloak group generation was deleted during creation")
+
 // PlatformTeamName is the default team that receives the tenant creator.
 const PlatformTeamName = "platform-team"
 
@@ -955,37 +957,56 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 		return nil, ErrTeamDeletionPending
 	}
 	// The Keycloak group is created first (idempotent by path); the DB tx
-	// then records the projection + audit + outbox atomically. The tombstone
-	// check is repeated under the org lock to close create/delete races.
-	groupID, err := s.idp.CreateGroup(ctx, team.KeycloakGroupPath)
-	if err != nil {
-		return nil, fmt.Errorf("tenancy: create group %s: %w", team.KeycloakGroupPath, err)
-	}
-	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
-			return err
-		}
-		pending, err := s.store.HasPendingGroupIntent(ctx, tx, team.KeycloakGroupPath)
+	// then records the projection + audit + outbox atomically. The active
+	// tombstone check is repeated under the org lock. A completed intent for
+	// the resolved UUID is a generation fence: retry externally instead of
+	// committing a team whose group was deleted between the two phases.
+	var groupID string
+	for attempt := 0; attempt < 2; attempt++ {
+		groupID, err = s.idp.CreateGroup(ctx, team.KeycloakGroupPath)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("tenancy: create group %s: %w", team.KeycloakGroupPath, err)
 		}
-		if pending {
-			return ErrTeamDeletionPending
+		if groupID == "" {
+			return nil, errors.New("tenancy: create group returned an empty id")
 		}
-		if err := s.store.CreateTeam(ctx, tx, team); err != nil {
-			return err
-		}
-		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
-			OrgID: org.ID, Actor: actor, Action: "team.created", ObjectType: "team", ObjectID: team.ID,
-			Payload: []byte(fmt.Sprintf(`{"team":%q,"role":%q}`, team.Name, role.Name)),
-		}); err != nil {
-			return err
-		}
-		return audit.AppendOutbox(ctx, tx, org.ID, types.EventTeamCreated, types.TeamCreatedPayload{
-			OrgID: org.ID, TeamID: team.ID, Name: team.Name,
-			RoleID: role.ID, RoleName: role.Name, Permissions: role.Permissions,
+		err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+			if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+				return err
+			}
+			pending, err := s.store.HasPendingGroupIntent(ctx, tx, team.KeycloakGroupPath)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return ErrTeamDeletionPending
+			}
+			stale, err := s.store.HasCompletedGroupIntentForResource(ctx, tx, team.KeycloakGroupPath, groupID)
+			if err != nil {
+				return err
+			}
+			if stale {
+				return errTeamGroupGenerationStale
+			}
+			if err := s.store.CreateTeam(ctx, tx, team); err != nil {
+				return err
+			}
+			if err := s.audit.Record(ctx, tx, &types.AuditEvent{
+				OrgID: org.ID, Actor: actor, Action: "team.created", ObjectType: "team", ObjectID: team.ID,
+				Payload: []byte(fmt.Sprintf(`{"team":%q,"role":%q}`, team.Name, role.Name)),
+			}); err != nil {
+				return err
+			}
+			return audit.AppendOutbox(ctx, tx, org.ID, types.EventTeamCreated, types.TeamCreatedPayload{
+				OrgID: org.ID, TeamID: team.ID, Name: team.Name,
+				RoleID: role.ID, RoleName: role.Name, Permissions: role.Permissions,
+			})
 		})
-	})
+		if errors.Is(err, errTeamGroupGenerationStale) {
+			continue
+		}
+		break
+	}
 	if errors.Is(err, ErrTeamDeletionPending) {
 		if deleter, ok := s.idp.(groupIDDeleter); ok {
 			_ = deleter.DeleteGroupByID(ctx, groupID)
@@ -1137,6 +1158,8 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 		expectedGroupID = ""
 	} else if err != nil {
 		return fmt.Errorf("tenancy: resolve group for deletion %s: %w", existing.KeycloakGroupPath, err)
+	} else if expectedGroupID == "" {
+		return errors.New("tenancy: resolve group for deletion returned an empty id")
 	}
 	var deleted *types.Team
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {

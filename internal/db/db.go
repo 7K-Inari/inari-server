@@ -105,6 +105,7 @@ type schemaSignature struct {
 	tables                      string
 	outboxColumns               string
 	notificationEndpointColumns string
+	auditRetentionIndexes       string
 	otherRelations              string
 	sequences                   string
 	enums                       string
@@ -186,6 +187,7 @@ var recognizedV1SchemaSignature = schemaSignature{
 	}, ","),
 	outboxColumns:               "id,org_id,event_type,payload,occurred_at",
 	notificationEndpointColumns: "id,org_id,name,kind,url,secret_enc,secret_dek_enc,events,enabled,created_at",
+	auditRetentionIndexes:       "audit_archive_retention_idx,audit_events_retention_idx",
 	sequences:                   "outbox_id_seq",
 	enums: "approval_policy:auto,peer,platform-admin," +
 		"capability_kind:crd,olm-csv,crossplane-xrd,crossplane-provider,kro-rgd,helm-release,cluster-addon,cluster-metadata," +
@@ -210,6 +212,9 @@ func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, 
 		COALESCE((SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
 			FROM information_schema.columns
 			WHERE table_schema='public' AND table_name='notification_endpoints'), ''),
+		COALESCE((SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_catalog.pg_indexes
+			WHERE schemaname='public' AND ((tablename='audit_events' AND indexname='audit_events_retention_idx')
+				OR (tablename='audit_archive' AND indexname='audit_archive_retention_idx'))), ''),
 		COALESCE((SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname, c.relkind)
 			FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname='public' AND c.relkind IN ('v','m','f')), ''),
@@ -233,8 +238,8 @@ func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, 
 			JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
 			JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 			WHERE n.nspname='public' AND NOT t.tgisinternal AND c.relname <> 'goose_db_version'), '')`).
-		Scan(&signature.tables, &signature.outboxColumns, &signature.notificationEndpointColumns, &signature.otherRelations, &signature.sequences,
-			&signature.enums, &signature.functions, &signature.triggers)
+		Scan(&signature.tables, &signature.outboxColumns, &signature.notificationEndpointColumns, &signature.auditRetentionIndexes,
+			&signature.otherRelations, &signature.sequences, &signature.enums, &signature.functions, &signature.triggers)
 	return signature, err
 }
 

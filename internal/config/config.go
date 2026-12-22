@@ -13,6 +13,7 @@ import (
 	extensionv1 "github.com/7K-Inari/inari-api/contract/extension/v1"
 	trustedsource "github.com/7K-Inari/inari-api/contract/trustedsource/v1"
 	"github.com/7K-Inari/inari-server/internal/buildinfo"
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/blang/semver"
 )
 
@@ -36,20 +37,33 @@ var DefaultIdentityScopes = []ServiceScopes{
 }
 
 type Config struct {
-	HTTPAddr             string
-	LogLevel             string
-	LogFormat            string
-	DatabaseURL          string
-	OIDCIssuerURL        string
-	OIDCClientID         string
-	KeycloakBaseURL      string
-	KeycloakRealm        string
-	KeycloakClientID     string
-	KeycloakClientSecret string
-	PlanLimitsProvider   string
-	PlanLimitsCacheTTL   time.Duration
-	PlanLimitsUpgradeURL string
-	MeteringEmitter      string
+	HTTPAddr    string
+	LogLevel    string
+	LogFormat   string
+	DatabaseURL string
+	// Recovery-owned pool/budget value objects are consumed, not reimplemented.
+	DatabasePool                       db.PoolConfig
+	DatabaseBudget                     db.DatabaseBudget
+	DatabaseMaxConnections             int32
+	OIDCIssuerURL                      string
+	OIDCClientID                       string
+	KeycloakBaseURL                    string
+	KeycloakRealm                      string
+	KeycloakClientID                   string
+	KeycloakClientSecret               string
+	KeycloakAccessTokenLifespanSeconds int
+	KeycloakIntentReconcileInterval    time.Duration
+	// Non-outbox retention is executed by recovery's Runner.
+	NonOutboxRetentionBatch      int
+	NonOutboxRetentionMaxBatches int
+	NonOutboxRetentionJitter     time.Duration
+	NotificationRetentionAge     time.Duration
+	AuditHotRetentionAge         time.Duration
+	AuditArchiveRetentionAge     time.Duration
+	PlanLimitsProvider           string
+	PlanLimitsCacheTTL           time.Duration
+	PlanLimitsUpgradeURL         string
+	MeteringEmitter              string
 	// TenantProvisioningIdentities maps allowed OAuth client IDs to exact
 	// Keycloak service-account subjects. Empty disables actor-free creation.
 	TenantProvisioningIdentities map[string]string
@@ -357,6 +371,7 @@ type KubeproxyConfig struct {
 	LogLevel      string
 	LogFormat     string
 	DatabaseURL   string
+	DatabasePool  db.PoolConfig
 	OIDCIssuerURL string
 	// UserAudience is the audience pinned on user kubectl tokens
 	// (kubelogin, per-tenant org-<slug>-kubectl clients).
@@ -393,6 +408,7 @@ func LoadKubeproxy() (*KubeproxyConfig, error) {
 		LogLevel:              env("INARI_LOG_LEVEL", "info"),
 		LogFormat:             env("INARI_LOG_FORMAT", "json"),
 		DatabaseURL:           env("INARI_DATABASE_URL", "postgres://inari:inari@localhost:5432/inari?sslmode=disable"),
+		DatabasePool:          poolConfigFromEnv(db.ComponentKubeproxy),
 		OIDCIssuerURL:         env("INARI_OIDC_ISSUER_URL", "http://localhost:8081/realms/inari"),
 		UserAudience:          env("INARI_KUBECTL_AUDIENCE", "kubernetes"),
 		OpenFGAAPIURL:         env("INARI_OPENFGA_API_URL", "http://localhost:8082"),
@@ -423,10 +439,18 @@ func LoadKubeproxy() (*KubeproxyConfig, error) {
 	if c.CacheFlagsTTL <= 0 {
 		return nil, fmt.Errorf("config: INARI_CACHE_FLAGS_TTL must be positive, got %s", c.CacheFlagsTTL)
 	}
+	if err := c.DatabasePool.Validate(); err != nil {
+		return nil, fmt.Errorf("config: kubeproxy pool: %w", err)
+	}
 	return c, nil
 }
 
 func Load() (*Config, error) {
+	return LoadForComponent(db.ComponentServer)
+}
+
+// LoadForComponent applies the selected recovery-owned database pool budget.
+func LoadForComponent(component db.Component) (*Config, error) {
 	for _, key := range []string{
 		"INARI_CATALOG_OCI_INDEX_REF",
 		"INARI_CATALOG_OCI_PATH",
@@ -441,41 +465,52 @@ func Load() (*Config, error) {
 		}
 	}
 	c := &Config{
-		HTTPAddr:                  env("INARI_HTTP_ADDR", ":8080"),
-		LogLevel:                  env("INARI_LOG_LEVEL", "info"),
-		LogFormat:                 env("INARI_LOG_FORMAT", "json"),
-		DatabaseURL:               env("INARI_DATABASE_URL", "postgres://inari:inari@localhost:5432/inari?sslmode=disable"),
-		OIDCIssuerURL:             env("INARI_OIDC_ISSUER_URL", "http://localhost:8081/realms/inari"),
-		OIDCClientID:              env("INARI_OIDC_CLIENT_ID", "inari-server"),
-		KeycloakBaseURL:           env("INARI_KEYCLOAK_BASE_URL", "http://localhost:8081"),
-		KeycloakRealm:             env("INARI_KEYCLOAK_REALM", "inari"),
-		KeycloakClientID:          env("INARI_KEYCLOAK_CLIENT_ID", "inari-platform-admin"),
-		KeycloakClientSecret:      env("INARI_KEYCLOAK_CLIENT_SECRET", ""),
-		PlanLimitsProvider:        env("INARI_PLAN_LIMITS_PROVIDER", "unlimited"),
-		PlanLimitsCacheTTL:        durEnv("INARI_PLAN_LIMITS_CACHE_TTL", 30*time.Second),
-		PlanLimitsUpgradeURL:      env("INARI_PLAN_LIMITS_UPGRADE_URL", ""),
-		MeteringEmitter:           env("INARI_METERING_EMITTER", "noop"),
-		OpenFGAAPIURL:             env("INARI_OPENFGA_API_URL", "http://localhost:8082"),
-		OpenFGAStoreName:          env("INARI_OPENFGA_STORE_NAME", "inari"),
-		PlatformAdminGroup:        env("INARI_PLATFORM_ADMIN_GROUP", "platform-admins"),
-		PlatformGroupSyncInterval: durEnv("INARI_PLATFORM_GROUP_SYNC_INTERVAL", 30*time.Second),
-		OrgGroupSyncInterval:      durEnv("INARI_ORG_GROUP_SYNC_INTERVAL", 30*time.Second),
-		DeploymentProfile:         env("INARI_DEPLOYMENT_PROFILE", "development"),
-		OutboxPollInterval:        durEnv("INARI_OUTBOX_POLL_INTERVAL", time.Second),
-		OutboxWorkerBatch:         int(intEnv("INARI_OUTBOX_WORKER_BATCH", 32)),
-		OutboxClaimLease:          durEnv("INARI_OUTBOX_CLAIM_LEASE", 30*time.Second),
-		OutboxListenerEnabled:     boolEnv("INARI_OUTBOX_LISTENER_ENABLED", true),
-		OutboxRetryMin:            durEnv("INARI_OUTBOX_RETRY_MIN", time.Second),
-		OutboxRetryMax:            durEnv("INARI_OUTBOX_RETRY_MAX", 30*time.Second),
-		OutboxReplayBatch:         int(intEnv("INARI_OUTBOX_REPLAY_BATCH", 100)),
-		OutboxRetentionEnabled:    boolEnv("INARI_OUTBOX_RETENTION_ENABLED", true),
-		OutboxRetentionAge:        durEnv("INARI_OUTBOX_RETENTION_AGE", 30*24*time.Hour),
-		OutboxRetentionInterval:   durEnv("INARI_OUTBOX_RETENTION_INTERVAL", 15*time.Minute),
-		OutboxRetentionBatch:      int(intEnv("INARI_OUTBOX_RETENTION_BATCH", 500)),
-		OutboxRetentionMaxBatches: int(intEnv("INARI_OUTBOX_RETENTION_MAX_BATCHES", 4)),
-		AuthzInitialRetryInterval: durEnv("INARI_AUTHZ_INITIAL_RETRY_INTERVAL", 5*time.Second),
-		ShutdownTimeout:           durEnv("INARI_SHUTDOWN_TIMEOUT", 10*time.Second),
-		LeaderLeaseTTL:            durEnv("INARI_LEADER_LEASE_TTL", 10*time.Second),
+		HTTPAddr:                           env("INARI_HTTP_ADDR", ":8080"),
+		LogLevel:                           env("INARI_LOG_LEVEL", "info"),
+		LogFormat:                          env("INARI_LOG_FORMAT", "json"),
+		DatabaseURL:                        env("INARI_DATABASE_URL", "postgres://inari:inari@localhost:5432/inari?sslmode=disable"),
+		DatabasePool:                       poolConfigFromEnv(component),
+		DatabaseBudget:                     databaseBudgetFromEnv(),
+		DatabaseMaxConnections:             int32(intEnv("INARI_DB_CLUSTER_MAX_CONNECTIONS", 100)),
+		OIDCIssuerURL:                      env("INARI_OIDC_ISSUER_URL", "http://localhost:8081/realms/inari"),
+		OIDCClientID:                       env("INARI_OIDC_CLIENT_ID", "inari-server"),
+		KeycloakBaseURL:                    env("INARI_KEYCLOAK_BASE_URL", "http://localhost:8081"),
+		KeycloakRealm:                      env("INARI_KEYCLOAK_REALM", "inari"),
+		KeycloakClientID:                   env("INARI_KEYCLOAK_CLIENT_ID", "inari-platform-admin"),
+		KeycloakClientSecret:               env("INARI_KEYCLOAK_CLIENT_SECRET", ""),
+		KeycloakAccessTokenLifespanSeconds: int(intEnv("INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS", 300)),
+		KeycloakIntentReconcileInterval:    durEnv("INARI_KEYCLOAK_INTENT_RECONCILE_INTERVAL", 5*time.Second),
+		NonOutboxRetentionBatch:            int(intEnv("INARI_NON_OUTBOX_RETENTION_BATCH", 100)),
+		NonOutboxRetentionMaxBatches:       int(intEnv("INARI_NON_OUTBOX_RETENTION_MAX_BATCHES", 4)),
+		NonOutboxRetentionJitter:           durEnv("INARI_NON_OUTBOX_RETENTION_JITTER", 0),
+		NotificationRetentionAge:           durEnv("INARI_NOTIFICATION_RETENTION_AGE", 30*24*time.Hour),
+		AuditHotRetentionAge:               durEnv("INARI_AUDIT_HOT_RETENTION_AGE", 0),
+		AuditArchiveRetentionAge:           durEnv("INARI_AUDIT_ARCHIVE_RETENTION_AGE", 0),
+		PlanLimitsProvider:                 env("INARI_PLAN_LIMITS_PROVIDER", "unlimited"),
+		PlanLimitsCacheTTL:                 durEnv("INARI_PLAN_LIMITS_CACHE_TTL", 30*time.Second),
+		PlanLimitsUpgradeURL:               env("INARI_PLAN_LIMITS_UPGRADE_URL", ""),
+		MeteringEmitter:                    env("INARI_METERING_EMITTER", "noop"),
+		OpenFGAAPIURL:                      env("INARI_OPENFGA_API_URL", "http://localhost:8082"),
+		OpenFGAStoreName:                   env("INARI_OPENFGA_STORE_NAME", "inari"),
+		PlatformAdminGroup:                 env("INARI_PLATFORM_ADMIN_GROUP", "platform-admins"),
+		PlatformGroupSyncInterval:          durEnv("INARI_PLATFORM_GROUP_SYNC_INTERVAL", 30*time.Second),
+		OrgGroupSyncInterval:               durEnv("INARI_ORG_GROUP_SYNC_INTERVAL", 30*time.Second),
+		DeploymentProfile:                  env("INARI_DEPLOYMENT_PROFILE", "development"),
+		OutboxPollInterval:                 durEnv("INARI_OUTBOX_POLL_INTERVAL", time.Second),
+		OutboxWorkerBatch:                  int(intEnv("INARI_OUTBOX_WORKER_BATCH", 32)),
+		OutboxClaimLease:                   durEnv("INARI_OUTBOX_CLAIM_LEASE", 30*time.Second),
+		OutboxListenerEnabled:              boolEnv("INARI_OUTBOX_LISTENER_ENABLED", true),
+		OutboxRetryMin:                     durEnv("INARI_OUTBOX_RETRY_MIN", time.Second),
+		OutboxRetryMax:                     durEnv("INARI_OUTBOX_RETRY_MAX", 30*time.Second),
+		OutboxReplayBatch:                  int(intEnv("INARI_OUTBOX_REPLAY_BATCH", 100)),
+		OutboxRetentionEnabled:             boolEnv("INARI_OUTBOX_RETENTION_ENABLED", true),
+		OutboxRetentionAge:                 durEnv("INARI_OUTBOX_RETENTION_AGE", 30*24*time.Hour),
+		OutboxRetentionInterval:            durEnv("INARI_OUTBOX_RETENTION_INTERVAL", 15*time.Minute),
+		OutboxRetentionBatch:               int(intEnv("INARI_OUTBOX_RETENTION_BATCH", 500)),
+		OutboxRetentionMaxBatches:          int(intEnv("INARI_OUTBOX_RETENTION_MAX_BATCHES", 4)),
+		AuthzInitialRetryInterval:          durEnv("INARI_AUTHZ_INITIAL_RETRY_INTERVAL", 5*time.Second),
+		ShutdownTimeout:                    durEnv("INARI_SHUTDOWN_TIMEOUT", 10*time.Second),
+		LeaderLeaseTTL:                     durEnv("INARI_LEADER_LEASE_TTL", 10*time.Second),
 
 		CacheBackend:          env("INARI_CACHE_BACKEND", "memory"),
 		RedisURL:              env("INARI_REDIS_URL", "redis://localhost:6379/0"),
@@ -590,6 +625,13 @@ func Load() (*Config, error) {
 		PlatformChartRepoURL: env("INARI_PLATFORM_CHART_REPO_URL", "oci://ghcr.io/7k-inari/charts"),
 		PlatformChartName:    env("INARI_PLATFORM_CHART_NAME", "inari-platform"),
 		PlatformChartVersion: env("INARI_PLATFORM_CHART_VERSION", ""),
+	}
+	if component == db.ComponentServer {
+		c.DatabaseBudget.Server = c.DatabasePool
+	}
+	if !c.OutboxListenerEnabled {
+		c.DatabasePool.EventDispatcherListeners = 0
+		c.DatabaseBudget.Server = c.DatabasePool
 	}
 	if c.TrustedSourcesFile != "" {
 		raw, err := os.ReadFile(c.TrustedSourcesFile)
@@ -728,9 +770,48 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
+func poolConfigFromEnv(component db.Component) db.PoolConfig {
+	pool := db.DefaultPoolConfig(component)
+	pool.MaxConns = int32(intEnv("INARI_DB_POOL_MAX_CONNS", int64(pool.MaxConns)))
+	pool.MinConns = int32(intEnv("INARI_DB_POOL_MIN_CONNS", int64(pool.MinConns)))
+	pool.MaxConnLifetime = durEnv("INARI_DB_POOL_MAX_LIFETIME", pool.MaxConnLifetime)
+	pool.MaxConnLifetimeJitter = durEnv("INARI_DB_POOL_MAX_LIFETIME_JITTER", pool.MaxConnLifetimeJitter)
+	pool.MaxConnIdleTime = durEnv("INARI_DB_POOL_MAX_IDLE_TIME", pool.MaxConnIdleTime)
+	pool.HealthCheckPeriod = durEnv("INARI_DB_POOL_HEALTH_CHECK_PERIOD", pool.HealthCheckPeriod)
+	pool.ConnectTimeout = durEnv("INARI_DB_POOL_CONNECT_TIMEOUT", pool.ConnectTimeout)
+	return pool
+}
+
+func databaseBudgetFromEnv() db.DatabaseBudget {
+	budget := db.DefaultDatabaseBudget()
+	budget.ServerReplicas = int32(intEnv("INARI_DB_SERVER_REPLICAS", int64(budget.ServerReplicas)))
+	budget.KubeproxyReplicas = int32(intEnv("INARI_DB_KUBEPROXY_REPLICAS", int64(budget.KubeproxyReplicas)))
+	budget.MaintenanceJobs = int32(intEnv("INARI_DB_MAINTENANCE_JOBS", int64(budget.MaintenanceJobs)))
+	budget.Headroom = int32(intEnv("INARI_DB_CONNECTION_HEADROOM", int64(budget.Headroom)))
+	return budget
+}
+
 func validateRuntimeIntegration(c *Config) error {
 	if c.DeploymentProfile != "development" && c.DeploymentProfile != "production" {
 		return fmt.Errorf("config: INARI_DEPLOYMENT_PROFILE must be development or production, got %q", c.DeploymentProfile)
+	}
+	if err := c.DatabasePool.Validate(); err != nil {
+		return fmt.Errorf("config: database pool: %w", err)
+	}
+	if c.KeycloakAccessTokenLifespanSeconds <= 0 || c.KeycloakAccessTokenLifespanSeconds > 300 {
+		return fmt.Errorf("config: INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS must be between 1 and 300")
+	}
+	if c.KeycloakIntentReconcileInterval <= 0 {
+		return fmt.Errorf("config: KeycloakIntentReconcileInterval must be positive")
+	}
+	if c.NonOutboxRetentionBatch <= 0 || c.NonOutboxRetentionBatch > 500 || c.NonOutboxRetentionMaxBatches <= 0 {
+		return fmt.Errorf("config: non-outbox retention batch must be 1-500 and max batches positive")
+	}
+	if c.NonOutboxRetentionJitter < 0 || c.NonOutboxRetentionJitter > c.OutboxRetentionInterval {
+		return fmt.Errorf("config: NonOutboxRetentionJitter must be between zero and retention interval")
+	}
+	if c.NotificationRetentionAge <= 0 {
+		return fmt.Errorf("config: NotificationRetentionAge must be positive")
 	}
 	positive := []struct {
 		name  string
@@ -810,6 +891,19 @@ func validateRuntimeIntegration(c *Config) error {
 	}
 	if strings.TrimSpace(c.AgentInstanceID) == "" {
 		return fmt.Errorf("config: production requires INARI_AGENT_INSTANCE_ID")
+	}
+	requiredConnections, err := c.DatabaseBudget.RequiredMaxConnections()
+	if err != nil {
+		return fmt.Errorf("config: database budget: %w", err)
+	}
+	if c.DatabaseMaxConnections < requiredConnections {
+		return fmt.Errorf("config: production max_connections %d is below 20S+8K+4J+H=%d", c.DatabaseMaxConnections, requiredConnections)
+	}
+	if os.Getenv("INARI_AUDIT_HOT_RETENTION_AGE") == "" || os.Getenv("INARI_AUDIT_ARCHIVE_RETENTION_AGE") == "" {
+		return fmt.Errorf("config: production requires explicit INARI_AUDIT_HOT_RETENTION_AGE and INARI_AUDIT_ARCHIVE_RETENTION_AGE")
+	}
+	if c.AuditHotRetentionAge <= 0 || c.AuditArchiveRetentionAge < c.OutboxRetentionAge {
+		return fmt.Errorf("config: audit hot retention must be positive and archive retention must cover the outbox replay horizon")
 	}
 	if c.CachePEPTTL > 5*time.Second {
 		return fmt.Errorf("config: production INARI_CACHE_PEP_TTL must not exceed 5s")

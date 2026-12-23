@@ -32,7 +32,7 @@ func TestInitialAuthorizationSecurityFailurePreventsRebuildAndWriters(t *testing
 	var starts atomic.Int32
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	runInitialAuthorization(ctx, gate, rebuilder, time.Hour, slog.Default(), func() { starts.Add(1) }, func(context.Context) error {
+	go runInitialAuthorization(ctx, gate, rebuilder, time.Hour, slog.Default(), func() { starts.Add(1) }, func(context.Context) error {
 		once.Do(func() { close(called) })
 		return errors.New("realm access token lifespan is invalid")
 	})
@@ -63,7 +63,7 @@ func TestInitialAuthorizationRetriesAndStartsWritersOnce(t *testing.T) {
 	var starts atomic.Int32
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	runInitialAuthorization(ctx, gate, rebuilder, time.Millisecond, slog.Default(), func() {
+	go runInitialAuthorization(ctx, gate, rebuilder, time.Millisecond, slog.Default(), func() {
 		starts.Add(1)
 		close(ready)
 	})

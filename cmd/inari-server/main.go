@@ -457,6 +457,11 @@ func run() error {
 	// loops (outbox relay, scaffold reconcile) are already safe and are
 	// intentionally NOT gated.
 	leaser := leaderlease.New(database, leaderlease.Config{TTL: cfg.LeaderLeaseTTL})
+	runLeased := func(name string, fn func(context.Context), logger *slog.Logger) {
+		runtime.Go(func(ctx context.Context) {
+			leaderlease.Run(ctx, leaser, name, fn, logger)
+		})
+	}
 
 	// The FGA store/model bootstrap is itself multi-replica unsafe:
 	// ensureStore's list-then-create races on a fresh 0->N install (OpenFGA
@@ -697,7 +702,7 @@ func run() error {
 			return err
 		}
 		extSessions = ss
-		go leaderlease.Run(ctx, leaser, "agent-credential-sweep", func(lctx context.Context) {
+		runLeased("agent-credential-sweep", func(lctx context.Context) {
 			v.RunSweepLoop(lctx, time.Minute)
 		}, log)
 	}
@@ -735,7 +740,7 @@ func run() error {
 			slog.Info("catalog sync complete", "packages", n)
 		}
 		if cfg.CatalogSyncInterval > 0 {
-			go leaderlease.Run(ctx, leaser, "catalog-oci-sync", func(lctx context.Context) {
+			runLeased("catalog-oci-sync", func(lctx context.Context) {
 				runCatalogSyncLoop(lctx, catalogSvc, "catalog", cfg.CatalogSyncInterval)
 			}, log)
 		}
@@ -748,7 +753,7 @@ func run() error {
 			slog.Info("template sync complete", "templates", n)
 		}
 		if cfg.TemplateSyncInterval > 0 {
-			go leaderlease.Run(ctx, leaser, "template-oci-sync", func(lctx context.Context) {
+			runLeased("template-oci-sync", func(lctx context.Context) {
 				runCatalogSyncLoop(lctx, catalogSvc, "template", cfg.TemplateSyncInterval)
 			}, log)
 		}
@@ -757,7 +762,7 @@ func run() error {
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, svc, catalogSvc).
 		WithPlatformChecker(authorizer).
 		WithLimitEvaluator(limitEvaluator)
-	go leaderlease.Run(ctx, leaser, "approvals-expiry", func(lctx context.Context) {
+	runLeased("approvals-expiry", func(lctx context.Context) {
 		approvalsSvc.RunExpiryLoop(lctx, time.Minute)
 	}, log)
 
@@ -769,7 +774,7 @@ func run() error {
 	// Lease-gated: the resume scan runs once per lease acquisition (so a
 	// failover re-scans and picks up crashed teardowns), then the leader
 	// holds the lease idle to keep non-leaders out.
-	go leaderlease.Run(ctx, leaser, "tenant-deletion-resume", func(lctx context.Context) {
+	runLeased("tenant-deletion-resume", func(lctx context.Context) {
 		tenantDeleter.ResumePendingDeletions(lctx)
 		<-lctx.Done()
 	}, log)
@@ -848,7 +853,7 @@ func run() error {
 			// registration-time provisions get their hooks from the
 			// leader-leased sweeper — without one, PR-policy workloads on
 			// those repos could never be finalized post-merge.
-			go leaderlease.Run(ctx, leaser, "git-webhook-reconcile", func(lctx context.Context) {
+			runLeased("git-webhook-reconcile", func(lctx context.Context) {
 				gitReposSvc.RunWebhookReconcileLoop(lctx, cfg.WebhookReconcileInterval)
 			}, log)
 		} else {
@@ -928,7 +933,9 @@ func run() error {
 			// ForUser wired above; fails closed otherwise).
 			UserGit: git,
 		})
-		go scaffoldSvc.RunReconcileLoop(ctx, cfg.ScaffoldReconcileInterval)
+		runtime.Go(func(ctx context.Context) {
+			scaffoldSvc.RunReconcileLoop(ctx, cfg.ScaffoldReconcileInterval)
+		})
 	}
 
 	// DeploymentPlan normalization and readiness are available independently
@@ -948,10 +955,10 @@ func run() error {
 		WithBulkSeams(approvalsSvc, policySvc, catalogSvc).
 		WithLimitEvaluator(limitEvaluator)
 	policySvc.WithSetResolver(fleetSvc)
-	go leaderlease.Run(ctx, leaser, "fleet-advance", func(lctx context.Context) {
+	runLeased("fleet-advance", func(lctx context.Context) {
 		fleetSvc.RunAdvanceLoop(lctx, cfg.FleetAdvanceInterval)
 	}, log)
-	go leaderlease.Run(ctx, leaser, "fleet-drift", func(lctx context.Context) {
+	runLeased("fleet-drift", func(lctx context.Context) {
 		fleetSvc.RunDriftLoop(lctx, cfg.DriftSweepInterval)
 	}, log)
 
@@ -1049,7 +1056,7 @@ func run() error {
 	tzfEnv.Clusters = tzfClusterLifecycle{registry}
 	tzfSvc := tenantzonefactory.NewService(database, tenantzonefactory.NewStore(), auditStore, tzfEnv, approvalsSvc, log).
 		WithLimitEvaluator(limitEvaluator)
-	go leaderlease.Run(ctx, leaser, "tzf-reconcile", func(lctx context.Context) {
+	runLeased("tzf-reconcile", func(lctx context.Context) {
 		tzfSvc.RunReconcileLoop(lctx, cfg.TZFReconcileInterval)
 	}, log)
 
@@ -1108,36 +1115,38 @@ func run() error {
 		return err
 	}
 
-	runInitialAuthorization(ctx, initialGate, authzRebuilder, cfg.AuthzInitialRetryInterval, log, func() {
-		go leaderlease.Run(ctx, leaser, "authz-platform-group-sync", func(lctx context.Context) {
-			platformSync.Run(lctx, cfg.PlatformGroupSyncInterval)
-		}, log)
-		go leaderlease.Run(ctx, leaser, "authz-org-team-sync", func(lctx context.Context) {
-			teamSync.Run(lctx, cfg.OrgGroupSyncInterval)
-		}, log)
-		go leaderlease.Run(ctx, leaser, "authz-org-role-sync", func(lctx context.Context) {
-			roleSync.Run(lctx, cfg.OrgGroupSyncInterval)
-		}, log)
-		go leaderlease.Run(ctx, leaser, "resource-target-authz-sync", func(lctx context.Context) {
-			resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
-		}, log)
-		runtime.Go(func(ctx context.Context) {
-			worker.Run(ctx)
-		})
-		runtime.Go(func(ctx context.Context) {
-			leaderlease.Run(ctx, leaser, "outbox-retention", func(lctx context.Context) {
-				runOutboxRetention(lctx, worker, cfg, log)
+	runtime.Go(func(ctx context.Context) {
+		runInitialAuthorization(ctx, initialGate, authzRebuilder, cfg.AuthzInitialRetryInterval, log, func() {
+			runLeased("authz-platform-group-sync", func(lctx context.Context) {
+				platformSync.Run(lctx, cfg.PlatformGroupSyncInterval)
 			}, log)
-		})
-		runtime.Go(func(ctx context.Context) {
-			nonOutboxRunner.Run(ctx)
-		})
-		runtime.Go(func(ctx context.Context) {
-			leaderlease.Run(ctx, leaser, "keycloak-lifecycle-intents", func(lctx context.Context) {
-				runKeycloakIntentReconciliation(lctx, svc, instanceID, cfg.KeycloakIntentReconcileInterval, log)
+			runLeased("authz-org-team-sync", func(lctx context.Context) {
+				teamSync.Run(lctx, cfg.OrgGroupSyncInterval)
 			}, log)
-		})
-	}, keycloakSecurityGate.Validate)
+			runLeased("authz-org-role-sync", func(lctx context.Context) {
+				roleSync.Run(lctx, cfg.OrgGroupSyncInterval)
+			}, log)
+			runLeased("resource-target-authz-sync", func(lctx context.Context) {
+				resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
+			}, log)
+			runtime.Go(func(ctx context.Context) {
+				worker.Run(ctx)
+			})
+			runtime.Go(func(ctx context.Context) {
+				leaderlease.Run(ctx, leaser, "outbox-retention", func(lctx context.Context) {
+					runOutboxRetention(lctx, worker, cfg, log)
+				}, log)
+			})
+			runtime.Go(func(ctx context.Context) {
+				nonOutboxRunner.Run(ctx)
+			})
+			runtime.Go(func(ctx context.Context) {
+				leaderlease.Run(ctx, leaser, "keycloak-lifecycle-intents", func(lctx context.Context) {
+					runKeycloakIntentReconciliation(lctx, svc, instanceID, cfg.KeycloakIntentReconcileInterval, log)
+				}, log)
+			})
+		}, keycloakSecurityGate.Validate)
+	})
 
 	router, api := httpserver.NewRouter(log, validator,
 		httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate))
@@ -1274,25 +1283,13 @@ func run() error {
 		}
 	}()
 
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-	}
-	return shutdownWithLifecycle(context.Background(), srv, gateway, runtime, cfg.ShutdownTimeout, shutdownDrainDelay)
+	return waitForServerAndShutdown(ctx, srv, gateway, runtime, errCh, cfg.ShutdownTimeout, shutdownDrainDelay)
 }
 
 // shutdownDrainDelay lets endpoint controllers observe the Terminating pod and
 // stop routing before the listener closes. The distroless image has no shell
 // for a preStop sleep, so the binary owns this part of the rollout lifecycle.
 const shutdownDrainDelay = 5 * time.Second
-
-func shutdownWithDrain(ctx context.Context, srv *http.Server, timeout, delay time.Duration) error {
-	time.Sleep(delay)
-	shutdownCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	return srv.Shutdown(shutdownCtx)
-}
 
 // deletionApprovalGate adapts approvals.Service to the tenancy
 // DeletionApprovalGate seam (tenancy cannot import approvals — cycle).

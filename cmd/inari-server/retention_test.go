@@ -12,6 +12,7 @@ import (
 type recordingOutboxPruner struct {
 	calls   int
 	deleted []int
+	skipped []int
 	batches []int
 	errAt   int
 }
@@ -26,7 +27,11 @@ func (p *recordingOutboxPruner) Prune(_ context.Context, policy audit.RetentionP
 	if p.calls-1 < len(p.deleted) {
 		deleted = p.deleted[p.calls-1]
 	}
-	return audit.RetentionResult{Deleted: deleted}, nil
+	skipped := 0
+	if p.calls-1 < len(p.skipped) {
+		skipped = p.skipped[p.calls-1]
+	}
+	return audit.RetentionResult{Deleted: deleted, SkippedActive: skipped}, nil
 }
 
 func TestPruneOutboxHistoryIsBoundedAndStopsAtShortPage(t *testing.T) {
@@ -41,6 +46,16 @@ func TestPruneOutboxHistoryIsBoundedAndStopsAtShortPage(t *testing.T) {
 		if batch != 5 {
 			t.Fatalf("unbounded prune batch %d", batch)
 		}
+	}
+}
+
+func TestPruneOutboxHistoryContinuesAfterFullPageWithSkippedRows(t *testing.T) {
+	worker := &recordingOutboxPruner{deleted: []int{1, 5}, skipped: []int{4, 0}}
+	if err := pruneOutboxHistory(context.Background(), worker, 720*time.Hour, 5, 2); err != nil {
+		t.Fatal(err)
+	}
+	if worker.calls != 2 {
+		t.Fatalf("prune calls = %d, want 2 after a full mixed page", worker.calls)
 	}
 }
 

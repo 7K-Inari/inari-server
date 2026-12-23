@@ -25,35 +25,33 @@ func runInitialAuthorization(
 	onReady func(),
 	before ...func(context.Context) error,
 ) {
-	go func() {
-		for {
-			err := gate.RunInitial(ctx, func(ctx context.Context) error {
-				started := time.Now()
-				for _, check := range before {
-					if err := check(ctx); err != nil {
-						metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
-						return err
-					}
+	for {
+		err := gate.RunInitial(ctx, func(ctx context.Context) error {
+			started := time.Now()
+			for _, check := range before {
+				if err := check(ctx); err != nil {
+					metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
+					return err
 				}
-				_, err := rebuilder.RebuildAndVerify(ctx)
-				metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
-				return err
-			})
-			if err == nil {
-				onReady()
-				return
 			}
-			if ctx.Err() != nil {
-				return
-			}
-			log.Warn("initial authorization reconciliation failed", "error", err)
-			timer := time.NewTimer(retryInterval)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
+			_, err := rebuilder.RebuildAndVerify(ctx)
+			metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
+			return err
+		})
+		if err == nil {
+			onReady()
+			return
 		}
-	}()
+		if ctx.Err() != nil {
+			return
+		}
+		log.Warn("initial authorization reconciliation failed", "error", err)
+		timer := time.NewTimer(retryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }

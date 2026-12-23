@@ -19,7 +19,7 @@ func pruneOutboxHistory(ctx context.Context, worker outboxPruner, age time.Durat
 		if err != nil {
 			return err
 		}
-		if result.Deleted < batch {
+		if result.Deleted+result.SkippedActive < batch {
 			return nil
 		}
 	}

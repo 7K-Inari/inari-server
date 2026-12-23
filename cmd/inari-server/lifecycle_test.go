@@ -59,6 +59,28 @@ func TestShutdownWithLifecycleStopsAdmissionAndWaits(t *testing.T) {
 	}
 }
 
+func TestWaitForServerAndShutdownJoinsListenError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	gateway := &recordingGatewayLifecycle{}
+	runtime := newRuntimeSupervisor(context.Background())
+	serveErr := errors.New("listener failed")
+	errCh := make(chan error, 1)
+	errCh <- serveErr
+
+	err := waitForServerAndShutdown(context.Background(), ts.Config, gateway, runtime, errCh, time.Second, 0)
+	if !errors.Is(err, serveErr) {
+		t.Fatalf("shutdown error = %v, want listener error", err)
+	}
+	if len(gateway.events) != 2 || gateway.events[0] != "stop_admission" || gateway.events[1] != "gateway_shutdown" {
+		t.Fatalf("gateway events = %v", gateway.events)
+	}
+	if _, err := ts.Client().Get(ts.URL); err == nil {
+		t.Fatal("HTTP server still accepts requests")
+	}
+}
+
 func TestShutdownWithLifecycleJoinsErrorsAndBoundsWait(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	gatewayErr := errors.New("release failed")

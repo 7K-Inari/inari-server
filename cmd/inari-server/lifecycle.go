@@ -67,6 +67,22 @@ type gatewayLifecycle interface {
 	Shutdown(context.Context) error
 }
 
+func waitForServerAndShutdown(
+	ctx context.Context,
+	srv *http.Server,
+	gateway gatewayLifecycle,
+	runtime *runtimeSupervisor,
+	errCh <-chan error,
+	timeout, delay time.Duration,
+) error {
+	var serveErr error
+	select {
+	case serveErr = <-errCh:
+	case <-ctx.Done():
+	}
+	return errors.Join(serveErr, shutdownWithLifecycle(context.Background(), srv, gateway, runtime, timeout, delay))
+}
+
 func shutdownWithLifecycle(
 	ctx context.Context,
 	srv *http.Server,

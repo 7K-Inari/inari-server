@@ -71,6 +71,20 @@ func TestContractPolicyBackendValidation(t *testing.T) {
 	}
 }
 
+func TestContractPolicyBackendStructuralTypeErrorsRemainMalformed(t *testing.T) {
+	policy := DefaultContractPolicy()
+	for _, raw := range []string{
+		`{"contracts":{"ui":"not-an-object"}}`,
+		`{"spec":{"contracts":{"ui":[]}}}`,
+	} {
+		_, err := policy.ValidateBackendManifest(json.RawMessage(raw))
+		var contractErr *extensionv1.ContractError
+		if !errors.As(err, &contractErr) || contractErr.Code != extensionv1.CodeContractMalformed || contractErr.Path != "spec.contracts" {
+			t.Errorf("raw = %s; error = %#v, want %s at spec.contracts", raw, err, extensionv1.CodeContractMalformed)
+		}
+	}
+}
+
 func TestContractPolicyRequestedPresencePrecedesOtherHalfValidation(t *testing.T) {
 	policy := DefaultContractPolicy()
 	for _, tc := range []struct {

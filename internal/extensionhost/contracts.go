@@ -118,8 +118,11 @@ func missingBackendDeclaration(raw json.RawMessage) bool {
 	if contracts.Kind != yaml.MappingNode {
 		return false
 	}
-	backend := manifestMappingValue(contracts, "backend")
-	return backend == nil || backend.Tag == "!!null"
+	var decoded extensionv1.Contracts
+	if err := contracts.Decode(&decoded); err != nil {
+		return false
+	}
+	return decoded.Backend == nil
 }
 
 func (p ContractPolicy) ValidateBackendManifest(raw json.RawMessage) (*extensionv1.Contracts, error) {

@@ -312,7 +312,7 @@ func TestUpdateApprovalConfigRejectsLegacyAndInvalidBodies(t *testing.T) {
 func TestUpdateApprovalConfigAuthz(t *testing.T) {
 	put := map[string]any{"config": map[string]any{"defaultPolicy": "peer", "approvalTtl": "48h"}}
 
-	srv, _ := itServer(t, allowAll())
+	srv, database := itServer(t, allowAll())
 	defer srv.Close()
 	if code, body := itPut(t, srv, "/api/v1/tenants/acme/approval-config", "outsider", put); code != http.StatusForbidden {
 		t.Errorf("outsider PUT: got %d %s, want 403", code, body)
@@ -327,6 +327,19 @@ func TestUpdateApprovalConfigAuthz(t *testing.T) {
 	if code, _ := itPut(t, srvDeny, "/api/v1/tenants/acme/approval-config", "good", put); code != http.StatusForbidden {
 		t.Errorf("denied PUT: got %d, want 403", code)
 	}
+	for _, query := range []string{
+		`SELECT count(*) FROM approval_config WHERE org_id = 'org:1'`,
+		`SELECT count(*) FROM audit_events WHERE org_id = 'org:1' AND object_type = 'approval_config'`,
+		`SELECT count(*) FROM outbox WHERE org_id = 'org:1' AND event_type = 'approvals.config.updated'`,
+	} {
+		var count int
+		if err := database.Pool.QueryRow(context.Background(), query).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("denied writes mutated state: %s returned %d", query, count)
+		}
+	}
 }
 
 // TestApprovalConfigUnknownOrg maps tenancy resolution failure to 404.
@@ -336,6 +349,12 @@ func TestApprovalConfigUnknownOrg(t *testing.T) {
 	// "ghost" is in the drifter token but not resolvable by itTenants.
 	if code, _ := itReq(t, srv, "/api/v1/tenants/ghost/approval-config", "drifter"); code != http.StatusNotFound {
 		t.Errorf("unknown org GET: got %d, want 404", code)
+	}
+	put := struct {
+		Config types.ApprovalConfig `json:"config"`
+	}{Config: DefaultConfig()}
+	if code, body := itPut(t, srv, "/api/v1/tenants/ghost/approval-config", "drifter", put); code != http.StatusNotFound {
+		t.Errorf("unknown org PUT: got %d %s, want 404", code, body)
 	}
 }
 

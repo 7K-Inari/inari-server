@@ -62,6 +62,14 @@ func WithJitterSource(source func() float64) WorkerOption {
 // WithWorkerMetrics installs the module-local metrics sink.
 func WithWorkerMetrics(metrics Metrics) WorkerOption { return func(w *Worker) { w.metrics = metrics } }
 
+// WithWorkerRetryBounds clamps the existing exponential retry schedule.
+func WithWorkerRetryBounds(minimum, maximum time.Duration) WorkerOption {
+	return func(w *Worker) {
+		w.retryMin = minimum
+		w.retryMax = maximum
+	}
+}
+
 // WithWorkerListener controls the optional LISTEN/NOTIFY wakeup optimization.
 func WithWorkerListener(enabled bool) WorkerOption {
 	return func(w *Worker) { w.listenerEnabled = enabled }
@@ -82,6 +90,8 @@ type Worker struct {
 	lease           time.Duration
 	instance        string
 	handlers        []NamedHandler
+	retryMin        time.Duration
+	retryMax        time.Duration
 	metrics         Metrics
 	jitter          func() float64
 	beforeOutcome   func(Claim) error
@@ -101,6 +111,8 @@ func NewWorker(ctx context.Context, database *db.DB, interval time.Duration, han
 		lease:           30 * time.Second,
 		instance:        uuid.NewString(),
 		handlers:        handlers,
+		retryMin:        time.Second,
+		retryMax:        30 * time.Second,
 		metrics:         noopMetrics{},
 		jitter:          rand.Float64,
 		listenerEnabled: true,
@@ -113,8 +125,8 @@ func NewWorker(ctx context.Context, database *db.DB, interval time.Duration, han
 	if w.interval <= 0 {
 		w.interval = time.Second
 	}
-	if w.batch <= 0 || w.lease <= 0 || w.jitter == nil {
-		return nil, fmt.Errorf("outbox: batch, lease and jitter source must be valid")
+	if w.batch <= 0 || w.lease <= 0 || w.jitter == nil || w.retryMin <= 0 || w.retryMax < w.retryMin {
+		return nil, fmt.Errorf("outbox: batch, lease, retry bounds and jitter source must be valid")
 	}
 	if w.metrics == nil {
 		w.metrics = noopMetrics{}
@@ -136,15 +148,6 @@ func NewWorker(ctx context.Context, database *db.DB, interval time.Duration, han
 		}
 	}
 	return w, nil
-}
-
-// Dispatcher and DispatcherOption retain the W3 composition API. W4 removes the ignored transport slot.
-type Dispatcher = Worker
-type DispatcherOption = WorkerOption
-
-// NewDispatcher enters only the PostgreSQL worker path; the legacy transport argument is ignored.
-func NewDispatcher(ctx context.Context, database *db.DB, _ any, interval time.Duration, handlers []NamedHandler, opts ...DispatcherOption) (*Dispatcher, error) {
-	return NewWorker(ctx, database, interval, handlers, opts...)
 }
 
 func (w *Worker) provision(ctx context.Context, handler NamedHandler) error {
@@ -271,7 +274,7 @@ func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Cl
 			outcome = OutcomeDeadLetter
 		} else {
 			outcome = OutcomeRetry
-			nextAttempt = time.Now().Add(jitterBackoff(claim.Attempts, w.jitter))
+			nextAttempt = time.Now().Add(w.retryDelay(claim.Attempts))
 			w.metrics.RecordRetry(context.WithoutCancel(ctx), handler.Name(), RetryHandlerError)
 		}
 	}
@@ -341,6 +344,7 @@ func (w *Worker) listenLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		connection, err := w.database.Pool.Acquire(ctx)
 		if err != nil {
+			w.metrics.RecordListener(ctx, "error")
 			if !sleepWorker(ctx, time.Second) {
 				return
 			}
@@ -348,6 +352,7 @@ func (w *Worker) listenLoop(ctx context.Context) {
 		}
 		_, err = connection.Exec(ctx, `LISTEN `+db.OutboxEventsChannel)
 		if err == nil {
+			w.metrics.RecordListener(ctx, "connected")
 			w.wakeAll()
 			for ctx.Err() == nil {
 				notification, waitErr := connection.Conn().WaitForNotification(ctx)
@@ -359,6 +364,7 @@ func (w *Worker) listenLoop(ctx context.Context) {
 					EventType string `json:"eventType"`
 				}
 				if json.Unmarshal([]byte(notification.Payload), &hint) != nil || hint.EventID <= 0 || hint.EventType == "" {
+					w.metrics.RecordListener(ctx, "invalid")
 					continue
 				}
 				for _, handler := range w.handlers {
@@ -367,6 +373,9 @@ func (w *Worker) listenLoop(ctx context.Context) {
 					}
 				}
 			}
+		}
+		if ctx.Err() == nil {
+			w.metrics.RecordListener(ctx, "error")
 		}
 		connection.Release()
 		if ctx.Err() == nil && !sleepWorker(ctx, time.Second) {

@@ -17,13 +17,13 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -40,12 +40,12 @@ func (p itPolicyChecker) RenderCheck(context.Context, string, ...[]byte) (*types
 
 // itServerM3 is itServer plus the approval-resume dispatcher and an optional
 // policy checker. Returns the services the M3 flows need to drive directly.
-func itServerM3(t *testing.T, checker orchestrator.PolicyChecker) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Dispatcher, audit.NamedHandler) {
+func itServerM3(t *testing.T, checker orchestrator.PolicyChecker) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Worker, audit.NamedHandler) {
 	t.Helper()
 	return itServerM3Targets(t, checker, &stubTargetResolver{})
 }
 
-func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets orchestrator.ResourceTargetResolver, resumeAuthz ...authz.Authorizer) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Dispatcher, audit.NamedHandler) {
+func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets orchestrator.ResourceTargetResolver, resumeAuthz ...authz.Authorizer) (*httptest.Server, *db.DB, *gitprovider.Fake, *itQueue, *approvals.Service, *audit.Worker, audit.NamedHandler) {
 	t.Helper()
 	ctx := context.Background()
 	pg, err := testutil.SharedPostgres(ctx)
@@ -99,7 +99,7 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 		orchSvc = orchSvc.WithPolicyChecker(checker)
 	}
 	resumeHandler := audit.Named("orchestrator-resume", orchestrator.NewResumeHandler(orchSvc, approvalsSvc, slog.Default()))
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, resumeHandler)
+	dispatcher := outboxtest.Dispatcher(t, database, time.Millisecond, resumeHandler)
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	catalog.NewHandler(catalogSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
@@ -156,16 +156,16 @@ func TestApprovalGateResume(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("approve: %d %s", code, body)
 	}
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, resumeHandler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, database, resumeHandler); err != nil {
 		t.Fatalf("crash after deploy side effect: %v", err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatalf("redelivery after crash: %v", err)
 	}
 	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatalf("explicit replay: %v", err)
 	}
 

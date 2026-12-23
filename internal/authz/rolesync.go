@@ -29,8 +29,9 @@ type RoleScopeLister interface {
 // OrgRoleSync converges organization permission tuples with the DB
 // teams/roles projection for every tenant.
 type OrgRoleSync struct {
-	store Store
-	teams TeamGroupLister
+	store   Store
+	teams   TeamGroupLister
+	metrics ReconciliationMetrics
 }
 
 func NewOrgRoleSync(store Store, teams TeamGroupLister) *OrgRoleSync {
@@ -151,7 +152,7 @@ func (s *OrgRoleSync) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	if err := s.SyncOnce(ctx); err != nil {
+	if err := s.syncOnceObserved(ctx); err != nil {
 		slog.Warn("org role sync", "error", err)
 	}
 	tick := time.NewTicker(interval)
@@ -161,7 +162,7 @@ func (s *OrgRoleSync) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if err := s.SyncOnce(ctx); err != nil {
+			if err := s.syncOnceObserved(ctx); err != nil {
 				slog.Warn("org role sync", "error", err)
 			}
 		}

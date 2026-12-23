@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,22 +35,123 @@ func (f *fakePlatformSink) ApplyStatus(_ context.Context, _ string, upd platform
 	return true, nil
 }
 
-func TestShutdownWithDrainWaitsBeforeClosing(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer ts.Close()
+func TestMaintenanceEntrypointComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "runMaintenance(") {
+		t.Fatal("server image has no maintenance entrypoint")
+	}
+	if _, err := os.Stat("maintenance.go"); err != nil {
+		t.Fatalf("maintenance implementation is missing: %v", err)
+	}
+}
 
-	const delay = 25 * time.Millisecond
-	start := time.Now()
-	if err := shutdownWithDrain(context.Background(), ts.Config, time.Second, delay); err != nil {
-		t.Fatalf("shutdownWithDrain() error = %v", err)
+func TestProductionRealmSecurityComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if elapsed := time.Since(start); elapsed < delay {
-		t.Fatalf("shutdownWithDrain() returned after %s, want at least %s for endpoint removal to propagate", elapsed, delay)
+	source := string(raw)
+	for _, want := range []string{
+		"KeycloakAccessTokenLifespanSeconds",
+		"NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate)",
+		"keycloakSecurityGate.Validate",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("realm security composition missing %q", want)
+		}
 	}
-	if _, err := ts.Client().Get(ts.URL); err == nil {
-		t.Fatal("server still accepts requests after shutdown")
+	if _, err := os.Stat("realm_security.go"); err != nil {
+		t.Fatalf("realm security adapter is missing: %v", err)
+	}
+}
+
+func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	if !strings.Contains(source, "buildOutboxHandlers(outboxHandlerDeps{") {
+		t.Fatal("main does not use the canonical outbox handler builder")
+	}
+	if strings.Contains(source, "[]audit.NamedHandler{") {
+		t.Fatal("main still owns a separate handler literal")
+	}
+}
+
+func TestGatewayLifecycleComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := os.ReadFile("lifecycle.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Join(strings.Fields(string(raw)+string(lifecycle)), " ")
+	for _, want := range []string{
+		"InstanceID: instanceID",
+		"instanceID := cfg.AgentInstanceID",
+		"SessionTTL: cfg.AgentSessionTTL",
+		"CommandPollInterval: cfg.AgentCommandPollInterval",
+		"ListenerReconnectMax: cfg.AgentListenerReconnectMax",
+		"gateway.Run(runtime.Context())",
+		"waitForServerAndShutdown(ctx, srv, gateway, runtime, errCh",
+		"runtime.Stop()",
+		"gateway.Shutdown(",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("gateway lifecycle composition missing %q", want)
+		}
+	}
+	if strings.Index(source, "gateway.Run(runtime.Context())") > strings.Index(source, "srv.ListenAndServe()") {
+		t.Error("Gateway.Run must precede the HTTP listener")
+	}
+}
+
+func TestAuthorizationRebuildAndReadinessComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{
+		"authzrebuild.NewPostgresSourceFromDB(database)",
+		"authzrebuild.NewRebuilder(authzSource, fgaInvalidating)",
+		"httpserver.NewInitialReconciliationGate()",
+		"httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate)",
+		"authz.NewOrgRoleSync(fgaInvalidating, projectionSource)",
+		"runInitialAuthorization(",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("authorization composition missing %q", want)
+		}
+	}
+	if strings.Contains(source, "roleSync.SyncOnce") {
+		t.Error("startup still uses a log-and-continue role-only synchronization")
+	}
+}
+
+func TestSensitiveAuthorizationComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{
+		"authz.NewFreshCheckAuthorizer(authorizer, authz.NewAuthorizer(fgaStore)",
+		"authz.RelationTenantAdmin",
+		"authz.RelationOrgCreator",
+		"authz.RelationTenantIdentityManage",
+		"authz.RelationExtensionsManage",
+		"Authz:    freshAuthorizer",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("main composition missing %q", want)
+		}
 	}
 }
 

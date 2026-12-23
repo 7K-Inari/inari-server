@@ -108,6 +108,16 @@ type OpenFGAStore struct {
 // NewOpenFGAStore connects to OpenFGA, ensures the named store exists, and
 // writes the v1 authorization model idempotently.
 func NewOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGAStore, error) {
+	return newOpenFGAStore(ctx, apiURL, storeName, true)
+}
+
+// OpenExistingOpenFGAStore selects an existing store and compatible model without
+// creating either. It is intended for read-only maintenance and verification.
+func OpenExistingOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGAStore, error) {
+	return newOpenFGAStore(ctx, apiURL, storeName, false)
+}
+
+func newOpenFGAStore(ctx context.Context, apiURL, storeName string, bootstrap bool) (*OpenFGAStore, error) {
 	c, err := client.NewSdkClient(&client.ClientConfiguration{ApiUrl: apiURL})
 	if err != nil {
 		return nil, fmt.Errorf("authz: sdk client: %w", err)
@@ -116,22 +126,22 @@ func NewOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGASto
 	if err := ValidateModelV1Release(); err != nil {
 		return nil, err
 	}
-	if err := s.ensureStore(ctx, storeName); err != nil {
+	if err := s.selectStore(ctx, storeName, bootstrap); err != nil {
 		return nil, err
 	}
-	if err := s.ensureModel(ctx); err != nil {
+	if err := s.selectModel(ctx, bootstrap); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// AuthorizationModelID returns the exact model selected during bootstrap.
+// AuthorizationModelID returns the exact model selected during selection or bootstrap.
 func (s *OpenFGAStore) AuthorizationModelID() string { return s.modelID }
 
 // AuthorizationModelVersion returns the content-pinned release version.
 func (s *OpenFGAStore) AuthorizationModelVersion() string { return s.modelVersion }
 
-func (s *OpenFGAStore) ensureStore(ctx context.Context, name string) error {
+func (s *OpenFGAStore) selectStore(ctx context.Context, name string, create bool) error {
 	resp, err := s.client.ListStores(ctx).Execute()
 	if err != nil {
 		return fmt.Errorf("authz: list stores: %w", err)
@@ -140,6 +150,9 @@ func (s *OpenFGAStore) ensureStore(ctx context.Context, name string) error {
 		if st.Name == name {
 			return s.client.SetStoreId(st.Id)
 		}
+	}
+	if !create {
+		return fmt.Errorf("authz: store %q not found", name)
 	}
 	created, err := s.client.CreateStore(ctx).Body(client.ClientCreateStoreRequest{Name: name}).Execute()
 	if err != nil {

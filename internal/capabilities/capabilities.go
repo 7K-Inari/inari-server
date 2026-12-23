@@ -282,9 +282,14 @@ func (s *Service) IngestChunk(ctx context.Context, orgID, clusterID string, item
 // FinalizeSync reconciles the full-sync keep set and writes one aggregate
 // audit/outbox pair in the same transaction.
 func (s *Service) FinalizeSync(ctx context.Context, orgID, clusterID string, keep []types.CapabilityItem, stateChecksum string, upserted int) (int, error) {
+	started := time.Now()
+	statements := 0
 	var deleted int
-	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+	var err error
+	defer func() { s.recordMetric(ctx, "finalize_sync", len(keep), statements, started, err) }()
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		var err error
+		statements++
 		deleted, err = s.store.SoftDeleteMissing(ctx, tx, clusterID, keep)
 		if err != nil {
 			return err

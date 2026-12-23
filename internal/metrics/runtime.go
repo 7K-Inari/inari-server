@@ -1,0 +1,190 @@
+package metrics
+
+import (
+	"context"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/db"
+)
+
+var (
+	outboxDeliveryOutcomes, _ = meter.Int64Counter("inari.outbox.delivery.outcomes")
+	outboxDeliveryDuration, _ = meter.Float64Histogram("inari.outbox.delivery.duration", metric.WithUnit("s"))
+	outboxBacklog, _          = meter.Int64Gauge("inari.outbox.delivery.backlog")
+	outboxOldestAge, _        = meter.Float64Gauge("inari.outbox.delivery.oldest_age", metric.WithUnit("s"))
+	outboxDeadLetters, _      = meter.Int64Gauge("inari.outbox.delivery.dead_letters")
+	outboxRetries, _          = meter.Int64Counter("inari.outbox.delivery.retries")
+	outboxListenerEvents, _   = meter.Int64Counter("inari.outbox.listener.events")
+	outboxReplayEvents, _     = meter.Int64Counter("inari.outbox.replay.events")
+	outboxRetentionEvents, _  = meter.Int64Counter("inari.outbox.retention.events")
+
+	agentSessionEvents, _     = meter.Int64Counter("inari.agent.session.events")
+	agentSessionsActive, _    = meter.Int64UpDownCounter("inari.agent.sessions.active")
+	agentRenewalOperations, _ = meter.Int64Counter("inari.agent.session.renewal.operations")
+	agentRenewalSessions, _   = meter.Int64Counter("inari.agent.session.renewal.sessions")
+	agentRenewalDuration, _   = meter.Float64Histogram("inari.agent.session.renewal.duration", metric.WithUnit("s"))
+	agentListenerEvents, _    = meter.Int64Counter("inari.agent.listener.events")
+	agentCommandEvents, _     = meter.Int64Counter("inari.agent.command.events")
+	agentCommandDuration, _   = meter.Float64Histogram("inari.agent.command.duration", metric.WithUnit("s"))
+	agentCommandBatchSize, _  = meter.Int64Histogram("inari.agent.command.delivered_batch.size")
+
+	capabilityOperations, _ = meter.Int64Counter("inari.capability.operations")
+	capabilityItems, _      = meter.Int64Counter("inari.capability.items")
+	capabilityStatements, _ = meter.Int64Counter("inari.capability.store_statements")
+	capabilityDuration, _   = meter.Float64Histogram("inari.capability.operation.duration", metric.WithUnit("s"))
+	statusReports, _        = meter.Int64Counter("inari.status.reports")
+
+	authzRebuildOperations, _         = meter.Int64Counter("inari.authz.rebuild.operations")
+	authzRebuildDuration, _           = meter.Float64Histogram("inari.authz.rebuild.duration", metric.WithUnit("s"))
+	authzRebuildLastSuccess, _        = meter.Float64Gauge("inari.authz.rebuild.last_success_timestamp", metric.WithUnit("s"))
+	authzReconciliationOperations, _  = meter.Int64Counter("inari.authz.reconciliation.operations")
+	authzReconciliationDuration, _    = meter.Float64Histogram("inari.authz.reconciliation.duration", metric.WithUnit("s"))
+	authzReconciliationLastSuccess, _ = meter.Float64Gauge("inari.authz.reconciliation.last_success_timestamp", metric.WithUnit("s"))
+
+	poolMaxConnections, _          = meter.Int64Gauge("inari.db.pool.max_connections")
+	poolTotalConnections, _        = meter.Int64Gauge("inari.db.pool.total_connections")
+	poolAcquiredConnections, _     = meter.Int64Gauge("inari.db.pool.acquired_connections")
+	poolIdleConnections, _         = meter.Int64Gauge("inari.db.pool.idle_connections")
+	poolConstructingConnections, _ = meter.Int64Gauge("inari.db.pool.constructing_connections")
+	poolAcquireCount, _            = meter.Int64Gauge("inari.db.pool.acquire_count")
+	poolAcquireDuration, _         = meter.Float64Gauge("inari.db.pool.acquire_duration", metric.WithUnit("s"))
+	poolEmptyAcquires, _           = meter.Int64Gauge("inari.db.pool.empty_acquires")
+	poolCanceledAcquires, _        = meter.Int64Gauge("inari.db.pool.canceled_acquires")
+)
+
+func operationResult(err error) string {
+	if err != nil {
+		return "error"
+	}
+	return "success"
+}
+
+// OutboxMetrics adapts the worker's narrow telemetry interface.
+type OutboxMetrics struct{}
+
+func (OutboxMetrics) RecordDelivery(ctx context.Context, handler string, outcome audit.DeliveryOutcome, duration time.Duration) {
+	attrs := metric.WithAttributes(attribute.String("handler", handler), attribute.String("outcome", string(outcome)))
+	outboxDeliveryOutcomes.Add(ctx, 1, attrs)
+	outboxDeliveryDuration.Record(ctx, duration.Seconds(), attrs)
+}
+func (OutboxMetrics) RecordRetry(ctx context.Context, handler string, reason audit.RetryReason) {
+	outboxRetries.Add(ctx, 1, metric.WithAttributes(attribute.String("handler", handler), attribute.String("reason", string(reason))))
+}
+func (OutboxMetrics) RecordBacklog(ctx context.Context, handler string, snapshot audit.BacklogSnapshot) {
+	attrs := metric.WithAttributes(attribute.String("handler", handler))
+	outboxBacklog.Record(ctx, snapshot.Backlog, attrs)
+	outboxOldestAge.Record(ctx, snapshot.OldestUndeliveredAge.Seconds(), attrs)
+	outboxDeadLetters.Record(ctx, snapshot.DeadLetters, attrs)
+}
+func (OutboxMetrics) RecordReplay(ctx context.Context, handler, result string, count int) {
+	outboxReplayEvents.Add(ctx, int64(count), metric.WithAttributes(attribute.String("handler", handler), attribute.String("result", result)))
+}
+func (OutboxMetrics) RecordRetention(ctx context.Context, result string, count int) {
+	outboxRetentionEvents.Add(ctx, int64(count), metric.WithAttributes(attribute.String("result", result)))
+}
+func (OutboxMetrics) RecordListener(ctx context.Context, result string) {
+	outboxListenerEvents.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+}
+
+// AgentGatewayMetrics adapts session, listener and command telemetry.
+type AgentGatewayMetrics struct{}
+
+func (AgentGatewayMetrics) SessionEvent(ctx context.Context, operation, result string) {
+	attrs := metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result))
+	agentSessionEvents.Add(ctx, 1, attrs)
+	if operation == "acquire" && result == "acquired" {
+		agentSessionsActive.Add(ctx, 1)
+	} else if operation == "evict" {
+		agentSessionsActive.Add(ctx, -1)
+	}
+}
+func (AgentGatewayMetrics) SessionRenewal(ctx context.Context, renewed, lost int, duration time.Duration, err error) {
+	result := operationResult(err)
+	agentRenewalOperations.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+	agentRenewalSessions.Add(ctx, int64(renewed), metric.WithAttributes(attribute.String("result", "renewed")))
+	agentRenewalSessions.Add(ctx, int64(lost), metric.WithAttributes(attribute.String("result", "lost")))
+	agentRenewalDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("result", result)))
+}
+func (AgentGatewayMetrics) ListenerEvent(ctx context.Context, result string) {
+	agentListenerEvents.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+}
+func (AgentGatewayMetrics) CommandEvent(ctx context.Context, operation, result string) {
+	agentCommandEvents.Add(ctx, 1, metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result)))
+}
+func (AgentGatewayMetrics) CommandDuration(ctx context.Context, operation, result string, duration time.Duration) {
+	agentCommandDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result)))
+}
+func (AgentGatewayMetrics) CommandBatch(ctx context.Context, size int) {
+	agentCommandBatchSize.Record(ctx, int64(size))
+}
+
+// CapabilityMetrics adapts bounded chunk/finalize measurements.
+type CapabilityMetrics struct{}
+
+func (CapabilityMetrics) CapabilityOperation(ctx context.Context, operation string, items, statements int, duration time.Duration, err error) {
+	attrs := metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", operationResult(err)))
+	capabilityOperations.Add(ctx, 1, attrs)
+	capabilityItems.Add(ctx, int64(items), attrs)
+	capabilityStatements.Add(ctx, int64(statements), attrs)
+	capabilityDuration.Record(ctx, duration.Seconds(), attrs)
+}
+
+// InventoryMetrics and PlatformResourceMetrics report material-status outcomes.
+type InventoryMetrics struct{}
+type PlatformResourceMetrics struct{}
+
+func (InventoryMetrics) StatusResult(ctx context.Context, route, result string) {
+	statusReports.Add(ctx, 1, metric.WithAttributes(attribute.String("route", route), attribute.String("result", result)))
+}
+func (PlatformResourceMetrics) StatusResult(ctx context.Context, kind, result string) {
+	statusReports.Add(ctx, 1, metric.WithAttributes(attribute.String("kind", kind), attribute.String("result", result)))
+}
+
+// ObserveAuthorizationRebuild records one initial/maintenance rebuild or verify.
+func ObserveAuthorizationRebuild(ctx context.Context, operation string, duration time.Duration, err error) {
+	result := operationResult(err)
+	attrs := metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result))
+	authzRebuildOperations.Add(ctx, 1, attrs)
+	authzRebuildDuration.Record(ctx, duration.Seconds(), attrs)
+	if err == nil {
+		authzRebuildLastSuccess.Record(ctx, float64(time.Now().Unix()))
+	}
+}
+
+// ObserveAuthorizationReconciliation records one bounded incremental sync.
+// AuthorizationMetrics adapts the optional sync observers in owning modules.
+type AuthorizationMetrics struct{}
+
+func (AuthorizationMetrics) Reconciliation(ctx context.Context, sync string, duration time.Duration, err error) {
+	ObserveAuthorizationReconciliation(ctx, sync, duration, err)
+}
+
+// PoolMetrics emits recovery-owned pgxpool.Stat snapshots with bounded component labels.
+type PoolMetrics struct{}
+
+func (PoolMetrics) RecordPoolStats(ctx context.Context, stats db.PoolStats) {
+	attrs := metric.WithAttributes(attribute.String("component", string(stats.Component)))
+	poolMaxConnections.Record(ctx, int64(stats.MaxConns), attrs)
+	poolTotalConnections.Record(ctx, int64(stats.TotalConns), attrs)
+	poolAcquiredConnections.Record(ctx, int64(stats.AcquiredConns), attrs)
+	poolIdleConnections.Record(ctx, int64(stats.IdleConns), attrs)
+	poolConstructingConnections.Record(ctx, int64(stats.ConstructingConns), attrs)
+	poolAcquireCount.Record(ctx, stats.AcquireCount, attrs)
+	poolAcquireDuration.Record(ctx, stats.AcquireDuration.Seconds(), attrs)
+	poolEmptyAcquires.Record(ctx, stats.EmptyAcquireCount, attrs)
+	poolCanceledAcquires.Record(ctx, stats.CanceledAcquireCount, attrs)
+}
+
+func ObserveAuthorizationReconciliation(ctx context.Context, sync string, duration time.Duration, err error) {
+	result := operationResult(err)
+	attrs := metric.WithAttributes(attribute.String("sync", sync), attribute.String("result", result))
+	authzReconciliationOperations.Add(ctx, 1, attrs)
+	authzReconciliationDuration.Record(ctx, duration.Seconds(), attrs)
+	if err == nil {
+		authzReconciliationLastSuccess.Record(ctx, float64(time.Now().Unix()), metric.WithAttributes(attribute.String("sync", sync)))
+	}
+}

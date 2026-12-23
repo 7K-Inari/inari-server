@@ -5,6 +5,8 @@ package kubeproxy
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"testing"
@@ -103,9 +105,11 @@ func TestTunnelConnectFlagOffRejected(t *testing.T) {
 	}
 	if err := stream.Send(&tunnelv2.TunnelMessage{
 		Payload: &tunnelv2.TunnelMessage_Ping{Ping: &tunnelv2.TunnelPing{}},
-	}); err != nil {
+	}); err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("ping: %v", err)
 	}
+	// An immediate policy rejection may close the send side with EOF before
+	// Receive exposes the server's CodeUnavailable response.
 	_, err = stream.Receive()
 	if err == nil {
 		t.Fatal("tunnel stream accepted with the flag off")

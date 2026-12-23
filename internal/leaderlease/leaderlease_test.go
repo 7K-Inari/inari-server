@@ -11,14 +11,15 @@ import (
 
 // fakeStore implements the store seam with scripted behavior.
 type fakeStore struct {
-	mu          sync.Mutex
-	acquireOK   []bool // scripted results; last one repeats when exhausted
-	acquireErr  error
-	renewOK     bool
-	renewErr    error
-	released    chan struct{}
-	renewCalls  chan struct{}
-	acquireCall chan struct{}
+	mu            sync.Mutex
+	acquireOK     []bool // scripted results; last one repeats when exhausted
+	acquireErr    error
+	renewOK       bool
+	renewErr      error
+	beforeAcquire func()
+	released      chan struct{}
+	renewCalls    chan struct{}
+	acquireCall   chan struct{}
 }
 
 func newFakeStore() *fakeStore {
@@ -31,6 +32,9 @@ func newFakeStore() *fakeStore {
 }
 
 func (f *fakeStore) acquire(_ context.Context, _, _ string, _ time.Duration) (bool, error) {
+	if f.beforeAcquire != nil {
+		f.beforeAcquire()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	select {
@@ -128,6 +132,22 @@ func TestAcquireContextCancelled(t *testing.T) {
 	if _, err := l.Acquire(ctx, "loop-a"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
+}
+
+func TestAcquireDoesNotReturnLeaseAfterCancellation(t *testing.T) {
+	fs := newFakeStore()
+	fs.beforeAcquire = func() {}
+	ctx, cancel := context.WithCancel(context.Background())
+	fs.beforeAcquire = cancel
+	l := NewWithStore(fs, testConfig())
+	lease, err := l.Acquire(ctx, "loop-a")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got lease=%v err=%v", lease, err)
+	}
+	if lease != nil {
+		t.Fatal("canceled acquisition returned a live lease")
+	}
+	waitClosed(t, fs.released, "release of row acquired during cancellation")
 }
 
 func TestRenewKeepsLease(t *testing.T) {

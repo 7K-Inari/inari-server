@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 )
 
 type stubTargetResolver struct{ deny atomic.Bool }
@@ -76,7 +76,7 @@ func TestApprovalResumeRevalidatesOriginalRequesterTargetGrant(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("approve: %d %s", code, body)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	var instances, deniedAudits int

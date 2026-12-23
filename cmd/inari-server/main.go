@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-feature/go-sdk-contrib/providers/ofrep"
 	"github.com/open-feature/go-sdk/openfeature"
@@ -27,6 +28,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/authzrebuild"
 	"github.com/7K-Inari/inari-server/internal/cache"
 	"github.com/7K-Inari/inari-server/internal/capabilities"
 	"github.com/7K-Inari/inari-server/internal/catalog"
@@ -37,7 +39,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/cryptoenvelope"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/deploymentplan"
-	"github.com/7K-Inari/inari-server/internal/eventbus"
 	"github.com/7K-Inari/inari-server/internal/extensionhost"
 	"github.com/7K-Inari/inari-server/internal/featureflags"
 	"github.com/7K-Inari/inari-server/internal/fleetmanager"
@@ -57,9 +58,9 @@ import (
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/platformresources"
 	"github.com/7K-Inari/inari-server/internal/policyservice"
-	"github.com/7K-Inari/inari-server/internal/rbacmaterialize"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
 	"github.com/7K-Inari/inari-server/internal/restsurface"
+	"github.com/7K-Inari/inari-server/internal/retention"
 	"github.com/7K-Inari/inari-server/internal/scaffold"
 	"github.com/7K-Inari/inari-server/internal/secrets"
 	"github.com/7K-Inari/inari-server/internal/secretstores"
@@ -78,6 +79,13 @@ import (
 )
 
 func main() {
+	if handled, err := runMaintenance(context.Background(), os.Args[1:], os.Stdout); handled {
+		if err != nil {
+			slog.Error("maintenance failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "error", err)
 		os.Exit(1)
@@ -278,8 +286,8 @@ func buildGitResolver(cfg *config.Config, database *db.DB) (gitprovider.Resolver
 	})
 }
 
-// gitAuthAuditHook writes credential-resolution events to the outbox
-// (→ NATS). Shared by the App resolver (models A/B) and the user resolver
+// gitAuthAuditHook writes credential-resolution events to the outbox.
+// Shared by the App resolver (models A/B) and the user resolver
 // (model C).
 func gitAuthAuditHook(database *db.DB) func(context.Context, gitgithub.ResolvedEvent) {
 	return func(_ context.Context, ev gitgithub.ResolvedEvent) {
@@ -404,8 +412,10 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	runtime := newRuntimeSupervisor(ctx)
+	ctx = runtime.Context()
 
-	database, err := db.Connect(ctx, cfg.DatabaseURL)
+	database, err := db.ConnectWithPoolConfig(ctx, cfg.DatabaseURL, cfg.DatabasePool)
 	if err != nil {
 		return err
 	}
@@ -437,21 +447,9 @@ func run() error {
 		return err
 	}
 	defer func() { _ = metricsShutdown(context.Background()) }()
-
-	// Event bus (ADR-0014): NATS is obligatory — the outbox relay publishes
-	// to JetStream and handlers are delivered via per-handler durable
-	// consumer groups. Connect retries for a bounded budget (first-install
-	// race with the chart's default-on subchart), then fails fatally.
-	// Runtime outages are fail-open: outbox rows accumulate unpublished and
-	// drain on recovery; /readyz stays decoupled.
-	bus, err := eventbus.Connect(ctx, cfg.NATSURL)
-	if err != nil {
-		return err
-	}
-	defer bus.Close()
-	if err := bus.EnsureOutboxStream(ctx, cfg.NATSStreamReplicas); err != nil {
-		return err
-	}
+	runtime.Go(func(ctx context.Context) {
+		runPoolMetrics(ctx, database, 15*time.Second, metrics.PoolMetrics{})
+	})
 
 	// Multi-replica safety (ADR-0011): DB-backed leader leases gate the
 	// singleton background loops below so exactly one replica drives each at
@@ -459,9 +457,14 @@ func run() error {
 	// loops (outbox relay, scaffold reconcile) are already safe and are
 	// intentionally NOT gated.
 	leaser := leaderlease.New(database, leaderlease.Config{TTL: cfg.LeaderLeaseTTL})
+	runLeased := func(name string, fn func(context.Context), logger *slog.Logger) {
+		runtime.Go(func(ctx context.Context) {
+			leaderlease.Run(ctx, leaser, name, fn, logger)
+		})
+	}
 
 	// The FGA store/model bootstrap is itself multi-replica unsafe:
-	// ensureStore's list-then-create races on a fresh 0->N install (OpenFGA
+	// its list-then-create store selection races on a fresh 0->N install (OpenFGA
 	// does not enforce store-name uniqueness), and each replica would pin a
 	// different store id — split-brain authz where one pod's tuple writes
 	// are invisible to the other's Checks. Serialize it with a one-shot
@@ -484,6 +487,9 @@ func run() error {
 	// write/delete through fgaInvalidating bumps the generation so stale
 	// grants/revocations are never served (fail-open to FGA on cache error).
 	authorizer := authz.NewCachedAuthorizer(authz.NewAuthorizer(fgaStore), cacheBackend, cfg.CacheBackend, cfg.CachePEPTTL)
+	freshAuthorizer := authz.NewFreshCheckAuthorizer(authorizer, authz.NewAuthorizer(fgaStore),
+		authz.RelationTenantAdmin, authz.RelationOrgCreator,
+		authz.RelationTenantIdentityManage, authz.RelationExtensionsManage)
 	fgaInvalidating := authz.NewInvalidatingStore(fgaStore, cacheBackend, cfg.CacheBackend)
 
 	// Runtime feature flags (kill-switch v2): DB-backed OpenFeature provider
@@ -515,8 +521,21 @@ func run() error {
 	orgCache := tenancy.NewOrgCache(cacheBackend, cfg.CacheBackend, cfg.CacheTenantTTL)
 
 	auditStore := audit.NewStore()
+	notificationCipher, err := notificationCipherForProfile(cfg, log)
+	if err != nil {
+		return err
+	}
 
 	idp := tenancy.NewKeycloakAdmin(cfg.KeycloakBaseURL, cfg.KeycloakRealm, cfg.KeycloakClientID, cfg.KeycloakClientSecret)
+	projectionSource := authzrebuild.NewPostgresSourceFromDB(database)
+	authzSource := authzrebuild.NewSource(projectionSource, idp, cfg.PlatformAdminGroup)
+	authzRebuilder := authzrebuild.NewRebuilder(authzSource, fgaInvalidating)
+	initialGate := httpserver.NewInitialReconciliationGate()
+	keycloakSecurityGate := &realmSecurityGate{
+		validator: idp,
+		enabled:   cfg.DeploymentProfile == "production",
+		expected:  cfg.KeycloakAccessTokenLifespanSeconds,
+	}
 	var limitsProvider planlimits.PlanLimitsProvider = planlimits.UnlimitedProvider{}
 	if cfg.PlanLimitsProvider == "keycloak" {
 		limitsProvider = planlimits.NewKeycloakProvider(idp)
@@ -527,8 +546,10 @@ func run() error {
 	if cfg.MeteringEmitter == "outbox" {
 		meteringEmitter = planlimits.NewOutboxEmitter(database)
 	}
-	platformResourcesSvc := platformresources.NewService(database, platformresources.NewStore(), auditStore)
-	svc := tenancy.NewService(database, idp, tenancy.NewStore(), auditStore).
+	platformResourcesSvc := platformresources.NewService(database, platformresources.NewStore(), auditStore).
+		WithMetrics(metrics.PlatformResourceMetrics{})
+	tenantStore := tenancy.NewStore()
+	svc := tenancy.NewService(database, idp, tenantStore, auditStore).
 		WithLimitEvaluator(limitEvaluator).
 		WithMeteringEventEmitter(meteringEmitter).
 		WithClientManager(idp).
@@ -566,10 +587,8 @@ func run() error {
 
 	// Platform group sync (M1.W2, ADR-0003): Keycloak realm group →
 	// platform:inari org_creator tuples. Single writer for those tuples.
-	platformSync := authz.NewPlatformGroupSync(fgaInvalidating, idp, cfg.PlatformAdminGroup)
-	go leaderlease.Run(ctx, leaser, "authz-platform-group-sync", func(lctx context.Context) {
-		platformSync.Run(lctx, cfg.PlatformGroupSyncInterval)
-	}, log)
+	platformSync := authz.NewPlatformGroupSync(fgaInvalidating, idp, cfg.PlatformAdminGroup).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
 	// Org team group sync (M6.W7 + M1.W1, ADR-0004): every tenant's team
 	// groups (tenant-<slug>/<team>) → team:<id>#member tuples AND the DB
@@ -580,54 +599,14 @@ func run() error {
 	// teamRoleRefs lists every active tenant's teams with their role's
 	// permission bundle — shared by OrgTeamSync (membership convergence)
 	// and OrgRoleSync (per-permission org tuple convergence, ADR-0013).
-	teamRoleRefs := authz.TeamGroupListerFunc(func(ctx context.Context) ([]authz.TeamGroupRef, error) {
-		// Active orgs only (ADR-0006): teams of a deleting tenant are
-		// excluded so the reconcilers cannot resurrect tuples the teardown
-		// is retracting.
-		teams, err := svc.ListActiveTeams(ctx)
-		if err != nil {
-			return nil, err
-		}
-		permsByOrg := map[string]map[string][]string{}
-		refs := make([]authz.TeamGroupRef, 0, len(teams))
-		for _, t := range teams {
-			perms, ok := permsByOrg[t.OrgID]
-			if !ok {
-				perms = map[string][]string{}
-				roles, err := svc.ListRoles(ctx, t.OrgID)
-				if err != nil {
-					return nil, err
-				}
-				for _, r := range roles {
-					perms[r.ID] = r.Permissions
-				}
-				permsByOrg[t.OrgID] = perms
-			}
-			refs = append(refs, authz.TeamGroupRef{
-				TeamID: t.ID, OrgID: t.OrgID, RoleID: t.RoleID,
-				Permissions: perms[t.RoleID], GroupPath: t.KeycloakGroupPath,
-			})
-		}
-		return refs, nil
-	})
-	teamSync := authz.NewOrgTeamSync(fgaInvalidating, idp, teamRoleRefs, svc)
-	go leaderlease.Run(ctx, leaser, "authz-org-team-sync", func(lctx context.Context) {
-		teamSync.Run(lctx, cfg.OrgGroupSyncInterval)
-	}, log)
+	teamRoleRefs := projectionSource
+	teamSync := authz.NewOrgTeamSync(fgaInvalidating, idp, teamRoleRefs, svc).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
-	// Org role sync (ADR-0013): converges team → organization permission
-	// tuples from the DB roles projection (post-model-swap repopulation +
-	// drift self-heal). The first pass runs synchronously so the tuple
-	// rebuild completes before the server starts accepting traffic
-	// (org-level checks fail closed until it does); later passes run on
-	// the sync interval under the leader lease.
-	roleSync := authz.NewOrgRoleSync(fgaInvalidating, teamRoleRefs)
-	if err := roleSync.SyncOnce(ctx); err != nil {
-		slog.Warn("org role sync startup pass", "error", err)
-	}
-	go leaderlease.Run(ctx, leaser, "authz-org-role-sync", func(lctx context.Context) {
-		roleSync.Run(lctx, cfg.OrgGroupSyncInterval)
-	}, log)
+	// The complete projection includes every active organization, including
+	// organizations without teams. Its verified initial rebuild gates readiness.
+	roleSync := authz.NewOrgRoleSync(fgaInvalidating, projectionSource).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
 	registry := clusterregistry.NewService(database, idp, clusterregistry.NewStore(), auditStore,
 		cfg.RegistrationTokenTTL, cfg.EnrollmentApprovalRequired).
@@ -666,7 +645,16 @@ func run() error {
 		ESOSecretKey:   "client-secret",
 		ESOSecretName:  "inari-agent-oidc-client",
 	}
-	caps := capabilities.NewService(database, capsStore, auditStore)
+	caps := capabilities.NewService(database, capsStore, auditStore).
+		WithMetrics(metrics.CapabilityMetrics{})
+	instanceID := cfg.AgentInstanceID
+	if instanceID == "" {
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "inari-server"
+		}
+		instanceID = host + "/" + uuid.NewString()
+	}
 	agentGWCfg := agentgateway.Config{
 		OIDCIssuerURL:           cfg.OIDCIssuerURL,
 		ESOSecretStore:          cfg.ESOSecretStore,
@@ -674,9 +662,21 @@ func run() error {
 		CurrentAgentVersion:     cfg.CurrentAgentVersion,
 		AgentSupportedRange:     cfg.AgentSupportedRange,
 		AgentRecommendedVersion: cfg.AgentRecommendedVersion,
+		InstanceID:              instanceID,
+		SessionTTL:              cfg.AgentSessionTTL,
+		SessionRenewInterval:    cfg.AgentSessionRenewInterval,
+		SessionRenewJitter:      cfg.AgentSessionRenewJitter,
+		ListenerReconnectMax:    cfg.AgentListenerReconnectMax,
+		CommandRetryAfter:       cfg.AgentCommandRetryAfter,
+		CommandPollInterval:     cfg.AgentCommandPollInterval,
+		CommandPollJitter:       cfg.AgentCommandPollJitter,
+		CommandAckFallback:      cfg.AgentCommandAckFallback,
+		PingInterval:            cfg.AgentPingInterval,
 		StreamMaxRecvBytes:      cfg.AgentStreamMaxRecvBytes,
 	}
-	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).
+	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).
+		WithMetrics(metrics.AgentGatewayMetrics{}).
+		WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).
 		WithBaselineRepoLookup(baselineRepoLookupAdapter{store: inventory.NewStore(), db: database})
 
 	// W3 credential vault (plan §5.8): envelope-encrypted per-user tokens
@@ -702,7 +702,7 @@ func run() error {
 			return err
 		}
 		extSessions = ss
-		go leaderlease.Run(ctx, leaser, "agent-credential-sweep", func(lctx context.Context) {
+		runLeased("agent-credential-sweep", func(lctx context.Context) {
 			v.RunSweepLoop(lctx, time.Minute)
 		}, log)
 	}
@@ -740,7 +740,7 @@ func run() error {
 			slog.Info("catalog sync complete", "packages", n)
 		}
 		if cfg.CatalogSyncInterval > 0 {
-			go leaderlease.Run(ctx, leaser, "catalog-oci-sync", func(lctx context.Context) {
+			runLeased("catalog-oci-sync", func(lctx context.Context) {
 				runCatalogSyncLoop(lctx, catalogSvc, "catalog", cfg.CatalogSyncInterval)
 			}, log)
 		}
@@ -753,7 +753,7 @@ func run() error {
 			slog.Info("template sync complete", "templates", n)
 		}
 		if cfg.TemplateSyncInterval > 0 {
-			go leaderlease.Run(ctx, leaser, "template-oci-sync", func(lctx context.Context) {
+			runLeased("template-oci-sync", func(lctx context.Context) {
 				runCatalogSyncLoop(lctx, catalogSvc, "template", cfg.TemplateSyncInterval)
 			}, log)
 		}
@@ -762,7 +762,7 @@ func run() error {
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, svc, catalogSvc).
 		WithPlatformChecker(authorizer).
 		WithLimitEvaluator(limitEvaluator)
-	go leaderlease.Run(ctx, leaser, "approvals-expiry", func(lctx context.Context) {
+	runLeased("approvals-expiry", func(lctx context.Context) {
 		approvalsSvc.RunExpiryLoop(lctx, time.Minute)
 	}, log)
 
@@ -774,12 +774,13 @@ func run() error {
 	// Lease-gated: the resume scan runs once per lease acquisition (so a
 	// failover re-scans and picks up crashed teardowns), then the leader
 	// holds the lease idle to keep non-leaders out.
-	go leaderlease.Run(ctx, leaser, "tenant-deletion-resume", func(lctx context.Context) {
+	runLeased("tenant-deletion-resume", func(lctx context.Context) {
 		tenantDeleter.ResumePendingDeletions(lctx)
 		<-lctx.Done()
 	}, log)
 
-	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc)
+	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc).
+		WithMetrics(metrics.InventoryMetrics{})
 
 	// Platform resources (M7): the composite status sink routes platform CRD
 	// updates to platformresources and everything else to the inventory.
@@ -814,15 +815,10 @@ func run() error {
 	resourceTargetStore := resourcetargets.NewStore()
 	resourceTargetsSvc := resourcetargets.NewService(database, resourceTargetStore, resourcetargets.DefaultRegistry(), authorizer, auditStore,
 		resourcetargets.Sources{Clusters: registry, Inventory: invStore, Capabilities: capsStore, Teams: svc})
-	resourceTargetAuthz := resourcetargets.NewAuthzSync(database, resourceTargetStore, fgaInvalidating)
-	// Backfilled deployment targets have no historical outbox events. Converge
-	// them before accepting traffic; a failure must not silently disable grants.
-	if err := resourceTargetAuthz.SyncAll(ctx); err != nil {
-		return fmt.Errorf("resource target initial authz sync: %w", err)
-	}
-	go leaderlease.Run(ctx, leaser, "resource-target-authz-sync", func(lctx context.Context) {
-		resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
-	}, log)
+	resourceTargetAuthz := resourcetargets.NewAuthzSync(database, resourceTargetStore, fgaInvalidating).
+		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
+	// The initial full projection includes target grants. Periodic convergence
+	// starts only after that rebuild has verified successfully.
 
 	orchestratorSvc := orchestrator.NewService(database, invStore, catalogSvc, registry,
 		approvalsSvc, gateway.Queue(), git, auditStore).
@@ -857,7 +853,7 @@ func run() error {
 			// registration-time provisions get their hooks from the
 			// leader-leased sweeper — without one, PR-policy workloads on
 			// those repos could never be finalized post-merge.
-			go leaderlease.Run(ctx, leaser, "git-webhook-reconcile", func(lctx context.Context) {
+			runLeased("git-webhook-reconcile", func(lctx context.Context) {
 				gitReposSvc.RunWebhookReconcileLoop(lctx, cfg.WebhookReconcileInterval)
 			}, log)
 		} else {
@@ -893,7 +889,8 @@ func run() error {
 	cloudAccountsSvc := cloudaccounts.NewService(database, cloudaccounts.NewStore(), auditStore, cloudaccounts.NewSTSValidator()).
 		WithLimitEvaluator(limitEvaluator)
 
-	notificationsSvc := notifications.NewService(database, notifications.NewStore(), auditStore,
+	notificationsStore := notifications.NewStore(notificationCipher)
+	notificationsSvc := notifications.NewService(database, notificationsStore, auditStore,
 		notifications.NewSlackSender(nil), notifications.NewWebhookSender(nil)).
 		WithLimitEvaluator(limitEvaluator)
 
@@ -936,7 +933,9 @@ func run() error {
 			// ForUser wired above; fails closed otherwise).
 			UserGit: git,
 		})
-		go scaffoldSvc.RunReconcileLoop(ctx, cfg.ScaffoldReconcileInterval)
+		runtime.Go(func(ctx context.Context) {
+			scaffoldSvc.RunReconcileLoop(ctx, cfg.ScaffoldReconcileInterval)
+		})
 	}
 
 	// DeploymentPlan normalization and readiness are available independently
@@ -956,10 +955,10 @@ func run() error {
 		WithBulkSeams(approvalsSvc, policySvc, catalogSvc).
 		WithLimitEvaluator(limitEvaluator)
 	policySvc.WithSetResolver(fleetSvc)
-	go leaderlease.Run(ctx, leaser, "fleet-advance", func(lctx context.Context) {
+	runLeased("fleet-advance", func(lctx context.Context) {
 		fleetSvc.RunAdvanceLoop(lctx, cfg.FleetAdvanceInterval)
 	}, log)
-	go leaderlease.Run(ctx, leaser, "fleet-drift", func(lctx context.Context) {
+	runLeased("fleet-drift", func(lctx context.Context) {
 		fleetSvc.RunDriftLoop(lctx, cfg.DriftSweepInterval)
 	}, log)
 
@@ -1057,66 +1056,100 @@ func run() error {
 	tzfEnv.Clusters = tzfClusterLifecycle{registry}
 	tzfSvc := tenantzonefactory.NewService(database, tenantzonefactory.NewStore(), auditStore, tzfEnv, approvalsSvc, log).
 		WithLimitEvaluator(limitEvaluator)
-	go leaderlease.Run(ctx, leaser, "tzf-reconcile", func(lctx context.Context) {
+	runLeased("tzf-reconcile", func(lctx context.Context) {
 		tzfSvc.RunReconcileLoop(lctx, cfg.TZFReconcileInterval)
 	}, log)
 
-	// Outbox consumers (ADR-0014): FGA tuple writer, notifications,
-	// approval-gated deploy resume (plan §5.2, §5.4). Each handler gets a
-	// durable JetStream consumer group; the dispatcher relays unpublished
-	// outbox rows to the stream and every replica's consumers join the same
-	// durables, so delivery load-balances cluster-wide. Constructed after
-	// every handler exists so the consumer set is never mutated while Run
-	// loops.
-	dispatcher, err := audit.NewDispatcher(ctx, database, bus, cfg.OutboxPollInterval,
-		[]audit.NamedHandler{
-			audit.Named("authz-tuple-writer", authz.NewTupleWriter(fgaInvalidating)),
-			audit.Named("resource-target-authz", resourceTargetAuthz),
-			audit.Named("notifications", notificationsSvc),
-			audit.Named("orchestrator-resume", orchestrator.NewResumeHandler(orchestratorSvc, approvalsSvc, log)),
-			audit.Named("policy-distribute", policyservice.NewDistributeHandler(policySvc, log)),
-			audit.Named("tzf-resume", tenantzonefactory.NewResumeHandler(tzfSvc, approvalsSvc, log)),
-			audit.Named("tenant-deletion-resume", tenancy.NewDeletionResumeHandler(svc, tenantDeleter, approvalsSvc, log)),
-			audit.Named("fleet-resume", fleetmanager.NewResumeHandler(fleetSvc, approvalsSvc, log)),
-			audit.Named("scaffold-resume", scaffold.NewResumeHandler(scaffoldSvc, approvalsSvc, log)),
-			// Feature C decision 8: cluster register/delete events
-			// re-render managed ApplicationSet addons whose server-side
-			// selector membership changed.
-			audit.Named("addons-fleet-reconcile", addons.NewFleetReconciler(addonsSvc, log)),
-			// Operator sunset Phase 2 (D5): cluster register/label-change/
-			// delete + team/RBAC events re-render the Dex fan-out.
-			audit.Named("clusterdex-reconcile", clusterdex.NewReconciler(clusterDexSvc, flagResolver, log)),
-			// M4: normalized git webhook events (git.webhook.pr_merged) —
-			// completes the ArgoCD registration that pull_request-policy
-			// deploys/addons deferred until the PR merged.
-			audit.Named("git-webhook-finalizer", gitwebhook.NewMergeFinalizer(orchestratorSvc, addonsSvc, log)),
-			// RBAC mapping materialization (plan §7.1): renders the tenant's
-			// anchor ClusterRoles + Keycloak-group bindings into the tenant
-			// state repo on rbac.mappings.updated / tenant & team lifecycle
-			// events; the tenant-local ArgoCD syncs them into the cluster.
-			audit.Named("rbac-materialize", func() *rbacmaterialize.Handler {
-				h := rbacmaterialize.NewHandler(svc, gitprovider.PerRepo{R: git}, log).
-					WithStateRepoOrg(cfg.GitStateRepoOrg).
-					WithGitRepos(rbacmaterialize.NewInventoryGitRepos(database, inventory.NewStore()))
-				if cfg.RBACTeamRepoWrites {
-					h = h.WithTeamRepoWrites()
-				}
-				return h
-			}()),
-		})
+	// PostgreSQL outbox workers (ADR-0020): each registered handler has durable
+	// per-handler delivery state. Constructed after every handler exists so the
+	// worker set is never mutated while Run loops.
+	worker, err := audit.NewWorker(ctx, database, cfg.OutboxPollInterval,
+		buildOutboxHandlers(outboxHandlerDeps{
+			fga: fgaInvalidating, resourceTargets: resourceTargetAuthz,
+			notifications: notificationsSvc, orchestrator: orchestratorSvc,
+			approvals: approvalsSvc, policy: policySvc, tzf: tzfSvc,
+			tenants: svc, tenantDeleter: tenantDeleter, fleet: fleetSvc,
+			scaffold: scaffoldSvc, addons: addonsSvc, clusterDex: clusterDexSvc,
+			flags: flagResolver, git: git, database: database,
+			gitStateRepoOrg: cfg.GitStateRepoOrg, rbacTeamRepoWrite: cfg.RBACTeamRepoWrites, log: log,
+		}),
+		audit.WithWorkerBatch(cfg.OutboxWorkerBatch),
+		audit.WithWorkerLease(cfg.OutboxClaimLease),
+		audit.WithWorkerListener(cfg.OutboxListenerEnabled),
+		audit.WithWorkerRetryBounds(cfg.OutboxRetryMin, cfg.OutboxRetryMax),
+		audit.WithWorkerMetrics(metrics.OutboxMetrics{}),
+	)
 	if err != nil {
 		return err
 	}
-	go dispatcher.Run(ctx)
-
 	flagSvc := featureflags.NewService(database, flagStore, auditStore, cacheBackend, cfg.CacheBackend)
-	verificationSvc := verification.NewService(database, verification.NewStore(), catalogSvc, invStore, resourceTargetsSvc, auditStore)
+	verificationStore := verification.NewStore()
+	verificationSvc := verification.NewService(database, verificationStore, catalogSvc, invStore, resourceTargetsSvc, auditStore)
 	verificationSvc.WithObservabilityConsumer(deploymentPlanSvc)
 	orchestratorSvc.WithPromotionGate(verificationSvc)
 	verificationSvc.WithPromoter(orchestratorSvc)
 	gateway.SetVerificationSink(verificationSvc)
 
-	router, api := httpserver.NewRouter(log, validator, database)
+	nonOutboxSchedule := retention.ScheduleConfig{
+		Interval:         cfg.OutboxRetentionInterval,
+		Jitter:           cfg.NonOutboxRetentionJitter,
+		Batch:            cfg.NonOutboxRetentionBatch,
+		MaxBatchesPerRun: cfg.NonOutboxRetentionMaxBatches,
+		ReplayHorizon:    cfg.OutboxRetentionAge,
+		NotificationAge:  cfg.NotificationRetentionAge,
+	}
+	if cfg.AuditHotRetentionAge > 0 || cfg.AuditArchiveRetentionAge > 0 {
+		nonOutboxSchedule.Audit = &retention.AuditPolicy{
+			HotRetention:     cfg.AuditHotRetentionAge,
+			ArchiveRetention: cfg.AuditArchiveRetentionAge,
+		}
+	}
+	nonOutboxRunner, err := retention.NewRunner(nonOutboxSchedule, retention.Dependencies{
+		Database: database, Leaser: leaser, Logger: log,
+		Notifications: notificationsStore,
+		Verification:  verificationStore,
+		Audit:         auditStore,
+		Intents:       tenantStore,
+	})
+	if err != nil {
+		return err
+	}
+
+	runtime.Go(func(ctx context.Context) {
+		runInitialAuthorization(ctx, initialGate, authzRebuilder, cfg.AuthzInitialRetryInterval, log, func() {
+			runLeased("authz-platform-group-sync", func(lctx context.Context) {
+				platformSync.Run(lctx, cfg.PlatformGroupSyncInterval)
+			}, log)
+			runLeased("authz-org-team-sync", func(lctx context.Context) {
+				teamSync.Run(lctx, cfg.OrgGroupSyncInterval)
+			}, log)
+			runLeased("authz-org-role-sync", func(lctx context.Context) {
+				roleSync.Run(lctx, cfg.OrgGroupSyncInterval)
+			}, log)
+			runLeased("resource-target-authz-sync", func(lctx context.Context) {
+				resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
+			}, log)
+			runtime.Go(func(ctx context.Context) {
+				worker.Run(ctx)
+			})
+			runtime.Go(func(ctx context.Context) {
+				leaderlease.Run(ctx, leaser, "outbox-retention", func(lctx context.Context) {
+					runOutboxRetention(lctx, worker, cfg, log)
+				}, log)
+			})
+			runtime.Go(func(ctx context.Context) {
+				nonOutboxRunner.Run(ctx)
+			})
+			runtime.Go(func(ctx context.Context) {
+				leaderlease.Run(ctx, leaser, "keycloak-lifecycle-intents", func(lctx context.Context) {
+					runKeycloakIntentReconciliation(lctx, svc, instanceID, cfg.KeycloakIntentReconcileInterval, log)
+				}, log)
+			})
+		}, keycloakSecurityGate.Validate)
+	})
+
+	router, api := httpserver.NewRouter(log, validator,
+		httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate))
 	// /metrics is a plain chi route (like /healthz): outside huma, so the
 	// published OpenAPI surface is unchanged (export parity preserved).
 	router.Handle("/metrics", metricsHandler)
@@ -1125,7 +1158,7 @@ func run() error {
 	// from the served surface. Handlers are constructed inside Register.
 	restsurface.Register(api, restsurface.Deps{
 		Tenancy:  svc,
-		Authz:    authorizer,
+		Authz:    freshAuthorizer,
 		Clusters: registry,
 		CapabilitiesLister: clusterregistry.CapabilitiesListerFunc(func(ctx context.Context, clusterID string) ([]types.Capability, error) {
 			return capsStore.List(ctx, database.Pool, clusterID)
@@ -1241,6 +1274,7 @@ func run() error {
 		// connections at the timeout. Timeouts belong at the LB/proxy layer.
 		Protocols: protocols,
 	}
+	gateway.Run(runtime.Context())
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", cfg.HTTPAddr)
@@ -1249,25 +1283,13 @@ func run() error {
 		}
 	}()
 
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-	}
-	return shutdownWithDrain(context.Background(), srv, cfg.ShutdownTimeout, shutdownDrainDelay)
+	return waitForServerAndShutdown(ctx, srv, gateway, runtime, errCh, cfg.ShutdownTimeout, shutdownDrainDelay)
 }
 
 // shutdownDrainDelay lets endpoint controllers observe the Terminating pod and
 // stop routing before the listener closes. The distroless image has no shell
 // for a preStop sleep, so the binary owns this part of the rollout lifecycle.
 const shutdownDrainDelay = 5 * time.Second
-
-func shutdownWithDrain(ctx context.Context, srv *http.Server, timeout, delay time.Duration) error {
-	time.Sleep(delay)
-	shutdownCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	return srv.Shutdown(shutdownCtx)
-}
 
 // deletionApprovalGate adapts approvals.Service to the tenancy
 // DeletionApprovalGate seam (tenancy cannot import approvals — cycle).

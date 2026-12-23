@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -125,6 +126,15 @@ func TestInitialReconciliationGateSingleFlight(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCompositeReadinessIncludesKeycloakSecurity(t *testing.T) {
+	ready := readinessFunc(func(context.Context) error { return nil })
+	failed := readinessFunc(func(context.Context) error { return errors.New("token lifespan drift") })
+	err := NewCompositeReadiness(ready, ready, ready, failed).Ping(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "keycloak_security") || !strings.Contains(err.Error(), "token lifespan drift") {
+		t.Fatalf("readiness error = %v, want named Keycloak security failure", err)
 	}
 }
 

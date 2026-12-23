@@ -1,6 +1,6 @@
 // export-openapi renders the full REST surface of the inari-server control
 // plane to OpenAPI YAML without requiring any infrastructure (PostgreSQL,
-// Keycloak, OpenFGA, NATS). Routes are registered through the shared
+// Keycloak or OpenFGA). Routes are registered through the shared
 // restsurface registry — the same function the live binary
 // (cmd/inari-server) uses — with nil services/dependencies: constructors
 // and route registration never dereference them (dependencies are only

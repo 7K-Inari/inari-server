@@ -2,19 +2,32 @@ package metrics
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestHandlerExposesInstruments(t *testing.T) {
+var testMetricsHandler http.Handler
+
+func TestMain(m *testing.M) {
 	h, shutdown, err := New()
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		panic(err)
 	}
+	testMetricsHandler = h
+	code := m.Run()
+	if err := shutdown(context.Background()); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
+}
+
+func TestHandlerExposesInstruments(t *testing.T) {
+	h := testMetricsHandler
 	ctx := context.Background()
-	defer func() { _ = shutdown(ctx) }()
 
 	RecordCacheOp(ctx, CachePEP, "memory", OpGet, ResultHit)
 	RecordCacheOp(ctx, CachePEP, "memory", OpGet, ResultMiss)

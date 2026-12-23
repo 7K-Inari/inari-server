@@ -20,10 +20,10 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -289,8 +289,8 @@ func TestCreateTenantEndToEnd(t *testing.T) {
 
 	// Outbox rows pending, then dispatched into tuples.
 	rec := &recordingStore{}
-	disp := eventbustest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
 	// 21+15+5+1 team→org permission tuples + 2 creator memberships.
@@ -532,8 +532,8 @@ func TestMembershipLifecycle(t *testing.T) {
 
 	// Outbox dispatch writes the membership tuple.
 	rec := &recordingStore{}
-	disp := eventbustest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	want := authz.Tuple{User: "user:user-2", Relation: "member", Object: "team:" + devTeam.ID}
@@ -557,7 +557,7 @@ func TestMembershipLifecycle(t *testing.T) {
 	if has, _ := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-2", "tenant.read"); has {
 		t.Error("user-2 still has a role after remove")
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	found = false
@@ -628,8 +628,8 @@ func TestMembershipIdempotent(t *testing.T) {
 		}
 	}
 	rec := &recordingStore{}
-	disp := eventbustest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	want := authz.Tuple{User: "user:user-2", Relation: "member", Object: "team:" + devTeam.ID}
@@ -664,7 +664,7 @@ func TestMembershipIdempotent(t *testing.T) {
 			t.Fatalf("concurrent RemoveMember: %v", err)
 		}
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	deletes := 0
@@ -826,8 +826,8 @@ func TestTeamLifecycle(t *testing.T) {
 
 	// team.created seeds the org role tuple via the outbox.
 	rec := &recordingStore{}
-	disp := eventbustest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	want := authz.Tuple{User: "team:" + team.ID + "#member", Relation: "deployments_create", Object: authz.OrgObject(org.ID)}
@@ -924,7 +924,7 @@ func TestTeamLifecycle(t *testing.T) {
 			t.Errorf("keycloak group still present: %v", idp.groups)
 		}
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	found = false
@@ -1021,8 +1021,8 @@ func TestOrgMemberRoleLifecycle(t *testing.T) {
 
 	// The org-admins team now exists and grants admin via the outbox.
 	rec := &recordingStore{}
-	disp := eventbustest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	adminTuple := false
@@ -1085,7 +1085,7 @@ func TestOrgMemberRoleLifecycle(t *testing.T) {
 	if !removedAudit {
 		t.Error("no member.removed audit event")
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	memberDeleted := false

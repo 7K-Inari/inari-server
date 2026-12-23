@@ -19,6 +19,21 @@ func workerBackoff(attempt int) time.Duration {
 }
 
 func jitterBackoff(attempt int, source func() float64) time.Duration {
+	return applyWorkerJitter(workerBackoff(attempt), source)
+}
+
+func (w *Worker) retryDelay(attempt int) time.Duration {
+	delay := workerBackoff(attempt)
+	if delay < w.retryMin {
+		delay = w.retryMin
+	}
+	if delay > w.retryMax {
+		delay = w.retryMax
+	}
+	return applyWorkerJitter(delay, w.jitter)
+}
+
+func applyWorkerJitter(delay time.Duration, source func() float64) time.Duration {
 	fraction := source()
 	if fraction < 0 {
 		fraction = 0
@@ -26,5 +41,5 @@ func jitterBackoff(attempt int, source func() float64) time.Duration {
 	if fraction > 1 {
 		fraction = 1
 	}
-	return time.Duration(fraction * float64(workerBackoff(attempt)))
+	return time.Duration(fraction * float64(delay))
 }

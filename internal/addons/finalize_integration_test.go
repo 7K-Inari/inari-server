@@ -81,7 +81,7 @@ func TestPRMergeFinalizerIntegration(t *testing.T) {
 		t.Errorf("row = commit %q pr %q, want %q and empty", row.CommitSHA, row.PRURL, mergeSHA)
 	}
 
-	// Webhook redelivery (JetStream at-least-once): idempotent ack.
+	// Webhook redelivery (PostgreSQL at-least-once): idempotent ack.
 	found, err = e.svc.FinalizePRMerge(ctx, "org:1", res.PRURL, mergeSHA)
 	if err != nil {
 		t.Fatal(err)

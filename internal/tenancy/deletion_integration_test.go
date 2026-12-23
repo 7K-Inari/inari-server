@@ -17,9 +17,9 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 	"github.com/jackc/pgx/v5"
 )
@@ -386,17 +386,17 @@ func TestTenantDeletionDeniedRestoresOrg(t *testing.T) {
 		t.Fatal(err)
 	}
 	namedHandler := audit.Named("tenant-deletion-resume", handler)
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, namedHandler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, database, namedHandler); err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, namedHandler)
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	dispatcher := outboxtest.Dispatcher(t, database, time.Millisecond, namedHandler)
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 
@@ -685,8 +685,8 @@ func TestTenantDeletionTupleWriterSweep(t *testing.T) {
 	}
 	// Dispatch pending outbox events: the tenant.deleting sweep must retract
 	// tuples through the TupleWriter too (defensive second path).
-	disp := eventbustest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	foundRole := false
@@ -722,6 +722,7 @@ func (m *deletionWorkerMetrics) RecordRetry(_ context.Context, _ string, reason 
 func (*deletionWorkerMetrics) RecordBacklog(context.Context, string, audit.BacklogSnapshot) {}
 func (*deletionWorkerMetrics) RecordReplay(context.Context, string, string, int)            {}
 func (*deletionWorkerMetrics) RecordRetention(context.Context, string, int)                 {}
+func (*deletionWorkerMetrics) RecordListener(context.Context, string)                       {}
 
 type removableApprovalLoader struct {
 	req       *types.ApprovalRequest
@@ -767,10 +768,10 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics := &deletionWorkerMetrics{}
-	dispatcher := eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+	dispatcher := outboxtest.DispatcherWithOptions(t, database, time.Millisecond,
 		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", handler)},
 		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics))
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatalf("first pass returned an infrastructure error: %v", err)
 	}
 	deletion, err := store.GetTenantDeletion(ctx, database.Pool, org.ID)
@@ -788,7 +789,7 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 	// the worker must retain a retry rather than acknowledge the trigger.
 	flaky.fail = false
 	loader.available = false
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	deletion, err = store.GetTenantDeletion(ctx, database.Pool, org.ID)
@@ -806,7 +807,7 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 	loader.available = true
 	crashAfterRecovery := true
 	crash := errors.New("simulated terminal deletion process loss")
-	dispatcher = eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+	dispatcher = outboxtest.DispatcherWithOptions(t, database, time.Millisecond,
 		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", handler)},
 		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics),
 		audit.WithBeforeOutcome(func(claim audit.Claim) error {
@@ -816,7 +817,7 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 			}
 			return nil
 		}))
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); !errors.Is(err, crash) {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); !errors.Is(err, crash) {
 		t.Fatalf("terminal recovery crash error = %v, want %v", err, crash)
 	}
 	if _, err := database.Pool.Exec(ctx, `UPDATE outbox_deliveries SET lease_expires_at=now()-interval '1 second'
@@ -824,10 +825,10 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	loader.available = false
-	survivor := eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+	survivor := outboxtest.DispatcherWithOptions(t, database, time.Millisecond,
 		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", handler)},
 		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics))
-	if err := eventbustest.DispatchOnce(ctx, survivor); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, survivor); err != nil {
 		t.Fatalf("expired terminal claim was not recovered: %v", err)
 	}
 	if _, err := store.GetOrganizationBySlug(ctx, database.Pool, "acme"); !errors.Is(err, tenancy.ErrOrgNotFound) {
@@ -848,7 +849,7 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 	if err != nil || result.Requeued != 1 {
 		t.Fatalf("terminal trigger replay = %+v, %v", result, err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, survivor); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, survivor); err != nil {
 		t.Fatalf("terminal trigger replay was not idempotent: %v", err)
 	}
 	if metrics.delivered != 2 || metrics.outcomeLost != 0 {
@@ -884,7 +885,7 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 	if err != nil || result.Requeued != 1 {
 		t.Fatalf("archived terminal trigger replay = %+v, %v", result, err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, survivor); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, survivor); err != nil {
 		t.Fatalf("archived terminal marker was not honored: %v", err)
 	}
 	if metrics.delivered != 3 {
@@ -947,10 +948,10 @@ func TestTenantDeletionMissingNonterminalStateDoesNotComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics := &deletionWorkerMetrics{}
-	dispatcher := eventbustest.DispatcherWithOptions(t, database, time.Millisecond,
+	dispatcher := outboxtest.DispatcherWithOptions(t, database, time.Millisecond,
 		[]audit.NamedHandler{audit.Named("tenant-deletion-resume", tenancy.NewDeletionResumeHandler(svc, deleter, loader, slog.Default()))},
 		audit.WithJitterSource(func() float64 { return 0 }), audit.WithWorkerMetrics(metrics))
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if metrics.retries != 1 || metrics.delivered != 0 || metrics.outcomeLost != 0 {

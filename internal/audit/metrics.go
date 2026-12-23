@@ -31,6 +31,7 @@ type Metrics interface {
 	RecordBacklog(ctx context.Context, handler string, snapshot BacklogSnapshot)
 	RecordReplay(ctx context.Context, handler, result string, count int)
 	RecordRetention(ctx context.Context, result string, count int)
+	RecordListener(ctx context.Context, result string)
 }
 
 type noopMetrics struct{}
@@ -40,3 +41,4 @@ func (noopMetrics) RecordRetry(context.Context, string, RetryReason)            
 func (noopMetrics) RecordBacklog(context.Context, string, BacklogSnapshot)                 {}
 func (noopMetrics) RecordReplay(context.Context, string, string, int)                      {}
 func (noopMetrics) RecordRetention(context.Context, string, int)                           {}
+func (noopMetrics) RecordListener(context.Context, string)                                 {}

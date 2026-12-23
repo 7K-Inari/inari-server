@@ -111,6 +111,15 @@ func (l *leaser) Acquire(ctx context.Context, name string) (Lease, error) {
 			}
 			slog.Warn("leaderlease: acquire failed, retrying", "lease", name, "error", err)
 		} else if ok {
+			if err := ctx.Err(); err != nil {
+				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				releaseErr := l.s.release(releaseCtx, name, l.cfg.Holder)
+				cancel()
+				if releaseErr != nil {
+					return nil, errors.Join(err, releaseErr)
+				}
+				return nil, err
+			}
 			return l.newLease(ctx, name), nil
 		}
 		select {

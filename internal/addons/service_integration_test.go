@@ -15,10 +15,10 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/testutil"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -373,11 +373,11 @@ func TestFleetReconcilePullRequestPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := audit.Named("addons-fleet-reconcile", reconciler)
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, database, handler); err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	dispatcher := outboxtest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.git.PRs) != 2 {
@@ -407,7 +407,7 @@ func TestFleetReconcilePullRequestPolicy(t *testing.T) {
 	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.git.PRs) != 2 {

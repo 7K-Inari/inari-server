@@ -16,13 +16,28 @@ import (
 // AuthzSync converges current DB target/grant state into OpenFGA. Event
 // payloads identify the target; stale event snapshots never overwrite newer DB state.
 type AuthzSync struct {
-	db    *db.DB
-	store *Store
-	fga   authz.Store
+	db      *db.DB
+	store   *Store
+	fga     authz.Store
+	metrics authz.ReconciliationMetrics
 }
 
 func NewAuthzSync(d *db.DB, store *Store, fga authz.Store) *AuthzSync {
 	return &AuthzSync{db: d, store: store, fga: fga}
+}
+
+func (s *AuthzSync) WithReconciliationMetrics(metrics authz.ReconciliationMetrics) *AuthzSync {
+	s.metrics = metrics
+	return s
+}
+
+func (s *AuthzSync) syncAllObserved(ctx context.Context) error {
+	started := time.Now()
+	err := s.SyncAll(ctx)
+	if s.metrics != nil {
+		s.metrics.Reconciliation(ctx, "resource_target", time.Since(started), err)
+	}
+	return err
 }
 
 func (s *AuthzSync) EventTypes() []string {
@@ -151,7 +166,7 @@ func (s *AuthzSync) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := s.SyncAll(ctx); err != nil && ctx.Err() == nil {
+			if err := s.syncAllObserved(ctx); err != nil && ctx.Err() == nil {
 				slog.Warn("resource target authz convergence failed", "error", err)
 			}
 		}

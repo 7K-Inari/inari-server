@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -64,6 +65,39 @@ func TestWorkerBackoff(t *testing.T) {
 	}
 	if got := jitterBackoff(3, func() float64 { return 1 }); got != 5*time.Second {
 		t.Errorf("full-jitter delay = %s, want 5s", got)
+	}
+}
+
+func TestWorkerRetryBoundsDefaults(t *testing.T) {
+	w, err := NewWorker(context.Background(), &db.DB{}, time.Second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for field, want := range map[string]time.Duration{"retryMin": time.Second, "retryMax": 30 * time.Second} {
+		value := reflect.ValueOf(w).Elem().FieldByName(field)
+		if !value.IsValid() {
+			t.Errorf("Worker.%s is missing", field)
+			continue
+		}
+		if got := time.Duration(value.Int()); got != want {
+			t.Errorf("Worker.%s = %v, want %v", field, got, want)
+		}
+	}
+}
+
+func TestWorkerRetryBoundsClampExistingSchedule(t *testing.T) {
+	w, err := NewWorker(context.Background(), &db.DB{}, time.Second, nil,
+		WithWorkerRetryBounds(2*time.Second, 10*time.Second), WithJitterSource(func() float64 { return 1 }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt, want := range []time.Duration{2 * time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second} {
+		if got := w.retryDelay(attempt + 1); got != want {
+			t.Errorf("attempt %d delay = %s, want %s", attempt+1, got, want)
+		}
+	}
+	if _, err := NewWorker(context.Background(), &db.DB{}, time.Second, nil, WithWorkerRetryBounds(2*time.Second, time.Second)); err == nil {
+		t.Fatal("minimum above maximum was accepted")
 	}
 }
 

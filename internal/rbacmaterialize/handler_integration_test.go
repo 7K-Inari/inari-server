@@ -11,11 +11,11 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/rbacmaterialize"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -62,14 +62,14 @@ func (f *fakeIdP) ListGroupMembers(context.Context, string) ([]string, error)  {
 func (f *fakeIdP) GetUser(context.Context, string) (*types.User, error)        { return nil, nil }
 func (f *fakeIdP) GetUserByEmail(context.Context, string) (*types.User, error) { return nil, nil }
 
-func setup(t *testing.T) (*db.DB, *tenancy.Service, *gitprovider.Fake, *audit.Dispatcher, context.Context) {
+func setup(t *testing.T) (*db.DB, *tenancy.Service, *gitprovider.Fake, *audit.Worker, context.Context) {
 	t.Helper()
 	database := itDB(t)
 	ctx := context.Background()
 	svc := tenancy.NewService(database, &fakeIdP{}, tenancy.NewStore(), audit.NewStore())
 	git := gitprovider.NewFake()
 	h := rbacmaterialize.NewHandler(svc, git, nil)
-	disp := eventbustest.Dispatcher(t, database, 10*time.Millisecond, audit.Named("rbac-materialize", h))
+	disp := outboxtest.Dispatcher(t, database, 10*time.Millisecond, audit.Named("rbac-materialize", h))
 	return database, svc, git, disp, ctx
 }
 
@@ -84,10 +84,10 @@ func TestMaterializesOnTenantAndMappingLifecycle(t *testing.T) {
 		t.Fatal("expected seeded default teams")
 	}
 	crashHandler := audit.Named("rbac-materialize", rbacmaterialize.NewHandler(svc, git, nil))
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, crashHandler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, database, crashHandler); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 
@@ -128,7 +128,7 @@ func TestMaterializesOnTenantAndMappingLifecycle(t *testing.T) {
 		[]types.TeamRoleMapping{{Team: team.Name, RoleID: newRole}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	updated := git.Files("acme-inari-state", "main")[rbacmaterialize.ClusterRoleBindingsPath]
@@ -149,7 +149,7 @@ func TestMaterializesOnTenantAndMappingLifecycle(t *testing.T) {
 	if _, err := disp.ReplayAll(ctx, nil, 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	after := git.Files("acme-inari-state", "main")
@@ -169,7 +169,7 @@ func TestMaterializesTeamDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	bindings := git.Files("acme-inari-state", "main")[rbacmaterialize.ClusterRoleBindingsPath]
@@ -180,7 +180,7 @@ func TestMaterializesTeamDelete(t *testing.T) {
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", extra.Name); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, disp); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
 	bindings = git.Files("acme-inari-state", "main")[rbacmaterialize.ClusterRoleBindingsPath]

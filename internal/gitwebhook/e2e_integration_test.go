@@ -3,7 +3,7 @@
 // Full-chain test: provision a repo webhook (vault + EnsureWebhook),
 // receive a signed delivery through the real HTTP router, and consume the
 // normalized event from the real outbox — the exact path a GitHub
-// pr_merged delivery takes in production (minus JetStream, covered by the
+// pr_merged delivery takes in production (through the PostgreSQL worker, covered by the
 // audit dispatcher's own tests).
 package gitwebhook
 
@@ -19,11 +19,11 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/testutil"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -135,17 +135,17 @@ func TestWebhookIngressEndToEnd(t *testing.T) {
 	inst := &fakeCompleter{found: true, once: true}
 	fin := NewMergeFinalizer(inst, &fakeCompleter{}, nil)
 	handler := audit.Named("git-webhook-finalizer", fin)
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, database, handler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, database, handler); err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := eventbustest.Dispatcher(t, database, time.Millisecond, handler)
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	dispatcher := outboxtest.Dispatcher(t, database, time.Millisecond, handler)
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if inst.completed != 1 || inst.calls[0].prURL != p.PRURL || inst.calls[0].mergeSHA != p.MergeSHA {

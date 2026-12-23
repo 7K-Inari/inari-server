@@ -2,7 +2,7 @@
 
 Control plane for Inari: REST API/BFF, agent gRPC gateway, tenancy & identity, cluster registry, catalog service, orchestrator, cloud accounts, resources inventory, audit, approvals, notifications, extension host, fleet manager, policy service, tenant zone factory (plan §5.2).
 
-Stack: Go, PostgreSQL, chi/Huma (REST/OpenAPI codegen), gRPC (agent gateway), NATS (event bus), OpenFGA (authz)
+Stack: Go, PostgreSQL, chi/Huma (REST/OpenAPI codegen), gRPC (agent gateway), OpenFGA (authz)
 
 Part of the **Inari** multi-tenant Internal Developer Platform (GitHub org `7K-Inari`).
 Canonical architecture & development plan: [inari-docs/docs/architecture/inari-platform-plan.md](https://github.com/7K-Inari/inari-docs/blob/main/docs/architecture/inari-platform-plan.md)
@@ -25,7 +25,7 @@ make lint
 make docker
 
 # Export the full REST surface to dist/openapi.yaml (build artifact, git-ignored;
-# works offline — no PostgreSQL/Keycloak/OpenFGA/NATS required)
+# works offline — no PostgreSQL/Keycloak/OpenFGA required)
 make export-openapi
 ```
 
@@ -41,4 +41,6 @@ curl -s http://localhost:8081/realms/inari/protocol/openid-connect/token \
   -d username=dev-admin -d password=dev-admin -d scope=openid | jq -r .access_token
 ```
 
-Module boundaries: everything under `internal/<module>` is reachable only through its exported service interfaces; wiring lives in `cmd/inari-server/main.go`. Contract types are local (`internal/types`) until `inari-api` tags v0.1.0.
+Module boundaries: everything under `internal/<module>` is reachable only through its exported service interfaces; wiring lives in `cmd/inari-server/main.go`. Contract packages are pinned from `inari-api`. Internal events use the PostgreSQL transactional outbox and per-handler delivery workers; no broker is required for development.
+
+The server image also provides bounded `outbox replay`, `outbox prune`, `authz rebuild`, and `authz verify` maintenance operations. See the [event and authorization maintenance runbook](https://github.com/7K-Inari/inari-docs/blob/main/docs/operator-guide/event-and-authorization-maintenance.md) for selection limits, backup/writer shutdown requirements, readiness, and pool budgets.

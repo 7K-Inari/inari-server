@@ -48,7 +48,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	database, err := db.Connect(ctx, cfg.DatabaseURL)
+	database, err := db.ConnectWithPoolConfig(ctx, cfg.DatabaseURL, cfg.DatabasePool)
 	if err != nil {
 		return err
 	}
@@ -79,9 +79,8 @@ func run() error {
 		return err
 	}
 	defer func() { _ = cacheBackend.Close(context.Background()) }()
-	// PEP cache, ADR-0010: Check results cached INARI_CACHE_PEP_TTL; cache
-	// failures fail open to direct OpenFGA calls (logged + metered).
-	authorizer := authz.NewCachedAuthorizer(authz.NewAuthorizer(fgaStore), cacheBackend, cfg.CacheBackend, cfg.CachePEPTTL)
+	// Kubectl access is a sensitive fresh-check path: every request goes directly
+	// to OpenFGA so group/tuple revocation never waits for a PEP cache TTL.
 
 	metricsHandler, metricsShutdown, err := metrics.New()
 	if err != nil {
@@ -109,7 +108,7 @@ func run() error {
 	proxy := kubeproxy.NewProxyHandler(kubeproxy.ProxyConfig{
 		Flags:       flags,
 		Validator:   userValidator,
-		Authz:       authorizer,
+		Authz:       authz.NewAuthorizer(fgaStore),
 		Sessions:    sessions,
 		DB:          database,
 		Audit:       audit.NewStore(),

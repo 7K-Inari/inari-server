@@ -13,9 +13,9 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 )
 
 type resumePermissionCheck struct {
@@ -148,7 +148,7 @@ func TestApprovalResumeRequiresOrgDeploymentPermission(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("approve: %d %s", code, body)
 			}
-			if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+			if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 				t.Fatalf("terminal permission denial must not retry: %v", err)
 			}
 

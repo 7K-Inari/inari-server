@@ -26,7 +26,7 @@ func (r *CompositeReadiness) Ping(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, readinessCheckTimeout)
 	defer cancel()
-	names := []string{"postgresql", "openfga", "initial_reconciliation"}
+	names := []string{"postgresql", "openfga", "initial_reconciliation", "keycloak_security"}
 	errCh := make(chan error, len(r.checkers))
 	var wg sync.WaitGroup
 	for i, checker := range r.checkers {

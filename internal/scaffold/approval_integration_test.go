@@ -17,8 +17,8 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/catalog"
-	"github.com/7K-Inari/inari-server/internal/eventbus/eventbustest"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
+	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -125,17 +125,17 @@ func TestApprovalGatedRunResumesOnApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := audit.Named("scaffold-resume", resume)
-	if _, err := eventbustest.CrashBeforeOutcome(ctx, f.db, handler); err != nil {
+	if _, err := outboxtest.CrashBeforeOutcome(ctx, f.db, handler); err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := eventbustest.Dispatcher(t, f.db, time.Millisecond, handler)
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	dispatcher := outboxtest.Dispatcher(t, f.db, time.Millisecond, handler)
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dispatcher.ReplayAll(ctx, nil, 20); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventbustest.DispatchOnce(ctx, dispatcher); err != nil {
+	if err := outboxtest.DispatchOnce(ctx, dispatcher); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err = f.svc.GetRun(ctx, "org:acme", run.ID)

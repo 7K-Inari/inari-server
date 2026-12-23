@@ -64,6 +64,7 @@ type OrgTeamSync struct {
 	users      GroupUserLister
 	teams      TeamGroupLister
 	projection TeamMemberProjector
+	metrics    ReconciliationMetrics
 }
 
 func NewOrgTeamSync(store Store, users GroupUserLister, teams TeamGroupLister, projection TeamMemberProjector) *OrgTeamSync {
@@ -130,7 +131,7 @@ func (s *OrgTeamSync) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	if err := s.SyncOnce(ctx); err != nil {
+	if err := s.syncOnceObserved(ctx); err != nil {
 		slog.Warn("org team sync", "error", err)
 	}
 	tick := time.NewTicker(interval)
@@ -140,7 +141,7 @@ func (s *OrgTeamSync) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if err := s.SyncOnce(ctx); err != nil {
+			if err := s.syncOnceObserved(ctx); err != nil {
 				slog.Warn("org team sync", "error", err)
 			}
 		}

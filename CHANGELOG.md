@@ -1,5 +1,33 @@
 # Changelog
 
+## [4.2.0](https://github.com/7K-Inari/inari-server/compare/v4.1.7...v4.2.0) (2026-12-23)
+
+
+### Features
+
+* **audit:** add canonical event filters and keyset pagination ([#266](https://github.com/7K-Inari/inari-server/issues/266)) ([dd20bee](https://github.com/7K-Inari/inari-server/commit/dd20bee55dd5eda4cbc83d1240cc1697d01547a7))
+* **audit:** replace NATS with PostgreSQL event workers ([#262](https://github.com/7K-Inari/inari-server/issues/262)) ([395d04e](https://github.com/7K-Inari/inari-server/commit/395d04ebd0934529fabc7fe50b76f74b662da0e9))
+* **authz:** rebuild authorization recovery and readiness ([#265](https://github.com/7K-Inari/inari-server/issues/265)) ([4b60b0e](https://github.com/7K-Inari/inari-server/commit/4b60b0e81ffcff52519ad70d566e1e3531f8ec1d))
+* compose NATS-free control-plane runtime ([#269](https://github.com/7K-Inari/inari-server/issues/269)) ([d2f91fc](https://github.com/7K-Inari/inari-server/commit/d2f91fc022949ef03f7f3337a016655d5790f28d))
+* **extensionhost:** require extension contract declarations ([#270](https://github.com/7K-Inari/inari-server/issues/270)) ([ae448cb](https://github.com/7K-Inari/inari-server/commit/ae448cbfa02863fb234440ac0e2f16a424194c1e))
+* harden PostgreSQL, Keycloak, and secret recovery ([#268](https://github.com/7K-Inari/inari-server/issues/268)) ([df33bec](https://github.com/7K-Inari/inari-server/commit/df33becce9b7ea24d16bee38bc0cb78fb5fe009b))
+
+
+### Bug Fixes
+
+* **deps:** adopt inari-api v0.9.0 validation ([#272](https://github.com/7K-Inari/inari-server/issues/272)) ([14c0de3](https://github.com/7K-Inari/inari-server/commit/14c0de3fc2bad645ce1104fdc6dee427b779537b))
+
+
+### Performance Improvements
+
+* **agentgateway:** replace command polling with wakeups ([#261](https://github.com/7K-Inari/inari-server/issues/261)) ([0d3998a](https://github.com/7K-Inari/inari-server/commit/0d3998a1f6b6c14e31322c5ad9479aa751857295))
+
+
+### Code Refactoring
+
+* **api:** remove legacy REST compatibility surfaces ([#267](https://github.com/7K-Inari/inari-server/issues/267)) ([cf47596](https://github.com/7K-Inari/inari-server/commit/cf475961046f98a9df57d1d4f48556574e5469b0))
+* **server:** deduplicate internal helpers and rendering ([#254](https://github.com/7K-Inari/inari-server/issues/254)) ([e4c019a](https://github.com/7K-Inari/inari-server/commit/e4c019a1a359792795dfa2ff52f394da36aee3a9))
+
 ## [4.1.7](https://github.com/7K-Inari/inari-server/compare/v4.1.6...v4.1.7) (2026-12-16)
 
 

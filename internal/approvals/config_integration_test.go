@@ -3,7 +3,6 @@
 package approvals
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -22,7 +21,12 @@ func itPut(t *testing.T, srv *httptest.Server, path, token string, body any) (in
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPut, srv.URL+path, bytes.NewReader(raw))
+	return itPutRaw(t, srv, path, token, string(raw))
+}
+
+func itPutRaw(t *testing.T, srv *httptest.Server, path, token, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPut, srv.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +240,70 @@ func TestUpdateApprovalConfigRoundTrip(t *testing.T) {
 	}
 	if n != 2 {
 		t.Errorf("audit rows = %d, want 2 (invalid PUT must not write)", n)
+	}
+}
+
+func TestUpdateApprovalConfigRejectsLegacyAndInvalidBodies(t *testing.T) {
+	srv, database := itServer(t, allowAll())
+	defer srv.Close()
+	ctx := context.Background()
+	canonical := types.ApprovalConfig{DefaultPolicy: types.ApprovalPolicyPeer, ApprovalTTL: "48h"}
+	seed := struct {
+		Config types.ApprovalConfig `json:"config"`
+	}{Config: canonical}
+	if code, body := itPut(t, srv, "/api/v1/tenants/acme/approval-config", "good", seed); code != http.StatusOK {
+		t.Fatalf("seed canonical config: %d %s", code, body)
+	}
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "missing config envelope", body: `{}`},
+		{name: "flattened UI body", body: `{"defaultPolicy":"peer","approvalTtl":"48h","thresholds":[]}`},
+		{name: "action threshold fields", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"48h","thresholds":[{"kind":"cost","gt":1,"policy":"peer","action":"deploy","approvalsRequired":1}]}}`},
+		{name: "legacy auto approve name", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"48h","autoApproveRules":[]}}`},
+		{name: "string approver groups", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"48h","approverGroups":["tenant-acme/platform-team"]}}`},
+		{name: "fabricated update actor", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"48h","updatedBy":"user:a"}}`},
+		{name: "unknown default policy", body: `{"config":{"defaultPolicy":"magic","approvalTtl":"48h"}}`},
+		{name: "malformed TTL", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"soon"}}`},
+		{name: "zero TTL", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"0s"}}`},
+		{name: "negative TTL", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"-1h"}}`},
+		{name: "negative threshold", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"48h","thresholds":[{"kind":"cost","gt":-1,"policy":"peer"}]}}`},
+		{name: "group without subjects", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"48h","approverGroups":[{"name":"sre","subjects":[]}]}}`},
+		{name: "auto approve without items", body: `{"config":{"defaultPolicy":"peer","approvalTtl":"48h","autoApprove":[{"kind":"catalog_item","itemIds":[]}]}}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := itPutRaw(t, srv, "/api/v1/tenants/acme/approval-config", "good", tc.body)
+			if code != http.StatusUnprocessableEntity {
+				t.Errorf("invalid PUT: got %d %s, want 422", code, body)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{name: "stored config", query: `SELECT count(*) FROM approval_config WHERE org_id = 'org:1'`},
+		{name: "audit events", query: `SELECT count(*) FROM audit_events WHERE org_id = 'org:1' AND object_type = 'approval_config'`},
+		{name: "outbox events", query: `SELECT count(*) FROM outbox WHERE org_id = 'org:1' AND event_type = 'approvals.config.updated'`},
+	} {
+		var count int
+		if err := database.Pool.QueryRow(ctx, tc.query).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("%s count = %d, want only the valid seed write", tc.name, count)
+		}
+	}
+	code, body := itReq(t, srv, "/api/v1/tenants/acme/approval-config", "good")
+	if code != http.StatusOK {
+		t.Fatalf("GET after invalid writes: %d %s", code, body)
+	}
+	if got := decodeConfig(t, body); !reflect.DeepEqual(got.Config, canonical) {
+		t.Errorf("invalid writes changed stored config to %+v, want %+v", got.Config, canonical)
 	}
 }
 

@@ -299,6 +299,127 @@ func TestExportCanonicalAuditContract(t *testing.T) {
 	}
 }
 
+func TestExportCanonicalApprovalAndVisibilityContracts(t *testing.T) {
+	api := buildAPI()
+	schemas := api.OpenAPI().Components.Schemas.Map()
+
+	assertContract := func(t *testing.T, name string, properties, required, absent []string) *huma.Schema {
+		t.Helper()
+		schema := schemas[name]
+		if schema == nil {
+			t.Fatalf("component %q is missing", name)
+		}
+		for _, property := range properties {
+			if schema.Properties[property] == nil {
+				t.Errorf("%s is missing property %q", name, property)
+			}
+		}
+		requiredSet := map[string]bool{}
+		for _, property := range schema.Required {
+			requiredSet[property] = true
+		}
+		for _, property := range required {
+			if !requiredSet[property] {
+				t.Errorf("%s property %q must be required", name, property)
+			}
+		}
+		for _, property := range absent {
+			if schema.Properties[property] != nil {
+				t.Errorf("%s contains legacy UI-only property %q", name, property)
+			}
+		}
+		return schema
+	}
+
+	approval := assertContract(t, "ApprovalConfig",
+		[]string{"defaultPolicy", "approvalTtl", "thresholds", "approverGroups", "autoApprove"},
+		[]string{"defaultPolicy", "approvalTtl"},
+		[]string{"action", "approvalsRequired", "autoApproveRules", "orgId", "updatedBy", "updatedAt"})
+	if approval.Properties["thresholds"].Items.Ref != "#/components/schemas/ApprovalThreshold" {
+		t.Errorf("approval thresholds must use ApprovalThreshold, got %+v", approval.Properties["thresholds"].Items)
+	}
+	if approval.Properties["approverGroups"].Items.Ref != "#/components/schemas/ApproverGroup" {
+		t.Errorf("approval groups must use ApproverGroup, got %+v", approval.Properties["approverGroups"].Items)
+	}
+	if approval.Properties["autoApprove"].Items.Ref != "#/components/schemas/AutoApproveRule" {
+		t.Errorf("autoApprove must use AutoApproveRule, got %+v", approval.Properties["autoApprove"].Items)
+	}
+	assertContract(t, "ApprovalThreshold",
+		[]string{"kind", "gt", "policy"}, []string{"kind", "gt", "policy"},
+		[]string{"action", "approvalsRequired"})
+	assertContract(t, "ApproverGroup",
+		[]string{"name", "subjects"}, []string{"name", "subjects"}, nil)
+	assertContract(t, "AutoApproveRule",
+		[]string{"kind", "itemIds"}, []string{"kind", "itemIds"},
+		[]string{"action", "condition"})
+
+	const approvalPath = "/api/v1/tenants/{org}/approval-config"
+	output := responseBodySchema(t, api, http.MethodGet, approvalPath)
+	if output.Properties["config"].Ref != "#/components/schemas/ApprovalConfig" {
+		t.Errorf("approval GET config = %+v, want ApprovalConfig", output.Properties["config"])
+	}
+	assertContract(t, "ConfigOutputBody",
+		[]string{"config", "orgId", "updatedAt"}, []string{"config", "orgId", "updatedAt"},
+		[]string{"updatedBy", "rules"})
+	if !output.Properties["updatedAt"].Nullable {
+		t.Error("approval updatedAt must remain nullable when built-in defaults apply")
+	}
+	input := requestBodySchema(t, api, http.MethodPut, approvalPath)
+	assertContract(t, "UpdateConfigInputBody", []string{"config"}, []string{"config"},
+		[]string{"defaultPolicy", "approvalTtl", "thresholds", "approverGroups", "autoApproveRules", "updatedBy"})
+	if input.Properties["config"].Ref != "#/components/schemas/ApprovalConfig" {
+		t.Errorf("approval PUT config = %+v, want nested ApprovalConfig", input.Properties["config"])
+	}
+
+	const visibilityPath = "/api/v1/tenants/{org}/catalog-visibility"
+	visibility := responseBodySchema(t, api, http.MethodGet, visibilityPath)
+	assertContract(t, "ListOrgVisibilityOutputBody", []string{"items"}, []string{"items"}, []string{"rules"})
+	if visibility.Properties["items"].Items.Ref != "#/components/schemas/OrgVisibilityEntry" {
+		t.Errorf("visibility items = %+v, want OrgVisibilityEntry array", visibility.Properties["items"].Items)
+	}
+	assertContract(t, "OrgVisibilityEntry",
+		[]string{"itemId", "name", "displayName", "visible", "orgHidden", "platformHidden"},
+		[]string{"itemId", "name", "displayName", "visible", "orgHidden", "platformHidden"},
+		[]string{"itemName", "updatedBy", "updatedAt"})
+}
+
+func requestBodySchema(t *testing.T, api huma.API, method, path string) *huma.Schema {
+	t.Helper()
+	item := api.OpenAPI().Paths[path]
+	if item == nil {
+		t.Fatalf("path %s is not exported", path)
+	}
+	var op *huma.Operation
+	switch method {
+	case http.MethodPut:
+		op = item.Put
+	default:
+		t.Fatalf("unsupported method %s", method)
+	}
+	if op == nil || op.RequestBody == nil {
+		t.Fatalf("%s %s has no request body", method, path)
+	}
+	media := op.RequestBody.Content["application/json"]
+	if media == nil || media.Schema == nil {
+		t.Fatalf("%s %s has no JSON request schema", method, path)
+	}
+	return resolveComponentSchema(t, api, media.Schema.Ref)
+}
+
+func resolveComponentSchema(t *testing.T, api huma.API, ref string) *huma.Schema {
+	t.Helper()
+	const componentPrefix = "#/components/schemas/"
+	name := strings.TrimPrefix(ref, componentPrefix)
+	if name == ref {
+		t.Fatalf("schema ref = %q, want component reference", ref)
+	}
+	schema := api.OpenAPI().Components.Schemas.Map()[name]
+	if schema == nil {
+		t.Fatalf("response component %q is missing", name)
+	}
+	return schema
+}
+
 func responseBodySchema(t *testing.T, api huma.API, method, path string) *huma.Schema {
 	t.Helper()
 	item := api.OpenAPI().Paths[path]

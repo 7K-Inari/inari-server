@@ -173,9 +173,7 @@ type registerInput struct {
 }
 
 type extensionOutput struct {
-	Deprecation string `header:"Deprecation"`
-	Warning     string `header:"Warning"`
-	Body        struct {
+	Body struct {
 		Extension types.Extension `json:"extension"`
 		// Credentials carries the extension's Keycloak client secret exactly
 		// once (register responses only); it is never persisted server-side
@@ -199,10 +197,6 @@ func (h *Handler) register(ctx context.Context, in *registerInput) (*extensionOu
 	out := &extensionOutput{}
 	out.Body.Extension = *e
 	out.Body.Credentials = creds
-	if e.Contracts == nil {
-		out.Deprecation = "true"
-		out.Warning = `299 inari "extension contract declarations will become required in a future stable release"`
-	}
 	return out, nil
 }
 
@@ -370,9 +364,7 @@ type registerUiInput struct {
 }
 
 type uiExtensionOutput struct {
-	Deprecation string `header:"Deprecation"`
-	Warning     string `header:"Warning"`
-	Body        struct {
+	Body struct {
 		Extension UiExtensionRemote `json:"extension"`
 	}
 }
@@ -423,10 +415,6 @@ func (h *Handler) registerUi(ctx context.Context, in *registerUiInput) (*uiExten
 	}
 	out := &uiExtensionOutput{}
 	out.Body.Extension = uiRemote(org.Slug, e)
-	if e.Contracts == nil {
-		out.Deprecation = "true"
-		out.Warning = `299 inari "extension contract declarations will become required in a future stable release"`
-	}
 	return out, nil
 }
 

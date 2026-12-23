@@ -971,7 +971,7 @@ func run() error {
 
 	// Extension Host (plan §5.8): plugin registry + authenticated reverse
 	// proxy for verified sidecars.
-	contractPolicy, err := extensionhost.NewContractPolicy(cfg.SupportedPluginContracts, cfg.SupportedUIHostAPIs, cfg.ExtensionContractsRequired)
+	contractPolicy, err := extensionhost.NewContractPolicy(cfg.SupportedPluginContracts, cfg.SupportedUIHostAPIs)
 	if err != nil {
 		return fmt.Errorf("extension contract policy: %w", err)
 	}
@@ -1191,10 +1191,9 @@ func run() error {
 		AllowedAPIBases:   cfg.GitHubAllowedAPIBases,
 		RemoteEntries:     remoteEntries,
 
-		SupportedPluginContracts:   cfg.SupportedPluginContracts,
-		SupportedUIHostAPIs:        cfg.SupportedUIHostAPIs,
-		ExtensionContractsRequired: cfg.ExtensionContractsRequired,
-		ServerVersion:              cfg.ServerVersion,
+		SupportedPluginContracts: cfg.SupportedPluginContracts,
+		SupportedUIHostAPIs:      cfg.SupportedUIHostAPIs,
+		ServerVersion:            cfg.ServerVersion,
 
 		PlatformAdminGroup:           cfg.PlatformAdminGroup,
 		TenantProvisioningIdentities: cfg.TenantProvisioningIdentities,

@@ -2,6 +2,7 @@ package extensionhost
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	extensionv1 "github.com/7K-Inari/inari-api/contract/extension/v1"
@@ -11,14 +12,13 @@ import (
 type ContractPolicy struct {
 	pluginContracts []string
 	uiHostAPIs      []string
-	required        bool
 }
 
 func DefaultContractPolicy() ContractPolicy {
 	return ContractPolicy{pluginContracts: []string{extensionv1.BackendContractV1}, uiHostAPIs: []string{extensionv1.UIHostAPIV1}}
 }
 
-func NewContractPolicy(pluginContracts, uiHostAPIs []string, required bool) (ContractPolicy, error) {
+func NewContractPolicy(pluginContracts, uiHostAPIs []string) (ContractPolicy, error) {
 	plugins, err := extensionv1.NormalizeSupportSet(pluginContracts)
 	if err != nil {
 		return ContractPolicy{}, err
@@ -27,7 +27,7 @@ func NewContractPolicy(pluginContracts, uiHostAPIs []string, required bool) (Con
 	if err != nil {
 		return ContractPolicy{}, err
 	}
-	return ContractPolicy{pluginContracts: plugins, uiHostAPIs: uis, required: required}, nil
+	return ContractPolicy{pluginContracts: plugins, uiHostAPIs: uis}, nil
 }
 
 func (p ContractPolicy) withDefaults() ContractPolicy {
@@ -48,22 +48,26 @@ func (p ContractPolicy) UIHostAPIs() []string {
 	return append([]string(nil), p.withDefaults().uiHostAPIs...)
 }
 
-func (p ContractPolicy) Required() bool { return p.required }
+func requestedDeclarationDecodeError(err error, path string) error {
+	var contractErr *extensionv1.ContractError
+	if errors.As(err, &contractErr) && contractErr.Path == "spec.contracts" && contractErr.Err != nil &&
+		contractErr.Err.Error() == "at least one backend or ui declaration is required" {
+		return extensionv1.NewContractError(extensionv1.CodeContractRequired, path, "declaration is required")
+	}
+	return err
+}
 
 func (p ContractPolicy) ValidateBackendManifest(raw json.RawMessage) (*extensionv1.Contracts, error) {
 	p = p.withDefaults()
 	contracts, err := extensionv1.DecodeSpec(raw)
 	if err != nil {
-		return nil, err
+		return nil, requestedDeclarationDecodeError(err, "spec.contracts.backend")
 	}
-	if err := extensionv1.ValidateDeclaration(contracts, true, false, p.required); err != nil {
-		return nil, err
-	}
-	if contracts == nil {
-		return nil, nil
-	}
-	if contracts.Backend == nil {
+	if contracts == nil || contracts.Backend == nil {
 		return nil, extensionv1.NewContractError(extensionv1.CodeContractRequired, "spec.contracts.backend", "declaration is required for backend registration")
+	}
+	if err := extensionv1.ValidateDeclaration(contracts, true, false, true); err != nil {
+		return nil, err
 	}
 	if !extensionv1.Intersects(contracts.Backend, p.pluginContracts) {
 		return nil, extensionv1.NewContractError(
@@ -78,14 +82,11 @@ func (p ContractPolicy) ValidateBackendManifest(raw json.RawMessage) (*extension
 
 func (p ContractPolicy) ValidateUIContracts(contracts *extensionv1.Contracts) (*extensionv1.Contracts, error) {
 	p = p.withDefaults()
-	if err := extensionv1.ValidateDeclaration(contracts, false, true, p.required); err != nil {
-		return nil, err
-	}
-	if contracts == nil {
-		return nil, nil
-	}
-	if contracts.UI == nil {
+	if contracts == nil || contracts.UI == nil {
 		return nil, extensionv1.NewContractError(extensionv1.CodeContractRequired, "spec.contracts.ui", "declaration is required for UI registration")
+	}
+	if err := extensionv1.ValidateDeclaration(contracts, false, true, true); err != nil {
+		return nil, err
 	}
 	supported := false
 	for _, id := range p.uiHostAPIs {

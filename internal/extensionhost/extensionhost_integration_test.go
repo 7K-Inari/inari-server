@@ -63,6 +63,7 @@ func TestExtensionRegistryLifecycle(t *testing.T) {
 
 	e, _, err := svc.Register(ctx, "user-1", extensionhost.RegisterInput{
 		OrgID: "org:1", Name: "argocd", Version: "0.1.0", Endpoint: "http://127.0.0.1:9001",
+		Manifest: validBackendManifest(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +115,7 @@ func TestUiExtensionRegistryLifecycle(t *testing.T) {
 	e, err := svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 		OrgID: "org:1", Name: "cards", Version: "0.1.0",
 		RemoteEntry: "https://example.com/remoteEntry.js",
+		Contracts:   validUIContracts(),
 		Slots:       []types.UiSlotDescriptor{{Kind: types.UiSlotCatalogCard, Name: "cost-badge"}},
 	})
 	if err != nil {
@@ -138,6 +140,7 @@ func TestUiExtensionRegistryLifecycle(t *testing.T) {
 	e2, err := svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 		OrgID: "org:1", Name: "cards", Version: "0.2.0",
 		RemoteEntryOci: "ghcr.io/7k-inari/cards-ui:0.2.0",
+		Contracts:      validUIContracts(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +163,7 @@ func TestUiExtensionRegistryLifecycle(t *testing.T) {
 	e3, err := svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 		OrgID: "org:1", Name: "cards", Version: "0.2.1",
 		RemoteEntryOci: "ghcr.io/7k-inari/cards-ui:0.2.1", Enabled: &disabled,
+		Contracts: validUIContracts(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +174,7 @@ func TestUiExtensionRegistryLifecycle(t *testing.T) {
 	e4, err := svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 		OrgID: "org:1", Name: "cards", Version: "0.2.2",
 		RemoteEntryOci: "ghcr.io/7k-inari/cards-ui:0.2.2",
+		Contracts:      validUIContracts(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +186,7 @@ func TestUiExtensionRegistryLifecycle(t *testing.T) {
 	// Paired backend: UI registration on a backend row keeps the row.
 	b, _, err := svc.Register(ctx, "user-1", extensionhost.RegisterInput{
 		OrgID: "org:1", Name: "argocd", Version: "0.1.0", Endpoint: "http://127.0.0.1:9001",
+		Manifest: validBackendManifest(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -188,6 +194,7 @@ func TestUiExtensionRegistryLifecycle(t *testing.T) {
 	if _, err := svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 		OrgID: "org:1", Name: "argocd", Version: "0.1.0",
 		RemoteEntry: "https://example.com/argocd/remoteEntry.js",
+		Contracts:   validUIContracts(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -350,9 +357,25 @@ func TestUiExtensionHTTPRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("register requires declaration", func(t *testing.T) {
+		res := do(t, http.MethodPost, base, "good",
+			`{"name":"cards","version":"0.1.0","remoteEntry":"`+upstream.URL+`"}`)
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("register without declaration status = %d body = %s", res.StatusCode, body)
+		}
+		if got := res.Header.Get("Deprecation"); got != "" {
+			t.Fatalf("Deprecation = %q, want no optional-phase header", got)
+		}
+		if got := res.Header.Get("Warning"); got != "" {
+			t.Fatalf("Warning = %q, want no optional-phase header", got)
+		}
+	})
+
 	t.Run("register list serve unregister", func(t *testing.T) {
 		res := do(t, http.MethodPost, base, "good",
-			`{"name":"cards","version":"0.1.0","remoteEntry":"`+upstream.URL+`","slots":[{"kind":"catalog-card","name":"cost-badge"}]}`)
+			`{"name":"cards","version":"0.1.0","remoteEntry":"`+upstream.URL+`","contracts":{"ui":{"sdk":">=0.1.8 <2.0.0","hostApi":"inari.ui.v1"}},"slots":[{"kind":"catalog-card","name":"cost-badge"}]}`)
 		body, _ := io.ReadAll(res.Body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusOK {
@@ -408,11 +431,13 @@ func TestUiExtensionHTTPRoutes(t *testing.T) {
 		ctx := context.Background()
 		if _, err := svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 			OrgID: "org:1", Name: "allowed-ext", Version: "1", RemoteEntry: "https://example.com/a.js",
+			Contracts: validUIContracts(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 			OrgID: "org:1", Name: "denied-ext", Version: "1", RemoteEntry: "https://example.com/b.js",
+			Contracts: validUIContracts(),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -486,6 +511,7 @@ func TestExtensionIdentityLifecycle(t *testing.T) {
 
 	e, creds, err := svc.Register(ctx, "user-1", extensionhost.RegisterInput{
 		OrgID: "org:1", Name: "argocd", Version: "0.1.0", Endpoint: "http://127.0.0.1:9001",
+		Manifest: validBackendManifest(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -527,7 +553,7 @@ func TestExtensionIdentityLifecycle(t *testing.T) {
 func TestExtensionRegisterWithoutIdentityManager(t *testing.T) {
 	svc := itService(t)
 	_, creds, err := svc.Register(context.Background(), "user-1", extensionhost.RegisterInput{
-		OrgID: "org:1", Name: "argocd", Version: "0.1.0",
+		OrgID: "org:1", Name: "argocd", Version: "0.1.0", Manifest: validBackendManifest(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -547,7 +573,7 @@ func TestExtensionRegisterDuplicateConflict(t *testing.T) {
 	svc.WithExtensionClientManager(clients, "inari-extension-gateway")
 	ctx := context.Background()
 
-	in := extensionhost.RegisterInput{OrgID: "org:1", Name: "argocd", Version: "0.1.0"}
+	in := extensionhost.RegisterInput{OrgID: "org:1", Name: "argocd", Version: "0.1.0", Manifest: validBackendManifest()}
 	if _, _, err := svc.Register(ctx, "user-1", in); err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +598,7 @@ func TestExtensionRegisterRollbackDisablesClient(t *testing.T) {
 	svc.WithExtensionClientManager(clients, "inari-extension-gateway")
 
 	_, _, err := svc.Register(context.Background(), "user-1", extensionhost.RegisterInput{
-		OrgID: "org:ghost", Name: "argocd", Version: "0.1.0",
+		OrgID: "org:ghost", Name: "argocd", Version: "0.1.0", Manifest: validBackendManifest(),
 	})
 	if err == nil || errors.Is(err, extensionhost.ErrConflict) {
 		t.Fatalf("err = %v, want FK failure", err)
@@ -614,7 +640,7 @@ func TestExtensionConcurrentRegisterKeepsWinnerClient(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			_, _, errs[i] = svc.Register(ctx, "user-1", extensionhost.RegisterInput{
-				OrgID: "org:1", Name: "argocd", Version: "0.1.0",
+				OrgID: "org:1", Name: "argocd", Version: "0.1.0", Manifest: validBackendManifest(),
 			})
 		}(i)
 	}

@@ -83,10 +83,9 @@ type Deps struct {
 	AllowedAPIBases []string
 	RemoteEntries   *extensionhost.RemoteEntryFetcher
 
-	SupportedPluginContracts   []string
-	SupportedUIHostAPIs        []string
-	ExtensionContractsRequired bool
-	ServerVersion              string
+	SupportedPluginContracts []string
+	SupportedUIHostAPIs      []string
+	ServerVersion            string
 
 	// PlatformAdminGroup is the Keycloak realm group backing the platform
 	// admins API (config INARI_PLATFORM_ADMIN_GROUP).
@@ -166,7 +165,7 @@ func Register(api huma.API, d Deps) {
 	extensionhost.NewHandler(d.Extensions, d.Tenancy, d.Authz).
 		WithRemoteEntryFetcher(d.RemoteEntries).
 		WithSessionStore(d.ExtensionSessions).RegisterRoutes(api)
-	contractPolicy, err := extensionhost.NewContractPolicy(d.SupportedPluginContracts, d.SupportedUIHostAPIs, d.ExtensionContractsRequired)
+	contractPolicy, err := extensionhost.NewContractPolicy(d.SupportedPluginContracts, d.SupportedUIHostAPIs)
 	if err != nil {
 		contractPolicy = extensionhost.DefaultContractPolicy()
 	}

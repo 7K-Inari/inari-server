@@ -126,12 +126,11 @@ type Config struct {
 	// ext-<name> client with this audience may invoke actions. The interim
 	// shared INARI_EXTENSION_GATEWAY_TOKEN was removed (issue #75).
 	ExtensionGatewayAudience string
-	// Supported extension contract sets and declaration enforcement policy.
-	SupportedPluginContracts   []string
-	SupportedUIHostAPIs        []string
-	ExtensionContractsRequired bool
-	ServerVersion              string
-	ESOSecretStore             string
+	// Supported extension contract sets; declarations are always required.
+	SupportedPluginContracts []string
+	SupportedUIHostAPIs      []string
+	ServerVersion            string
+	ESOSecretStore           string
 	// ESOSecretNamespace overrides the namespace the agent-gateway handshake
 	// advertises for the ESO-delivered OIDC client secret (plan §5.3).
 	// Empty keeps the agentgateway default (inari-system) — correct for real
@@ -525,7 +524,6 @@ func LoadForComponent(component db.Component) (*Config, error) {
 		ExtensionGatewayAudience:   env("INARI_EXTENSION_GATEWAY_AUDIENCE", "inari-extension-gateway"),
 		SupportedPluginContracts:   listEnv("INARI_SUPPORTED_PLUGIN_CONTRACTS", []string{extensionv1.BackendContractV1}),
 		SupportedUIHostAPIs:        listEnv("INARI_SUPPORTED_UI_HOST_APIS", []string{extensionv1.UIHostAPIV1}),
-		ExtensionContractsRequired: boolEnv("INARI_EXTENSION_CONTRACTS_REQUIRED", false),
 		ServerVersion:              env("INARI_SERVER_VERSION", buildinfo.Version),
 		ESOSecretStore:             env("INARI_ESO_SECRET_STORE", "inari-platform"),
 		ESOSecretNamespace:         env("INARI_ESO_SECRET_NAMESPACE", ""),

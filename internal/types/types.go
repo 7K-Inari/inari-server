@@ -436,29 +436,32 @@ func (p ApprovalPolicy) Valid() bool {
 	return false
 }
 
-// ApprovalThreshold escalates the effective approval policy when a numeric
-// condition (e.g. estimated cost) exceeds Gt.
+// ApprovalThreshold stores a numeric condition (e.g. estimated cost) and the
+// policy to apply above Gt. Runtime threshold evaluation is not yet wired.
 type ApprovalThreshold struct {
 	Kind   string         `json:"kind"` // e.g. "cost"
 	Gt     float64        `json:"gt"`
 	Policy ApprovalPolicy `json:"policy"`
 }
 
-// ApproverGroup names a set of subjects eligible to approve under the
-// group-scoped policies.
+// ApproverGroup stores a named set of subject identifiers. Runtime approver
+// group resolution is not yet wired.
 type ApproverGroup struct {
 	Name     string   `json:"name"`
 	Subjects []string `json:"subjects"`
 }
 
-// AutoApproveRule exempts matching actions from approval entirely.
+// AutoApproveRule stores a kind/item-ID match rule. Runtime auto-approval
+// evaluation is not yet wired.
 type AutoApproveRule struct {
 	Kind    string   `json:"kind"` // e.g. "catalog_item"
 	ItemIDs []string `json:"itemIds"`
 }
 
-// ApprovalConfig is the per-org approval policy (Settings design §2),
-// persisted as a JSONB blob and consumed by the approvals lifecycle.
+// ApprovalConfig is the per-org approval settings record (Settings design §2),
+// persisted as a JSONB blob. Defaults apply only without a stored row, and an
+// update replaces the whole record. Runtime Gate currently uses the catalog
+// item policy and service TTL rather than these stored fields.
 type ApprovalConfig struct {
 	DefaultPolicy  ApprovalPolicy      `json:"defaultPolicy"`
 	ApprovalTTL    string              `json:"approvalTtl"` // Go duration string

@@ -1,7 +1,9 @@
 // Per-org approval policy config (Settings design §2): a JSONB blob per
-// org, merged over built-in defaults at read time. Consumed by the
-// approvals lifecycle as an override layer — evaluation wiring is a
-// follow-up pending the policy-service contract (M3).
+// org. Built-in defaults apply only when no row exists; a stored config is
+// returned wholesale and PUT replaces it rather than merging fields. The
+// config REST API persists and audits this record, but runtime Gate currently
+// uses the catalog item policy and service TTL. Runtime evaluation wiring is
+// a separate follow-up pending the policy-service contract (M3).
 package approvals
 
 import (

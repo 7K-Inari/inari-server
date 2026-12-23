@@ -22,6 +22,7 @@ func seedSessionStore(t *testing.T) (*extensionhost.PgSessionStore, *db.DB) {
 	svc := extensionhost.NewService(database, extensionhost.NewStore(), audit.NewStore())
 	if _, _, err := svc.Register(context.Background(), "user-1", extensionhost.RegisterInput{
 		OrgID: "org:1", Name: "argocd", Version: "0.1.0", Endpoint: "http://127.0.0.1:9001",
+		Manifest: validBackendManifest(),
 	}); err != nil {
 		t.Fatal(err)
 	}

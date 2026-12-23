@@ -12,6 +12,14 @@ import (
 	"github.com/7K-Inari/inari-server/internal/extensionhost"
 )
 
+func validBackendManifest() json.RawMessage {
+	return json.RawMessage(`{"contracts":{"backend":["inari.plugin.v1"]}}`)
+}
+
+func validUIContracts() *extensionv1.Contracts {
+	return &extensionv1.Contracts{UI: &extensionv1.UIContract{SDK: ">=0.1.8 <2.0.0", HostAPI: extensionv1.UIHostAPIV1}}
+}
+
 func TestBackendContractRegistrationPersistsAndRejectsUnsupported(t *testing.T) {
 	svc := itService(t)
 	ctx := context.Background()
@@ -38,7 +46,7 @@ func TestBackendContractRegistrationPersistsAndRejectsUnsupported(t *testing.T) 
 		t.Fatalf("rejected registration mutated registry: %+v", list)
 	}
 
-	policy, err := extensionhost.NewContractPolicy([]string{extensionv1.BackendContractV1}, []string{extensionv1.UIHostAPIV1}, true)
+	policy, err := extensionhost.NewContractPolicy([]string{extensionv1.BackendContractV1}, []string{extensionv1.UIHostAPIV1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +85,15 @@ func TestUIContractsPersistAndPreserveBackendHalf(t *testing.T) {
 	_, err = svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 		OrgID: "org:1", Name: "paired", Version: "1.0.1", RemoteEntry: "https://example.com/remote.js",
 	})
-	if err != nil {
-		t.Fatalf("optional UI update erased/failed declaration: %v", err)
+	var requiredErr *extensionv1.ContractError
+	if !errors.As(err, &requiredErr) || requiredErr.Code != extensionv1.CodeContractRequired {
+		t.Fatalf("missing UI declaration error = %#v, want contract_required", err)
 	}
+	got, err = svc.GetUi(ctx, "org:1", "paired")
+	if err != nil || got.Version != "1.0.0" || got.Contracts == nil || got.Contracts.UI == nil {
+		t.Fatalf("rejected UI update changed stored registration: %#v, %v", got, err)
+	}
+
 	_, err = svc.RegisterUi(ctx, "user-1", extensionhost.RegisterUiInput{
 		OrgID: "org:1", Name: "unsupported-ui", Version: "1.0.0", RemoteEntry: "https://example.com/remote.js",
 		Contracts: &extensionv1.Contracts{UI: &extensionv1.UIContract{SDK: "^0.1.8", HostAPI: "inari.ui.v2"}},

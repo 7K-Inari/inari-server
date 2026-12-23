@@ -28,7 +28,7 @@ func TestVerifyHandshakeWithPolicySkew(t *testing.T) {
 		t.Fatalf("error lost ErrProtocolVersion: %v", err)
 	}
 
-	policy, err := NewContractPolicy([]string{"inari.plugin.v1", "inari.plugin.v2"}, []string{extensionv1.UIHostAPIV1}, false)
+	policy, err := NewContractPolicy([]string{"inari.plugin.v1", "inari.plugin.v2"}, []string{extensionv1.UIHostAPIV1})
 	if err != nil {
 		t.Fatal(err)
 	}

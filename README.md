@@ -29,6 +29,12 @@ make docker
 make export-openapi
 ```
 
+## Extension declarations and canonical REST
+
+Backend registration requires `spec.contracts.backend` with at least one supported `inari.plugin.v*` contract ID. UI registration requires `contracts.ui` with a supported host API and valid SDK SemVer range. Missing declarations fail with 422 `contract_required`; malformed and unsupported declarations remain distinct. Registration-time checks do not replace the runtime plugin handshake or support-set verification.
+
+The canonical REST surface uses `/templates/{name}/runs` and `/scaffold-runs/{runId}`, plural `/identity/providers`, and `/audit-events` plus `/audit-events/export`. Legacy `/scaffolds`, singular `/identity/provider`, `/audit`, and `/audit/export` compatibility routes are removed. Contract packages are pinned from `inari-api`; post-reset evolution within existing packages is additive.
+
 ## Database baseline
 
 The v1 schema is initialized by the single migration `internal/db/migrations/0001_v1_schema.sql` and supports **empty databases only**. Startup rejects legacy, newer, or otherwise unrecognized goose/schema state before mutation and reports manual recreate-the-environment instructions. It never drops or rewrites an existing database. Recreating a disposable dev/staging database is an explicit operator action requiring backup and coordination; there is no automatic reset or pre-v1 upgrade path.

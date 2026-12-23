@@ -16,7 +16,6 @@ func TestMetaContractsNoAuthDeterministicResponse(t *testing.T) {
 	policy, err := NewContractPolicy(
 		[]string{"inari.plugin.v2", "inari.plugin.v1"},
 		[]string{"inari.ui.v2", "inari.ui.v1"},
-		false,
 	)
 	if err != nil {
 		t.Fatal(err)

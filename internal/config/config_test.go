@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -45,6 +46,12 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestExtensionContractRequiredSwitchRemoved(t *testing.T) {
+	if _, ok := reflect.TypeOf(Config{}).FieldByName("ExtensionContractsRequired"); ok {
+		t.Fatal("optional extension declaration switch must be removed")
+	}
+}
+
 func TestExtensionContractDefaultsAndOverrides(t *testing.T) {
 	c, err := Load()
 	if err != nil {
@@ -56,16 +63,12 @@ func TestExtensionContractDefaultsAndOverrides(t *testing.T) {
 	if len(c.SupportedUIHostAPIs) != 1 || c.SupportedUIHostAPIs[0] != "inari.ui.v1" {
 		t.Fatalf("SupportedUIHostAPIs = %v", c.SupportedUIHostAPIs)
 	}
-	if c.ExtensionContractsRequired {
-		t.Fatal("contracts must be optional during the initial deprecation phase")
-	}
 	if c.ServerVersion == "" {
 		t.Fatal("ServerVersion must not be empty")
 	}
 
 	t.Setenv("INARI_SUPPORTED_PLUGIN_CONTRACTS", "inari.plugin.v2, inari.plugin.v1")
 	t.Setenv("INARI_SUPPORTED_UI_HOST_APIS", "inari.ui.v2,inari.ui.v1")
-	t.Setenv("INARI_EXTENSION_CONTRACTS_REQUIRED", "true")
 	t.Setenv("INARI_SERVER_VERSION", "4.1.0-test")
 	c, err = Load()
 	if err != nil {
@@ -74,8 +77,8 @@ func TestExtensionContractDefaultsAndOverrides(t *testing.T) {
 	if len(c.SupportedPluginContracts) != 2 || c.SupportedPluginContracts[0] != "inari.plugin.v1" || c.SupportedPluginContracts[1] != "inari.plugin.v2" {
 		t.Fatalf("override plugin contracts = %v", c.SupportedPluginContracts)
 	}
-	if len(c.SupportedUIHostAPIs) != 2 || !c.ExtensionContractsRequired || c.ServerVersion != "4.1.0-test" {
-		t.Fatalf("override UI/required/version = %v %v %q", c.SupportedUIHostAPIs, c.ExtensionContractsRequired, c.ServerVersion)
+	if len(c.SupportedUIHostAPIs) != 2 || c.ServerVersion != "4.1.0-test" {
+		t.Fatalf("override UI/version = %v %q", c.SupportedUIHostAPIs, c.ServerVersion)
 	}
 }
 

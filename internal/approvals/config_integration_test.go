@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -111,15 +112,22 @@ func TestUpdateApprovalConfigRoundTrip(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 
-	put := map[string]any{
-		"config": map[string]any{
-			"defaultPolicy":  "peer",
-			"approvalTtl":    "48h",
-			"thresholds":     []any{map[string]any{"kind": "cost", "gt": 1000, "policy": "platform-admin"}},
-			"approverGroups": []any{map[string]any{"name": "sre", "subjects": []any{"user:a"}}},
-			"autoApprove":    []any{map[string]any{"kind": "catalog_item", "itemIds": []any{"item-1"}}},
+	config := types.ApprovalConfig{
+		DefaultPolicy: types.ApprovalPolicyPeer,
+		ApprovalTTL:   "48h",
+		Thresholds: []types.ApprovalThreshold{
+			{Kind: "cost", Gt: 1000, Policy: types.ApprovalPolicyPlatformAdmin},
+		},
+		ApproverGroups: []types.ApproverGroup{
+			{Name: "sre", Subjects: []string{"user:a", "user:b"}},
+		},
+		AutoApprove: []types.AutoApproveRule{
+			{Kind: "catalog_item", ItemIDs: []string{"item-1", "item-2"}},
 		},
 	}
+	put := struct {
+		Config types.ApprovalConfig `json:"config"`
+	}{Config: config}
 	code, body := itPut(t, srv, "/api/v1/tenants/acme/approval-config", "good", put)
 	if code != http.StatusOK {
 		t.Fatalf("PUT: %d %s", code, body)
@@ -128,21 +136,18 @@ func TestUpdateApprovalConfigRoundTrip(t *testing.T) {
 	if rec.UpdatedAt == nil {
 		t.Error("PUT response updatedAt must be set")
 	}
-	if rec.Config.DefaultPolicy != types.ApprovalPolicyPeer || rec.Config.ApprovalTTL != "48h" {
-		t.Errorf("PUT response config = %+v", rec.Config)
-	}
-	if len(rec.Config.Thresholds) != 1 || rec.Config.Thresholds[0].Policy != types.ApprovalPolicyPlatformAdmin {
-		t.Errorf("thresholds = %+v", rec.Config.Thresholds)
+	if !reflect.DeepEqual(rec.Config, config) {
+		t.Errorf("PUT response config = %+v, want exact canonical config %+v", rec.Config, config)
 	}
 
-	// GET round-trip returns the stored config.
+	// GET round-trip returns every stored field without UI-model translation.
 	code, body = itReq(t, srv, "/api/v1/tenants/acme/approval-config", "good")
 	if code != http.StatusOK {
 		t.Fatalf("GET after PUT: %d %s", code, body)
 	}
 	got := decodeConfig(t, body)
-	if got.Config.DefaultPolicy != types.ApprovalPolicyPeer || got.UpdatedAt == nil {
-		t.Errorf("GET after PUT = %+v", got)
+	if !reflect.DeepEqual(got.Config, config) || got.UpdatedAt == nil {
+		t.Errorf("GET after PUT = %+v, want %+v with updatedAt", got, config)
 	}
 
 	// Audit row: approvals.config.updated with before (defaults) / after.
@@ -177,26 +182,45 @@ func TestUpdateApprovalConfigRoundTrip(t *testing.T) {
 		t.Fatalf("outbox row: %v", err)
 	}
 
-	// Second PUT: before reflects the first stored config.
-	put["config"].(map[string]any)["defaultPolicy"] = "platform-admin"
+	// Second PUT replaces rather than merges the record. Omitted optional
+	// arrays clear their previous contents, and audit before/after is exact.
+	before := rec.Config
+	config.DefaultPolicy = types.ApprovalPolicyPlatformAdmin
+	config.ApprovalTTL = "24h"
+	config.Thresholds = nil
+	config.ApproverGroups = nil
+	config.AutoApprove = nil
+	put.Config = config
 	code, body = itPut(t, srv, "/api/v1/tenants/acme/approval-config", "good", put)
 	if code != http.StatusOK {
 		t.Fatalf("second PUT: %d %s", code, body)
 	}
+	rec = decodeConfig(t, body)
+	if !reflect.DeepEqual(rec.Config, config) {
+		t.Errorf("replacement PUT config = %+v, want %+v", rec.Config, config)
+	}
+	code, body = itReq(t, srv, "/api/v1/tenants/acme/approval-config", "good")
+	if code != http.StatusOK {
+		t.Fatalf("GET after replacement: %d %s", code, body)
+	}
+	if got := decodeConfig(t, body); !reflect.DeepEqual(got.Config, config) {
+		t.Errorf("stored replacement = %+v, want %+v", got.Config, config)
+	}
 	err = database.Pool.QueryRow(ctx,
 		`SELECT payload FROM audit_events WHERE org_id = 'org:1' AND object_type = 'approval_config'
-		 ORDER BY created_at DESC LIMIT 1`).Scan(&payload)
+		 AND payload->'after'->>'approvalTtl' = '24h'`).Scan(&payload)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ap = types.ApprovalConfigPayload{}
 	if err := json.Unmarshal(payload, &ap); err != nil {
 		t.Fatal(err)
 	}
-	if ap.Before.DefaultPolicy != types.ApprovalPolicyPeer {
-		t.Errorf("second before = %q, want peer", ap.Before.DefaultPolicy)
+	if ap.Before == nil || !reflect.DeepEqual(*ap.Before, before) {
+		t.Errorf("second before = %+v, want %+v", ap.Before, before)
 	}
-	if ap.After.DefaultPolicy != types.ApprovalPolicyPlatformAdmin {
-		t.Errorf("second after = %q, want platform-admin", ap.After.DefaultPolicy)
+	if ap.After == nil || !reflect.DeepEqual(*ap.After, config) {
+		t.Errorf("second after = %+v, want %+v", ap.After, config)
 	}
 
 	// Invalid config is rejected with 422 and writes nothing.

@@ -280,6 +280,70 @@ func TestListCatalogDiscoveredMerge(t *testing.T) {
 	}
 }
 
+func TestOrgVisibilityCanonicalEnvelope(t *testing.T) {
+	srv, database := itServer(t)
+	defer srv.Close()
+	ctx := context.Background()
+	const item = "component:payments-api"
+	if _, err := database.Pool.Exec(ctx,
+		`INSERT INTO catalog_items (id, source, name, display_name)
+		 VALUES ($1, 'curated', 'payments-api', 'Payments API')`, item); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := itReq(t, srv, http.MethodGet, "/api/v1/tenants/acme/catalog-visibility", "viewer", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET visibility: %d %s", code, body)
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := envelope["rules"]; ok {
+		t.Error("canonical visibility response must not use the legacy UI rules envelope")
+	}
+	rawItems, ok := envelope["items"]
+	if !ok {
+		t.Fatal("canonical visibility response is missing items")
+	}
+	var entries []map[string]json.RawMessage
+	if err := json.Unmarshal(rawItems, &entries); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range entries {
+		if string(entry["itemId"]) != `"`+item+`"` {
+			continue
+		}
+		found = true
+		for _, field := range []string{"itemId", "name", "displayName", "visible", "orgHidden", "platformHidden"} {
+			if _, ok := entry[field]; !ok {
+				t.Errorf("visibility entry is missing canonical field %q", field)
+			}
+		}
+		for _, field := range []string{"itemName", "updatedBy", "updatedAt"} {
+			if _, ok := entry[field]; ok {
+				t.Errorf("visibility entry contains fabricated UI-only field %q", field)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("visibility items do not contain %q: %s", item, body)
+	}
+	if entry := visEntry(t, srv, "viewer", item); !entry.Visible || entry.OrgHidden || entry.PlatformHidden || entry.DisplayName != "Payments API" {
+		t.Errorf("default single-segment entry = %+v, want visible with display name", entry)
+	}
+
+	// Internal component/discovered identities stay in one encoded path segment.
+	if code, body := itReq(t, srv, http.MethodPut,
+		"/api/v1/tenants/acme/catalog-visibility/component%3Apayments-api", "admin", `{"visible":false}`); code != http.StatusNoContent {
+		t.Fatalf("single-segment hide: %d %s, want 204", code, body)
+	}
+	if entry := visEntry(t, srv, "viewer", item); entry.Visible || !entry.OrgHidden || entry.PlatformHidden {
+		t.Errorf("single-segment hidden entry = %+v, want org-hidden", entry)
+	}
+}
+
 func TestOrgVisibilityOverlay(t *testing.T) {
 	srv, database := itServer(t)
 	defer srv.Close()

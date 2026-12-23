@@ -361,7 +361,7 @@ func TestOrgVisibilityOverlay(t *testing.T) {
 	}
 
 	// Admin hides the item.
-	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusOK && code != http.StatusNoContent {
+	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusNoContent {
 		t.Fatalf("admin hide: %d %s", code, body)
 	}
 	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.OrgHidden || e.PlatformHidden {
@@ -386,7 +386,7 @@ func TestOrgVisibilityOverlay(t *testing.T) {
 	}
 
 	// Re-showing restores effective visibility.
-	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusOK && code != http.StatusNoContent {
+	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusNoContent {
 		t.Fatalf("admin show: %d %s", code, body)
 	}
 	if e := visEntry(t, srv, "viewer", item); !e.Visible {
@@ -403,22 +403,68 @@ func TestOrgVisibilityOverlay(t *testing.T) {
 		`INSERT INTO catalog_visibility (item_id, org_id, cluster_id) VALUES ($1,'org:other','*')`, item); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusOK && code != http.StatusNoContent {
+	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusNoContent {
 		t.Fatalf("admin show platform-hidden: %d %s", code, body)
 	}
 	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.PlatformHidden || e.OrgHidden {
 		t.Errorf("platform-hidden entry = %+v, want hidden by platform only", e)
 	}
 
-	// Error ladder: outsider, unknown org, unknown item.
-	if code, _ := itReq(t, srv, "GET", "/api/v1/tenants/acme/catalog-visibility", "outsider", ""); code != http.StatusForbidden {
+	// Both reasons are independent. Clearing the org overlay still cannot
+	// unhide an item hidden by platform rules.
+	if code, body := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusNoContent {
+		t.Fatalf("admin hide both-hidden: %d %s, want 204", code, body)
+	}
+	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.PlatformHidden || !e.OrgHidden {
+		t.Errorf("both-hidden entry = %+v, want hidden by platform and org", e)
+	}
+	if code, body := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusNoContent {
+		t.Fatalf("admin clear org overlay: %d %s, want 204", code, body)
+	}
+	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.PlatformHidden || e.OrgHidden {
+		t.Errorf("after clearing org overlay = %+v, want platform-hidden only", e)
+	}
+
+	// Error ladder: outsider, unauthenticated, malformed, unknown org/item.
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/acme/catalog-visibility", "outsider", ""); code != http.StatusForbidden {
 		t.Errorf("outsider GET: got %d, want 403", code)
 	}
-	if code, _ := itReq(t, srv, "GET", "/api/v1/tenants/acme/catalog-visibility", "", ""); code != http.StatusUnauthorized {
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "outsider", `{"visible":false}`); code != http.StatusForbidden {
+		t.Errorf("outsider PUT: got %d, want 403", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/acme/catalog-visibility", "", ""); code != http.StatusUnauthorized {
 		t.Errorf("no token GET: got %d, want 401", code)
 	}
-	if code, _ := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/core/nope", "admin", `{"visible":false}`); code != http.StatusNotFound {
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "", `{"visible":false}`); code != http.StatusUnauthorized {
+		t.Errorf("no token PUT: got %d, want 401", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":"false"}`); code != http.StatusUnprocessableEntity {
+		t.Errorf("malformed PUT: got %d, want 422", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/other/catalog-visibility", "outsider", ""); code != http.StatusNotFound {
+		t.Errorf("unknown org GET: got %d, want 404", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/other/catalog-visibility/"+item, "outsider", `{"visible":false}`); code != http.StatusNotFound {
+		t.Errorf("unknown org PUT: got %d, want 404", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/core/nope", "admin", `{"visible":false}`); code != http.StatusNotFound {
 		t.Errorf("unknown item PUT: got %d, want 404", code)
+	}
+
+	// A member of acme cannot read or mutate another tenant's overlay.
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/other/catalog-visibility", "admin", ""); code != http.StatusForbidden {
+		t.Errorf("cross-tenant GET: got %d, want 403", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/other/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusForbidden {
+		t.Errorf("cross-tenant PUT: got %d, want 403", code)
+	}
+	var otherOverlayRows int
+	if err := database.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM catalog_org_visibility WHERE org_id = 'org:other' AND item_id = $1`, item).Scan(&otherOverlayRows); err != nil {
+		t.Fatal(err)
+	}
+	if otherOverlayRows != 0 {
+		t.Errorf("cross-tenant denial wrote %d overlay rows", otherOverlayRows)
 	}
 }
 

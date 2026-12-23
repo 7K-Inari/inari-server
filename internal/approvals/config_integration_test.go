@@ -51,7 +51,7 @@ func decodeConfig(t *testing.T, body string) types.ApprovalConfigRecord {
 // TestGetApprovalConfigDefaults covers GET with no stored row: effective
 // defaults with null updatedAt, plus the auth matrix.
 func TestGetApprovalConfigDefaults(t *testing.T) {
-	srv, _ := itServer(t, allowAll())
+	srv, database := itServer(t, allowAll())
 	defer srv.Close()
 
 	code, body := itReq(t, srv, "/api/v1/tenants/acme/approval-config", "good")
@@ -70,6 +70,24 @@ func TestGetApprovalConfigDefaults(t *testing.T) {
 	}
 	if rec.Config.ApprovalTTL != DefaultTTL.String() {
 		t.Errorf("approvalTtl = %q, want %q", rec.Config.ApprovalTTL, DefaultTTL.String())
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if raw, ok := envelope["updatedAt"]; !ok || string(raw) != "null" {
+		t.Errorf("default updatedAt = %s (present=%t), want explicit null", raw, ok)
+	}
+	if _, ok := envelope["updatedBy"]; ok {
+		t.Error("approval config must not fabricate an updatedBy response field")
+	}
+	var storedRows int
+	if err := database.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM approval_config WHERE org_id = 'org:1'`).Scan(&storedRows); err != nil {
+		t.Fatal(err)
+	}
+	if storedRows != 0 {
+		t.Errorf("GET defaults persisted %d rows, want no mutation", storedRows)
 	}
 
 	// Auth matrix: non-member and denied authorizer are forbidden; no token 401.

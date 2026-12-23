@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -335,6 +336,11 @@ func TestExportCanonicalApprovalAndVisibilityContracts(t *testing.T) {
 		[]string{"defaultPolicy", "approvalTtl", "thresholds", "approverGroups", "autoApprove"},
 		[]string{"defaultPolicy", "approvalTtl"},
 		[]string{"action", "approvalsRequired", "autoApproveRules", "orgId", "updatedBy", "updatedAt"})
+	for _, property := range []string{"thresholds", "approverGroups", "autoApprove"} {
+		if slices.Contains(approval.Required, property) {
+			t.Errorf("ApprovalConfig property %q must remain optional", property)
+		}
+	}
 	if approval.Properties["thresholds"].Items.Ref != "#/components/schemas/ApprovalThreshold" {
 		t.Errorf("approval thresholds must use ApprovalThreshold, got %+v", approval.Properties["thresholds"].Items)
 	}
@@ -366,7 +372,7 @@ func TestExportCanonicalApprovalAndVisibilityContracts(t *testing.T) {
 	}
 	input := requestBodySchema(t, api, http.MethodPut, approvalPath)
 	assertContract(t, "UpdateConfigInputBody", []string{"config"}, []string{"config"},
-		[]string{"defaultPolicy", "approvalTtl", "thresholds", "approverGroups", "autoApproveRules", "updatedBy"})
+		[]string{"defaultPolicy", "approvalTtl", "thresholds", "approverGroups", "autoApprove", "autoApproveRules", "orgId", "updatedBy", "updatedAt"})
 	if input.Properties["config"].Ref != "#/components/schemas/ApprovalConfig" {
 		t.Errorf("approval PUT config = %+v, want nested ApprovalConfig", input.Properties["config"])
 	}

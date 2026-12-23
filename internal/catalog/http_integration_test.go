@@ -280,6 +280,70 @@ func TestListCatalogDiscoveredMerge(t *testing.T) {
 	}
 }
 
+func TestOrgVisibilityCanonicalEnvelope(t *testing.T) {
+	srv, database := itServer(t)
+	defer srv.Close()
+	ctx := context.Background()
+	const item = "component:payments-api"
+	if _, err := database.Pool.Exec(ctx,
+		`INSERT INTO catalog_items (id, source, name, display_name)
+		 VALUES ($1, 'curated', 'payments-api', 'Payments API')`, item); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := itReq(t, srv, http.MethodGet, "/api/v1/tenants/acme/catalog-visibility", "viewer", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET visibility: %d %s", code, body)
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := envelope["rules"]; ok {
+		t.Error("canonical visibility response must not use the legacy UI rules envelope")
+	}
+	rawItems, ok := envelope["items"]
+	if !ok {
+		t.Fatal("canonical visibility response is missing items")
+	}
+	var entries []map[string]json.RawMessage
+	if err := json.Unmarshal(rawItems, &entries); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range entries {
+		if string(entry["itemId"]) != `"`+item+`"` {
+			continue
+		}
+		found = true
+		for _, field := range []string{"itemId", "name", "displayName", "visible", "orgHidden", "platformHidden"} {
+			if _, ok := entry[field]; !ok {
+				t.Errorf("visibility entry is missing canonical field %q", field)
+			}
+		}
+		for _, field := range []string{"itemName", "updatedBy", "updatedAt"} {
+			if _, ok := entry[field]; ok {
+				t.Errorf("visibility entry contains fabricated UI-only field %q", field)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("visibility items do not contain %q: %s", item, body)
+	}
+	if entry := visEntry(t, srv, "viewer", item); !entry.Visible || entry.OrgHidden || entry.PlatformHidden || entry.DisplayName != "Payments API" {
+		t.Errorf("default single-segment entry = %+v, want visible with display name", entry)
+	}
+
+	// Internal component/discovered identities stay in one encoded path segment.
+	if code, body := itReq(t, srv, http.MethodPut,
+		"/api/v1/tenants/acme/catalog-visibility/component%3Apayments-api", "admin", `{"visible":false}`); code != http.StatusNoContent {
+		t.Fatalf("single-segment hide: %d %s, want 204", code, body)
+	}
+	if entry := visEntry(t, srv, "viewer", item); entry.Visible || !entry.OrgHidden || entry.PlatformHidden {
+		t.Errorf("single-segment hidden entry = %+v, want org-hidden", entry)
+	}
+}
+
 func TestOrgVisibilityOverlay(t *testing.T) {
 	srv, database := itServer(t)
 	defer srv.Close()
@@ -297,7 +361,7 @@ func TestOrgVisibilityOverlay(t *testing.T) {
 	}
 
 	// Admin hides the item.
-	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusOK && code != http.StatusNoContent {
+	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusNoContent {
 		t.Fatalf("admin hide: %d %s", code, body)
 	}
 	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.OrgHidden || e.PlatformHidden {
@@ -322,7 +386,7 @@ func TestOrgVisibilityOverlay(t *testing.T) {
 	}
 
 	// Re-showing restores effective visibility.
-	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusOK && code != http.StatusNoContent {
+	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusNoContent {
 		t.Fatalf("admin show: %d %s", code, body)
 	}
 	if e := visEntry(t, srv, "viewer", item); !e.Visible {
@@ -339,22 +403,68 @@ func TestOrgVisibilityOverlay(t *testing.T) {
 		`INSERT INTO catalog_visibility (item_id, org_id, cluster_id) VALUES ($1,'org:other','*')`, item); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusOK && code != http.StatusNoContent {
+	if code, body := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusNoContent {
 		t.Fatalf("admin show platform-hidden: %d %s", code, body)
 	}
 	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.PlatformHidden || e.OrgHidden {
 		t.Errorf("platform-hidden entry = %+v, want hidden by platform only", e)
 	}
 
-	// Error ladder: outsider, unknown org, unknown item.
-	if code, _ := itReq(t, srv, "GET", "/api/v1/tenants/acme/catalog-visibility", "outsider", ""); code != http.StatusForbidden {
+	// Both reasons are independent. Clearing the org overlay still cannot
+	// unhide an item hidden by platform rules.
+	if code, body := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusNoContent {
+		t.Fatalf("admin hide both-hidden: %d %s, want 204", code, body)
+	}
+	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.PlatformHidden || !e.OrgHidden {
+		t.Errorf("both-hidden entry = %+v, want hidden by platform and org", e)
+	}
+	if code, body := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":true}`); code != http.StatusNoContent {
+		t.Fatalf("admin clear org overlay: %d %s, want 204", code, body)
+	}
+	if e := visEntry(t, srv, "viewer", item); e.Visible || !e.PlatformHidden || e.OrgHidden {
+		t.Errorf("after clearing org overlay = %+v, want platform-hidden only", e)
+	}
+
+	// Error ladder: outsider, unauthenticated, malformed, unknown org/item.
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/acme/catalog-visibility", "outsider", ""); code != http.StatusForbidden {
 		t.Errorf("outsider GET: got %d, want 403", code)
 	}
-	if code, _ := itReq(t, srv, "GET", "/api/v1/tenants/acme/catalog-visibility", "", ""); code != http.StatusUnauthorized {
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "outsider", `{"visible":false}`); code != http.StatusForbidden {
+		t.Errorf("outsider PUT: got %d, want 403", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/acme/catalog-visibility", "", ""); code != http.StatusUnauthorized {
 		t.Errorf("no token GET: got %d, want 401", code)
 	}
-	if code, _ := itReq(t, srv, "PUT", "/api/v1/tenants/acme/catalog-visibility/core/nope", "admin", `{"visible":false}`); code != http.StatusNotFound {
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "", `{"visible":false}`); code != http.StatusUnauthorized {
+		t.Errorf("no token PUT: got %d, want 401", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/"+item, "admin", `{"visible":"false"}`); code != http.StatusUnprocessableEntity {
+		t.Errorf("malformed PUT: got %d, want 422", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/other/catalog-visibility", "outsider", ""); code != http.StatusNotFound {
+		t.Errorf("unknown org GET: got %d, want 404", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/other/catalog-visibility/"+item, "outsider", `{"visible":false}`); code != http.StatusNotFound {
+		t.Errorf("unknown org PUT: got %d, want 404", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/catalog-visibility/core/nope", "admin", `{"visible":false}`); code != http.StatusNotFound {
 		t.Errorf("unknown item PUT: got %d, want 404", code)
+	}
+
+	// A member of acme cannot read or mutate another tenant's overlay.
+	if code, _ := itReq(t, srv, http.MethodGet, "/api/v1/tenants/other/catalog-visibility", "admin", ""); code != http.StatusForbidden {
+		t.Errorf("cross-tenant GET: got %d, want 403", code)
+	}
+	if code, _ := itReq(t, srv, http.MethodPut, "/api/v1/tenants/other/catalog-visibility/"+item, "admin", `{"visible":false}`); code != http.StatusForbidden {
+		t.Errorf("cross-tenant PUT: got %d, want 403", code)
+	}
+	var otherOverlayRows int
+	if err := database.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM catalog_org_visibility WHERE org_id = 'org:other' AND item_id = $1`, item).Scan(&otherOverlayRows); err != nil {
+		t.Fatal(err)
+	}
+	if otherOverlayRows != 0 {
+		t.Errorf("cross-tenant denial wrote %d overlay rows", otherOverlayRows)
 	}
 }
 

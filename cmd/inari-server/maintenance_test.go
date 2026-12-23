@@ -16,11 +16,11 @@ func TestParseMaintenance(t *testing.T) {
 		t.Fatalf("unknown command handled=%t err=%v", handled, err)
 	}
 
-	replay, handled, err := parseMaintenance([]string{"outbox", "replay", "--event-id", "42", "--event-id", "43", "--handler", "notifications,authz-tuple-writer", "--after", "2026-01-01T00:00:00Z", "--before", "2026-01-02T00:00:00Z", "--limit", "25"}, nil)
+	replay, handled, err := parseMaintenance([]string{"outbox", "replay", "--event-id", "42", "--event-id", "43", "--handler", "notifications,authz-tuple-writer", "--handler", "clusterdex-reconcile", "--after", "2026-01-01T00:00:00Z", "--before", "2026-01-02T00:00:00Z", "--limit", "25"}, nil)
 	if err != nil || !handled {
 		t.Fatalf("valid replay handled=%t err=%v", handled, err)
 	}
-	if replay.operation != "outbox-replay" || len(replay.replay.EventIDs) != 2 || len(replay.replay.Handlers) != 2 || replay.replay.Limit != 25 || replay.replay.After.IsZero() || replay.replay.Before.IsZero() {
+	if replay.operation != "outbox-replay" || len(replay.replay.EventIDs) != 2 || len(replay.replay.Handlers) != 3 || strings.Join(replay.replay.Handlers, ",") != "notifications,authz-tuple-writer,clusterdex-reconcile" || replay.replay.Limit != 25 || replay.replay.After.IsZero() || replay.replay.Before.IsZero() {
 		t.Fatalf("parsed replay = %+v", replay)
 	}
 

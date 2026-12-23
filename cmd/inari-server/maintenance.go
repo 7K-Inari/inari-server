@@ -191,10 +191,17 @@ func parseReplay(request *maintenanceRequest, args []string) error {
 	})
 	fs.StringVar(&request.replay.OrgID, "org-id", "", "organization ID selector")
 	fs.StringVar(&request.replay.EventType, "event-type", "", "event type selector")
-	var after, before, handlers string
+	var after, before string
 	fs.StringVar(&after, "after", "", "inclusive RFC3339 lower occurrence bound")
 	fs.StringVar(&before, "before", "", "inclusive RFC3339 upper occurrence bound")
-	fs.StringVar(&handlers, "handler", "", "comma-separated durable handler names")
+	fs.Func("handler", "comma-separated durable handler names; may be repeated", func(value string) error {
+		for _, handler := range strings.Split(value, ",") {
+			if handler = strings.TrimSpace(handler); handler != "" {
+				request.replay.Handlers = append(request.replay.Handlers, handler)
+			}
+		}
+		return nil
+	})
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return fmt.Errorf("maintenance: invalid replay arguments")
 	}
@@ -209,11 +216,6 @@ func parseReplay(request *maintenanceRequest, args []string) error {
 		request.replay.Before, err = time.Parse(time.RFC3339, before)
 		if err != nil {
 			return fmt.Errorf("maintenance: invalid --before: %w", err)
-		}
-	}
-	for _, handler := range strings.Split(handlers, ",") {
-		if strings.TrimSpace(handler) != "" {
-			request.replay.Handlers = append(request.replay.Handlers, strings.TrimSpace(handler))
 		}
 	}
 	if request.replay.Limit <= 0 || request.replay.Limit > 1000 {

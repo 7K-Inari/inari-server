@@ -791,9 +791,118 @@ func databaseBudgetFromEnv() db.DatabaseBudget {
 	return budget
 }
 
+var productionDurationEnvKeys = []string{
+	"INARI_CACHE_PEP_TTL",
+	"INARI_CACHE_FLAGS_TTL",
+	"INARI_KUBEPROXY_MAX_TUNNEL_LIFETIME",
+	"INARI_KUBEPROXY_OPEN_RESULT_TIMEOUT",
+	"INARI_SHUTDOWN_TIMEOUT",
+	"INARI_KEYCLOAK_INTENT_RECONCILE_INTERVAL",
+	"INARI_NON_OUTBOX_RETENTION_JITTER",
+	"INARI_NOTIFICATION_RETENTION_AGE",
+	"INARI_AUDIT_HOT_RETENTION_AGE",
+	"INARI_AUDIT_ARCHIVE_RETENTION_AGE",
+	"INARI_PLAN_LIMITS_CACHE_TTL",
+	"INARI_PLATFORM_GROUP_SYNC_INTERVAL",
+	"INARI_ORG_GROUP_SYNC_INTERVAL",
+	"INARI_OUTBOX_POLL_INTERVAL",
+	"INARI_OUTBOX_CLAIM_LEASE",
+	"INARI_OUTBOX_RETRY_MIN",
+	"INARI_OUTBOX_RETRY_MAX",
+	"INARI_OUTBOX_RETENTION_AGE",
+	"INARI_OUTBOX_RETENTION_INTERVAL",
+	"INARI_AUTHZ_INITIAL_RETRY_INTERVAL",
+	"INARI_LEADER_LEASE_TTL",
+	"INARI_CACHE_TENANT_TTL",
+	"INARI_REGISTRATION_TOKEN_TTL",
+	"INARI_CATALOG_SYNC_INTERVAL",
+	"INARI_TEMPLATE_SYNC_INTERVAL",
+	"INARI_GITHUB_INSTALL_CACHE_TTL",
+	"INARI_WEBHOOK_RECONCILE_INTERVAL",
+	"INARI_USERGIT_STATE_TTL",
+	"INARI_USERGIT_ACCESS_CACHE_SKEW",
+	"INARI_TZF_RECONCILE_INTERVAL",
+	"INARI_SCAFFOLD_RECONCILE_INTERVAL",
+	"INARI_SCAFFOLD_RUN_TTL",
+	"INARI_AGENT_SESSION_TTL",
+	"INARI_AGENT_SESSION_RENEW_INTERVAL",
+	"INARI_AGENT_SESSION_RENEW_JITTER",
+	"INARI_AGENT_LISTENER_RECONNECT_MAX",
+	"INARI_AGENT_COMMAND_RETRY_AFTER",
+	"INARI_AGENT_COMMAND_POLL_INTERVAL",
+	"INARI_AGENT_COMMAND_POLL_JITTER",
+	"INARI_AGENT_COMMAND_ACK_FALLBACK",
+	"INARI_AGENT_PING_INTERVAL",
+	"INARI_FLEET_ADVANCE_INTERVAL",
+	"INARI_DRIFT_SWEEP_INTERVAL",
+	"INARI_KUBEPROXY_HEARTBEAT_FRESHNESS",
+	"INARI_DB_POOL_MAX_LIFETIME",
+	"INARI_DB_POOL_MAX_LIFETIME_JITTER",
+	"INARI_DB_POOL_MAX_IDLE_TIME",
+	"INARI_DB_POOL_HEALTH_CHECK_PERIOD",
+	"INARI_DB_POOL_CONNECT_TIMEOUT",
+}
+
+var productionIntegerEnvKeys = []string{
+	"INARI_CACHE_MEMORY_MAX_ENTRIES",
+	"INARI_KUBEPROXY_CONN_BYTE_CAP",
+	"INARI_DB_CLUSTER_MAX_CONNECTIONS",
+	"INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS",
+	"INARI_NON_OUTBOX_RETENTION_BATCH",
+	"INARI_NON_OUTBOX_RETENTION_MAX_BATCHES",
+	"INARI_OUTBOX_WORKER_BATCH",
+	"INARI_OUTBOX_REPLAY_BATCH",
+	"INARI_OUTBOX_RETENTION_BATCH",
+	"INARI_OUTBOX_RETENTION_MAX_BATCHES",
+	"INARI_GITHUB_APP_ID",
+	"INARI_TZF_ACCOUNT_QUOTA",
+	"INARI_TZF_STEP_MAX_ATTEMPTS",
+	"INARI_SCAFFOLD_STEP_MAX_ATTEMPTS",
+	"INARI_AGENT_STREAM_MAX_RECV_BYTES",
+	"INARI_DB_POOL_MAX_CONNS",
+	"INARI_DB_POOL_MIN_CONNS",
+	"INARI_DB_SERVER_REPLICAS",
+	"INARI_DB_KUBEPROXY_REPLICAS",
+	"INARI_DB_MAINTENANCE_JOBS",
+	"INARI_DB_CONNECTION_HEADROOM",
+}
+
+// validateProductionScalarSyntax rejects malformed explicit production values
+// before the legacy development helpers can replace them with defaults.
+func validateProductionScalarSyntax() error {
+	for _, key := range productionDurationEnvKeys {
+		value := os.Getenv(key)
+		if value == "" {
+			continue
+		}
+		if _, err := time.ParseDuration(value); err == nil {
+			continue
+		}
+		if _, err := strconv.Atoi(value); err == nil {
+			continue
+		}
+		return fmt.Errorf("config: %s must be a valid duration, got %q", key, value)
+	}
+	for _, key := range productionIntegerEnvKeys {
+		value := os.Getenv(key)
+		if value == "" {
+			continue
+		}
+		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
+			return fmt.Errorf("config: %s must be a valid integer, got %q", key, value)
+		}
+	}
+	return nil
+}
+
 func validateRuntimeIntegration(c *Config) error {
 	if c.DeploymentProfile != "development" && c.DeploymentProfile != "production" {
 		return fmt.Errorf("config: INARI_DEPLOYMENT_PROFILE must be development or production, got %q", c.DeploymentProfile)
+	}
+	if c.DeploymentProfile == "production" {
+		if err := validateProductionScalarSyntax(); err != nil {
+			return err
+		}
 	}
 	if err := c.DatabasePool.Validate(); err != nil {
 		return fmt.Errorf("config: database pool: %w", err)

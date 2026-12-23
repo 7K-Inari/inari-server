@@ -71,6 +71,18 @@ func TestRuntimeIntegrationDefaultsWithoutNATS(t *testing.T) {
 	}
 }
 
+func TestDevelopmentMalformedScalarCompatibility(t *testing.T) {
+	t.Setenv("INARI_DEPLOYMENT_PROFILE", "development")
+	t.Setenv("INARI_OUTBOX_RETENTION_AGE", "garbage")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("development compatibility changed: %v", err)
+	}
+	if cfg.OutboxRetentionAge != 30*24*time.Hour {
+		t.Fatalf("development fallback = %s, want 720h", cfg.OutboxRetentionAge)
+	}
+}
+
 func TestProductionRuntimeValidation(t *testing.T) {
 	t.Setenv("INARI_NATS_URL", "")
 	t.Setenv("INARI_DEPLOYMENT_PROFILE", "production")
@@ -106,6 +118,10 @@ func TestProductionRuntimeValidation(t *testing.T) {
 		{"pool listener capacity", "INARI_DB_POOL_MAX_CONNS", "5", "four query"},
 		{"database ceiling", "INARI_DB_CLUSTER_MAX_CONNECTIONS", "67", "max_connections"},
 		{"token ceiling", "INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS", "301", "300"},
+		{"malformed retention horizon", "INARI_OUTBOX_RETENTION_AGE", "garbage", "valid duration"},
+		{"malformed token lifetime", "INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS", "garbage", "valid integer"},
+		{"malformed pool size", "INARI_DB_POOL_MAX_CONNS", "many", "valid integer"},
+		{"malformed agent timing", "INARI_AGENT_SESSION_TTL", "soon", "valid duration"},
 		{"missing audit hot policy", "INARI_AUDIT_HOT_RETENTION_AGE", "", "INARI_AUDIT_HOT_RETENTION_AGE"},
 	}
 	for _, tc := range invalid {

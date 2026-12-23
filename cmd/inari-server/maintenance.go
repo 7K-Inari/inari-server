@@ -34,13 +34,25 @@ type maintenanceRequest struct {
 
 // runMaintenance handles an operator subcommand and never starts the serving runtime.
 func runMaintenance(ctx context.Context, args []string, stdout io.Writer) (bool, error) {
-	request, handled, err := parseMaintenance(args, config.Load)
+	var cfg *config.Config
+	load := func() (*config.Config, error) {
+		if cfg != nil {
+			return cfg, nil
+		}
+		loaded, err := loadMaintenanceConfig()
+		if err != nil {
+			return nil, err
+		}
+		cfg = loaded
+		return cfg, nil
+	}
+	request, handled, err := parseMaintenance(args, load)
 	if !handled || err != nil {
 		return handled, err
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg, err := config.LoadForComponent(db.ComponentMaintenance)
+	cfg, err = load()
 	if err != nil {
 		return true, err
 	}
@@ -100,7 +112,13 @@ func runAuthorizationMaintenance(ctx context.Context, cfg *config.Config, databa
 			return err
 		}
 	}
-	fgaStore, err := authz.NewOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	var fgaStore *authz.OpenFGAStore
+	var err error
+	if request.operation == "authz-verify" {
+		fgaStore, err = authz.OpenExistingOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	} else {
+		fgaStore, err = authz.NewOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	}
 	if err != nil {
 		return err
 	}
@@ -138,6 +156,10 @@ func runAuthorizationMaintenance(ctx context.Context, cfg *config.Config, databa
 
 type configLoader func() (*config.Config, error)
 
+func loadMaintenanceConfig() (*config.Config, error) {
+	return config.LoadForComponent(db.ComponentMaintenance)
+}
+
 func parseMaintenance(args []string, load configLoader) (maintenanceRequest, bool, error) {
 	var request maintenanceRequest
 	if len(args) == 0 {
@@ -152,7 +174,15 @@ func parseMaintenance(args []string, load configLoader) (maintenanceRequest, boo
 	request.operation = args[0] + "-" + args[1]
 	switch request.operation {
 	case "outbox-replay":
-		if err := parseReplay(&request, args[2:]); err != nil {
+		defaultLimit, maxLimit := 100, 1000
+		if load != nil {
+			cfg, err := load()
+			if err != nil {
+				return request, true, fmt.Errorf("maintenance: load replay configuration: %w", err)
+			}
+			defaultLimit, maxLimit = cfg.OutboxReplayBatch, cfg.OutboxReplayBatch
+		}
+		if err := parseReplay(&request, args[2:], defaultLimit, maxLimit); err != nil {
 			return request, true, err
 		}
 	case "outbox-prune":
@@ -176,11 +206,11 @@ func parseMaintenance(args []string, load configLoader) (maintenanceRequest, boo
 	return request, true, nil
 }
 
-func parseReplay(request *maintenanceRequest, args []string) error {
+func parseReplay(request *maintenanceRequest, args []string, defaultLimit, maxLimit int) error {
 	fs := flag.NewFlagSet("outbox-replay", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.BoolVar(&request.replayAll, "all", false, "replay all retained events in bounded batches")
-	fs.IntVar(&request.replay.Limit, "limit", 100, "maximum selected events per batch")
+	fs.IntVar(&request.replay.Limit, "limit", defaultLimit, "maximum selected events per batch")
 	fs.Func("event-id", "retained outbox event ID", func(value string) error {
 		id, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || id <= 0 {
@@ -218,8 +248,8 @@ func parseReplay(request *maintenanceRequest, args []string) error {
 			return fmt.Errorf("maintenance: invalid --before: %w", err)
 		}
 	}
-	if request.replay.Limit <= 0 || request.replay.Limit > 1000 {
-		return fmt.Errorf("maintenance: replay limit must be between 1 and 1000")
+	if request.replay.Limit <= 0 || request.replay.Limit > maxLimit {
+		return fmt.Errorf("maintenance: replay limit must be between 1 and %d", maxLimit)
 	}
 	if request.replayAll {
 		if len(request.replay.EventIDs) != 0 || request.replay.OrgID != "" || request.replay.EventType != "" || after != "" || before != "" {

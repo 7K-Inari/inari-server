@@ -464,7 +464,7 @@ func run() error {
 	}
 
 	// The FGA store/model bootstrap is itself multi-replica unsafe:
-	// ensureStore's list-then-create races on a fresh 0->N install (OpenFGA
+	// its list-then-create store selection races on a fresh 0->N install (OpenFGA
 	// does not enforce store-name uniqueness), and each replica would pin a
 	// different store id — split-brain authz where one pod's tuple writes
 	// are invisible to the other's Checks. Serialize it with a one-shot

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/7K-Inari/inari-server/internal/config"
 )
 
 func TestParseMaintenance(t *testing.T) {
@@ -40,6 +43,35 @@ func TestParseMaintenance(t *testing.T) {
 	}
 	if _, _, err := parseMaintenance([]string{"authz", "verify"}, nil); err != nil {
 		t.Fatalf("verify: %v", err)
+	}
+}
+
+func TestParseMaintenanceUsesConfiguredReplayBatch(t *testing.T) {
+	load := func() (*config.Config, error) {
+		return &config.Config{OutboxReplayBatch: 25}, nil
+	}
+	request, handled, err := parseMaintenance([]string{"outbox", "replay", "--event-id", "42"}, load)
+	if err != nil || !handled {
+		t.Fatalf("default configured replay handled=%t err=%v", handled, err)
+	}
+	if request.replay.Limit != 25 {
+		t.Fatalf("default replay limit = %d, want configured 25", request.replay.Limit)
+	}
+	if _, _, err := parseMaintenance([]string{"outbox", "replay", "--event-id", "42", "--limit", "25"}, load); err != nil {
+		t.Fatalf("configured boundary rejected: %v", err)
+	}
+	if _, _, err := parseMaintenance([]string{"outbox", "replay", "--event-id", "42", "--limit", "26"}, load); err == nil {
+		t.Fatal("replay limit above configured batch was accepted")
+	}
+}
+
+func TestParseMaintenanceReplayConfigError(t *testing.T) {
+	loadErr := errors.New("invalid maintenance config")
+	_, handled, err := parseMaintenance([]string{"outbox", "replay", "--event-id", "42"}, func() (*config.Config, error) {
+		return nil, loadErr
+	})
+	if !handled || !errors.Is(err, loadErr) {
+		t.Fatalf("handled=%t err=%v, want config error", handled, err)
 	}
 }
 

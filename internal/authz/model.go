@@ -171,7 +171,7 @@ func requestFromAuthorizationModel(model openfga.AuthorizationModel) client.Clie
 	}
 }
 
-func (s *OpenFGAStore) ensureModel(ctx context.Context) error {
+func (s *OpenFGAStore) selectModel(ctx context.Context, create bool) error {
 	if err := ValidateModelV1Release(); err != nil {
 		return err
 	}
@@ -209,6 +209,9 @@ func (s *OpenFGAStore) ensureModel(ctx context.Context) error {
 		s.modelID = matchingIDs[0]
 		s.modelVersion = ModelV1Version
 		return s.client.SetAuthorizationModelId(s.modelID)
+	}
+	if !create {
+		return fmt.Errorf("authz: compatible authorization model not found")
 	}
 
 	response, err := s.client.WriteAuthorizationModel(ctx).Body(ModelV1()).Execute()

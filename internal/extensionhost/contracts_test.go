@@ -56,6 +56,9 @@ func TestContractPolicyBackendValidation(t *testing.T) {
 		{"empty contracts object", `{"contracts":{}}`, extensionv1.CodeContractRequired},
 		{"unsupported", `{"contracts":{"backend":["inari.plugin.v2"]}}`, extensionv1.CodeContractUnsupported},
 		{"empty backend", `{"contracts":{"backend":[]}}`, extensionv1.CodeContractMalformed},
+		{"null contracts", `{"contracts":null}`, extensionv1.CodeContractMalformed},
+		{"duplicate keys", `{"auth":{},"auth":{}}`, extensionv1.CodeContractMalformed},
+		{"multiple documents", "{}\n---\n{}", extensionv1.CodeContractMalformed},
 		{"missing backend", `{"contracts":{"ui":{"sdk":"^0.1.8","hostApi":"inari.ui.v1"}}}`, extensionv1.CodeContractRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,6 +66,40 @@ func TestContractPolicyBackendValidation(t *testing.T) {
 			var contractErr *extensionv1.ContractError
 			if !errors.As(err, &contractErr) || contractErr.Code != tc.code {
 				t.Fatalf("error = %#v, want %s", err, tc.code)
+			}
+		})
+	}
+}
+
+func TestContractPolicyRequestedPresencePrecedesOtherHalfValidation(t *testing.T) {
+	policy := DefaultContractPolicy()
+	for _, tc := range []struct {
+		name     string
+		validate func() error
+		path     string
+	}{
+		{
+			name: "missing backend with malformed UI",
+			validate: func() error {
+				_, err := policy.ValidateBackendManifest(json.RawMessage(`{"contracts":{"ui":{"sdk":"bad","hostApi":"inari.ui.v1"}}}`))
+				return err
+			},
+			path: "spec.contracts.backend",
+		},
+		{
+			name: "missing UI with malformed backend",
+			validate: func() error {
+				_, err := policy.ValidateUIContracts(&extensionv1.Contracts{Backend: []string{"not-a-contract"}})
+				return err
+			},
+			path: "spec.contracts.ui",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.validate()
+			var contractErr *extensionv1.ContractError
+			if !errors.As(err, &contractErr) || contractErr.Code != extensionv1.CodeContractRequired || contractErr.Path != tc.path {
+				t.Fatalf("error = %#v, want %s at %s", err, extensionv1.CodeContractRequired, tc.path)
 			}
 		})
 	}

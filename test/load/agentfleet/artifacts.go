@@ -108,6 +108,10 @@ type RunManifest struct {
 	Mode                      string                       `json:"mode"`
 	BaselineSHA               string                       `json:"baselineSha"`
 	BaselineImageDigest       string                       `json:"baselineImageDigest"`
+	TargetSHA                 string                       `json:"targetSha,omitempty"`
+	TargetImageDigest         string                       `json:"targetImageDigest,omitempty"`
+	BaselineRunID             string                       `json:"baselineRunId,omitempty"`
+	BaselineManifestSHA256    string                       `json:"baselineManifestSha256,omitempty"`
 	HarnessSHAs               map[string]string            `json:"harnessShas"`
 	IndependentTenantClusters bool                         `json:"independentTenantClusters"`
 	ProtocolIdentities        int                          `json:"protocolIdentities"`
@@ -134,7 +138,26 @@ type ShapeSummary struct {
 	BytesPerSecond      float64 `json:"bytesPerSecond"`
 }
 
+func validateCandidateProvenance(manifest RunManifest) error {
+	if manifest.Mode != "candidate" {
+		return nil
+	}
+	if !exactHex(manifest.TargetSHA, 20) {
+		return errors.New("agentfleet: candidate target SHA is required")
+	}
+	if !strings.HasPrefix(manifest.TargetImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(manifest.TargetImageDigest, "sha256:"), 32) {
+		return errors.New("agentfleet: candidate target image digest is required")
+	}
+	if !validRunID(manifest.BaselineRunID) || !exactHex(manifest.BaselineManifestSHA256, 32) {
+		return errors.New("agentfleet: candidate baseline run and manifest SHA-256 are required")
+	}
+	return nil
+}
+
 func WriteRunManifest(path string, manifest RunManifest, secrets []string) error {
+	if err := validateCandidateProvenance(manifest); err != nil {
+		return err
+	}
 	for name, reference := range manifest.ExternalArtifacts {
 		if name == "" {
 			return errors.New("agentfleet: external artifact name is empty")

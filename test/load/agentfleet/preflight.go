@@ -17,6 +17,8 @@ type PreflightConfig struct {
 	ExpectedIngress      string
 	BaselineSHA          string
 	BaselineImageDigest  string
+	TargetSHA            string
+	TargetImageDigest    string
 	CapacityApproved     bool
 	PgStatStatements     bool
 	NativeOpenFGAMetrics bool
@@ -60,8 +62,12 @@ func ValidatePreflight(cfg PreflightConfig) error {
 	if cfg.ExpectedNamespace != ExpectedNamespace || cfg.ExpectedIngress != ExpectedIngress {
 		missing = append(missing, "disposable target")
 	}
-	if !exactHex(cfg.BaselineSHA, 20) || !strings.HasPrefix(cfg.BaselineImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(cfg.BaselineImageDigest, "sha256:"), 32) {
-		missing = append(missing, "baseline SHA/digest")
+	identitySHA, identityDigest, identityName := cfg.BaselineSHA, cfg.BaselineImageDigest, "baseline SHA/digest"
+	if cfg.TargetSHA != "" || cfg.TargetImageDigest != "" {
+		identitySHA, identityDigest, identityName = cfg.TargetSHA, cfg.TargetImageDigest, "target SHA/digest"
+	}
+	if !exactHex(identitySHA, 20) || !strings.HasPrefix(identityDigest, "sha256:") || !exactHex(strings.TrimPrefix(identityDigest, "sha256:"), 32) {
+		missing = append(missing, identityName)
 	}
 	checks := []struct {
 		ok   bool

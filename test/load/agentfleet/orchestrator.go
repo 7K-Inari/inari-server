@@ -21,25 +21,28 @@ import (
 // LiveOptions binds all state for one run. Secret values enter only through
 // files/environment and are never added to the manifest.
 type LiveOptions struct {
-	Preflight            PreflightConfig
-	RunID                string
-	OrgID                string
-	ArtifactRoot         string
-	ShapePath            string
-	DSN                  string
-	Keycloak             KeycloakConfig
-	OpenFGA              TupleWriter
-	Prometheus           *PrometheusClient
-	Canary               CanaryOptions
-	SimulatorImage       string
-	HarnessSHAs          map[string]string
-	Runner               CommandRunner
-	BackupCommand        string
-	SuspendResetCommand  string
-	ResumeResetCommand   string
-	JanitorCommand       string
-	ExternalArtifactBase string
-	ResetStateCommand    string
+	Preflight              PreflightConfig
+	RunID                  string
+	OrgID                  string
+	ArtifactRoot           string
+	ShapePath              string
+	DSN                    string
+	Keycloak               KeycloakConfig
+	OpenFGA                TupleWriter
+	Prometheus             *PrometheusClient
+	Canary                 CanaryOptions
+	SimulatorImage         string
+	HarnessSHAs            map[string]string
+	Runner                 CommandRunner
+	BackupCommand          string
+	SuspendResetCommand    string
+	ResumeResetCommand     string
+	JanitorCommand         string
+	ExternalArtifactBase   string
+	ResetStateCommand      string
+	BaselineRunID          string
+	BaselineManifestSHA256 string
+	BaselineShapeSHA256    string
 }
 
 type RedeliveredCommand struct {
@@ -51,6 +54,7 @@ type RedeliveredCommand struct {
 
 type Orchestrator struct {
 	opts            LiveOptions
+	mode            string
 	fixture         *FleetFixture
 	database        *db.DB
 	shape           ShapeSummary
@@ -63,7 +67,12 @@ type Orchestrator struct {
 	cleanupResult   CleanupEvidence
 }
 
-func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
+func (o *Orchestrator) RunBaseline(ctx context.Context) error {
+	return o.runFleet(ctx, "pre-cleanup-baseline")
+}
+
+func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error) {
+	o.mode = mode
 	if err := o.validate(); err != nil {
 		return err
 	}
@@ -104,6 +113,9 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
 	shape, err := LoadCapturedShape(shapePath)
 	if err != nil {
 		return err
+	}
+	if mode == "candidate" && shape.SHA256 != o.opts.BaselineShapeSHA256 {
+		return errors.New("agentfleet: candidate shape differs from the linked baseline")
 	}
 	if o.shape.Source == "" {
 		o.shape = summarizeCapturedShape(shape)
@@ -1133,12 +1145,21 @@ func (o *Orchestrator) waitConnections(ctx context.Context, clusters []string, t
 }
 
 func (o *Orchestrator) manifest() RunManifest {
-	return RunManifest{
-		SchemaVersion: "v1", RunID: o.opts.RunID, Mode: "pre-cleanup-baseline",
+	manifest := RunManifest{
+		SchemaVersion: "v1", RunID: o.opts.RunID, Mode: o.mode,
 		BaselineSHA: o.opts.Preflight.BaselineSHA, BaselineImageDigest: o.opts.Preflight.BaselineImageDigest,
 		HarnessSHAs: o.opts.HarnessSHAs, IndependentTenantClusters: false,
 		ProtocolIdentities: 100, Shape: o.shape, ExternalArtifacts: o.artifacts,
 	}
+	if o.mode == "candidate" {
+		manifest.BaselineSHA = ""
+		manifest.BaselineImageDigest = ""
+		manifest.TargetSHA = o.opts.Preflight.TargetSHA
+		manifest.TargetImageDigest = o.opts.Preflight.TargetImageDigest
+		manifest.BaselineRunID = o.opts.BaselineRunID
+		manifest.BaselineManifestSHA256 = o.opts.BaselineManifestSHA256
+	}
+	return manifest
 }
 
 func (o *Orchestrator) writeManifest(manifest RunManifest) error {

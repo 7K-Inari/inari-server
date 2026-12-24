@@ -139,17 +139,17 @@ type ShapeSummary struct {
 }
 
 func validateCandidateProvenance(manifest RunManifest) error {
-	if manifest.Mode != "candidate" {
+	if manifest.Mode != "candidate" && manifest.Mode != "diagnostic-200" {
 		return nil
 	}
 	if !exactHex(manifest.TargetSHA, 20) {
-		return errors.New("agentfleet: candidate target SHA is required")
+		return fmt.Errorf("agentfleet: %s target SHA is required", manifest.Mode)
 	}
 	if !strings.HasPrefix(manifest.TargetImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(manifest.TargetImageDigest, "sha256:"), 32) {
-		return errors.New("agentfleet: candidate target image digest is required")
+		return fmt.Errorf("agentfleet: %s target image digest is required", manifest.Mode)
 	}
 	if !validRunID(manifest.BaselineRunID) || !exactHex(manifest.BaselineManifestSHA256, 32) {
-		return errors.New("agentfleet: candidate baseline run and manifest SHA-256 are required")
+		return fmt.Errorf("agentfleet: %s baseline run and manifest SHA-256 are required", manifest.Mode)
 	}
 	return nil
 }

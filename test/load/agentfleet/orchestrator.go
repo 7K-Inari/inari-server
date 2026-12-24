@@ -43,6 +43,8 @@ type LiveOptions struct {
 	BaselineRunID          string
 	BaselineManifestSHA256 string
 	BaselineShapeSHA256    string
+	Profile                DatasetProfile
+	Scenarios              []Scenario
 }
 
 type RedeliveredCommand struct {
@@ -120,7 +122,7 @@ func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error)
 	if o.shape.Source == "" {
 		o.shape = summarizeCapturedShape(shape)
 	}
-	fixture, err := GenerateFleet(shape, o.opts.RunID, o.opts.OrgID)
+	fixture, err := GenerateFleetForProfile(shape, o.opts.RunID, o.opts.OrgID, o.opts.Profile)
 	if err != nil {
 		return err
 	}
@@ -133,7 +135,11 @@ func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error)
 		return err
 	}
 	manifest := o.manifest()
-	for _, scenario := range ApprovedScenarios() {
+	scenarios := o.opts.Scenarios
+	if len(scenarios) == 0 {
+		scenarios = ApprovedScenarios()
+	}
+	for _, scenario := range scenarios {
 		if scenario.ID == "S5" {
 			continue // S5 is measured as the final 11-minute S1 overlay.
 		}
@@ -1151,13 +1157,16 @@ func (o *Orchestrator) manifest() RunManifest {
 		HarnessSHAs: o.opts.HarnessSHAs, IndependentTenantClusters: false,
 		ProtocolIdentities: 100, Shape: o.shape, ExternalArtifacts: o.artifacts,
 	}
-	if o.mode == "candidate" {
+	if o.mode == "candidate" || o.mode == "diagnostic-200" {
 		manifest.BaselineSHA = ""
 		manifest.BaselineImageDigest = ""
 		manifest.TargetSHA = o.opts.Preflight.TargetSHA
 		manifest.TargetImageDigest = o.opts.Preflight.TargetImageDigest
 		manifest.BaselineRunID = o.opts.BaselineRunID
 		manifest.BaselineManifestSHA256 = o.opts.BaselineManifestSHA256
+	}
+	if o.fixture != nil {
+		manifest.ProtocolIdentities = len(o.fixture.Dataset.Agents)
 	}
 	return manifest
 }

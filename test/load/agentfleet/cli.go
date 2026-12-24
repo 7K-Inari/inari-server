@@ -14,7 +14,7 @@ import (
 
 func RunCLI(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("agentfleet-server: validate, preflight, baseline, candidate or cleanup required")
+		return errors.New("agentfleet-server: validate, preflight, baseline, candidate, diagnostic or cleanup required")
 	}
 	switch args[0] {
 	case "validate":
@@ -29,7 +29,7 @@ func RunCLI(ctx context.Context, args []string) error {
 		}
 		fmt.Println(`{"status":"PASS"}`)
 		return nil
-	case "baseline", "candidate", "cleanup":
+	case "baseline", "candidate", "diagnostic", "cleanup":
 		return liveCLI(ctx, args[0], args[1:])
 	default:
 		return fmt.Errorf("agentfleet-server: unsupported command %q", args[0])
@@ -100,20 +100,24 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var execute bool
-	var runID, orgID, shapePath, baselineManifest string
+	var runID, orgID, shapePath, baselineManifest, profileName string
 	flags.BoolVar(&execute, "execute", false, "explicit live execution")
 	flags.StringVar(&runID, "run-id", "", "run ID")
 	flags.StringVar(&orgID, "org-id", "", "organization ID")
 	flags.StringVar(&shapePath, "shape", "", "captured real-agent shape")
 	flags.StringVar(&baselineManifest, "baseline-manifest", "", "candidate baseline manifest")
+	flags.StringVar(&profileName, "profile", "", "diagnostic profile")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if !execute {
 		return errors.New("agentfleet-server: --execute is required")
 	}
-	if command == "candidate" && baselineManifest == "" {
+	if (command == "candidate" || command == "diagnostic") && baselineManifest == "" {
 		return errors.New("agentfleet: candidate baseline manifest is required")
+	}
+	if command == "diagnostic" && profileName != "200" && profileName != string(DatasetProfileDiagnostic200) {
+		return fmt.Errorf("agentfleet: unsupported diagnostic profile %q", profileName)
 	}
 	opts, err := liveOptionsFromEnv(runID, orgID)
 	if err != nil {
@@ -129,6 +133,10 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	if command == "candidate" {
 		orchestrator := &Orchestrator{opts: opts}
 		return orchestrator.RunCandidate(ctx, baselineManifest)
+	}
+	if command == "diagnostic" {
+		orchestrator := &Orchestrator{opts: opts}
+		return orchestrator.RunDiagnostic200(ctx, baselineManifest)
 	}
 	shape, err := LoadCapturedShape(opts.ShapePath)
 	if err != nil {
@@ -162,6 +170,7 @@ func liveOptionsFromEnv(runID, orgID string) (LiveOptions, error) {
 	cfg.TargetSHA = os.Getenv("AGENTFLEET_TARGET_SHA")
 	cfg.TargetImageDigest = os.Getenv("AGENTFLEET_TARGET_IMAGE_DIGEST")
 	cfg.CapacityApproved = os.Getenv("AGENTFLEET_CAPACITY_APPROVED") == "true"
+	cfg.DiagnosticCapacityApproved = os.Getenv("AGENTFLEET_DIAGNOSTIC_CAPACITY_APPROVED") == "true"
 	cfg.PgStatStatements = os.Getenv("AGENTFLEET_PG_STAT_STATEMENTS") == "true"
 	cfg.NativeOpenFGAMetrics = os.Getenv("AGENTFLEET_NATIVE_OPENFGA_METRICS") == "true"
 	cfg.PrometheusCNPG = os.Getenv("AGENTFLEET_PROMETHEUS_CNPG") == "true"

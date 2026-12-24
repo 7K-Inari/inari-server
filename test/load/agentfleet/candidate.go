@@ -74,7 +74,7 @@ func LoadBaselineManifest(path string) (BaselineReference, error) {
 	}, nil
 }
 
-func (o *Orchestrator) RunCandidate(ctx context.Context, baselineManifest string) error {
+func (o *Orchestrator) linkBaselineShape(baselineManifest string) error {
 	reference, err := LoadBaselineManifest(baselineManifest)
 	if err != nil {
 		return err
@@ -92,5 +92,12 @@ func (o *Orchestrator) RunCandidate(ctx context.Context, baselineManifest string
 	o.opts.BaselineRunID = reference.RunID
 	o.opts.BaselineManifestSHA256 = reference.ManifestSHA256
 	o.opts.BaselineShapeSHA256 = reference.ShapeSHA256
+	return nil
+}
+
+func (o *Orchestrator) RunCandidate(ctx context.Context, baselineManifest string) error {
+	if err := o.linkBaselineShape(baselineManifest); err != nil {
+		return err
+	}
 	return o.runFleet(ctx, "candidate")
 }

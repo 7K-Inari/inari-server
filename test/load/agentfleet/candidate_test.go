@@ -19,6 +19,15 @@ func TestCandidateCommandRequiresBaselineManifest(t *testing.T) {
 	}
 }
 
+func TestDiagnostic200CommandRequiresBaselineManifest(t *testing.T) {
+	err := RunCLI(context.Background(), []string{
+		"diagnostic", "--execute", "--profile", "200", "--run-id", "e2e-diagnostic-load", "--org-id", "org:e2e",
+	})
+	if err == nil || !strings.Contains(err.Error(), "baseline manifest") {
+		t.Fatalf("diagnostic-200 without baseline manifest error = %v", err)
+	}
+}
+
 func completeCleanupEvidence() CleanupEvidence {
 	return CleanupEvidence{
 		GeneratorsStopped: true, IdentitiesDeleted: true, FixturesDeleted: true, TuplesDeleted: true,

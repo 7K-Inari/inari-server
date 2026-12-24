@@ -39,18 +39,27 @@ func RunCLI(ctx context.Context, args []string) error {
 func validateCLI(args []string) error {
 	flags := flag.NewFlagSet("validate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var shapePath, runID, orgID string
+	var shapePath, runID, orgID, profileName string
 	flags.StringVar(&shapePath, "shape", "", "captured real-agent shape")
 	flags.StringVar(&runID, "run-id", "", "run ID")
 	flags.StringVar(&orgID, "org-id", "", "organization ID")
+	flags.StringVar(&profileName, "profile", "release", "release or 200")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	profile := DatasetProfileRelease
+	switch profileName {
+	case "", "release":
+	case "200", string(DatasetProfileDiagnostic200):
+		profile = DatasetProfileDiagnostic200
+	default:
+		return fmt.Errorf("agentfleet: unsupported validation profile %q", profileName)
 	}
 	shape, err := LoadCapturedShape(shapePath)
 	if err != nil {
 		return err
 	}
-	fixture, err := GenerateFleet(shape, runID, orgID)
+	fixture, err := GenerateFleetForProfile(shape, runID, orgID, profile)
 	if err != nil {
 		return err
 	}

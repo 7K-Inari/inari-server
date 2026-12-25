@@ -248,7 +248,7 @@ func splitTestDecodingFields(input string) (map[string]string, error) {
 		if _, exists := fields[key]; exists {
 			return nil, fmt.Errorf("event recovery: duplicate field %q", key)
 		}
-		if value == "NULL" {
+		if value == "NULL" || value == "null" {
 			value = ""
 		} else if len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'' {
 			value = strings.ReplaceAll(value[1:len(value)-1], "''", "'")

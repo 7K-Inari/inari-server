@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const testDeliveryClaim = "table public.outbox_deliveries: UPDATE: outbox_event_id:42 handler_name:'authz-tuple-writer' status:'claimed' attempts:1 claim_token:'11111111-1111-1111-1111-111111111111' leased_by:'victim one' leased_at:'2026-12-25 01:00:00+00' lease_expires_at:'2026-12-25 01:00:30+00' completed_at:NULL updated_at:'2026-12-25 01:00:00+00' last_error:''"
+const testDeliveryClaim = "table public.outbox_deliveries: UPDATE: outbox_event_id:42 handler_name:'authz-tuple-writer' status:'claimed' attempts:1 claim_token:'11111111-1111-1111-1111-111111111111' leased_by:'victim one' leased_at:'2026-12-25 01:00:00+00' lease_expires_at:'2026-12-25 01:00:30+00' completed_at:null updated_at:'2026-12-25 01:00:00+00' last_error:''"
 
 func TestDecodeDeliveryChangePreservesClaimRenewAndComplete(t *testing.T) {
 	claim, ok, err := decodeDeliveryChange(RawChange{Sequence: 7, LSN: "0/100", XID: "900", Data: testDeliveryClaim}, nil)

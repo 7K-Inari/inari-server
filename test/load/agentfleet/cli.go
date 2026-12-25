@@ -14,7 +14,7 @@ import (
 
 func RunCLI(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("agentfleet-server: validate, preflight, baseline, candidate, diagnostic or cleanup required")
+		return errors.New("agentfleet-server: validate, preflight, baseline, candidate, diagnostic, disruption, authz-matrix or cleanup required")
 	}
 	switch args[0] {
 	case "validate":
@@ -29,7 +29,7 @@ func RunCLI(ctx context.Context, args []string) error {
 		}
 		fmt.Println(`{"status":"PASS"}`)
 		return nil
-	case "baseline", "candidate", "diagnostic", "cleanup":
+	case "baseline", "candidate", "diagnostic", "disruption", "authz-matrix", "cleanup":
 		return liveCLI(ctx, args[0], args[1:])
 	default:
 		return fmt.Errorf("agentfleet-server: unsupported command %q", args[0])
@@ -100,13 +100,14 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var execute bool
-	var runID, orgID, shapePath, baselineManifest, profileName string
+	var runID, orgID, shapePath, baselineManifest, profileName, caseName string
 	flags.BoolVar(&execute, "execute", false, "explicit live execution")
 	flags.StringVar(&runID, "run-id", "", "run ID")
 	flags.StringVar(&orgID, "org-id", "", "organization ID")
 	flags.StringVar(&shapePath, "shape", "", "captured real-agent shape")
 	flags.StringVar(&baselineManifest, "baseline-manifest", "", "candidate baseline manifest")
 	flags.StringVar(&profileName, "profile", "", "diagnostic profile")
+	flags.StringVar(&caseName, "case", "", "disruption case")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -118,6 +119,9 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	}
 	if command == "diagnostic" && profileName != "200" && profileName != string(DatasetProfileDiagnostic200) {
 		return fmt.Errorf("agentfleet: unsupported diagnostic profile %q", profileName)
+	}
+	if command == "disruption" && caseName != EventRecoveryCase {
+		return fmt.Errorf("agentfleet: unsupported disruption case %q", caseName)
 	}
 	opts, err := liveOptionsFromEnv(runID, orgID)
 	if err != nil {
@@ -137,6 +141,13 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	if command == "diagnostic" {
 		orchestrator := &Orchestrator{opts: opts}
 		return orchestrator.RunDiagnostic200(ctx, baselineManifest)
+	}
+	if command == "disruption" {
+		orchestrator := &Orchestrator{opts: opts}
+		return orchestrator.RunDisruption(ctx, caseName)
+	}
+	if command == "authz-matrix" {
+		return runPermissionMatrixCLI(ctx, opts)
 	}
 	shape, err := LoadCapturedShape(opts.ShapePath)
 	if err != nil {
@@ -196,11 +207,16 @@ func liveOptionsFromEnv(runID, orgID string) (LiveOptions, error) {
 		ArtifactRoot: envDefault("AGENTFLEET_ARTIFACT_ROOT", "/tmp/agentfleet-evidence"),
 		ShapePath:    os.Getenv("AGENTFLEET_SHAPE_PATH"), DSN: os.Getenv("AGENTFLEET_DATABASE_URL"),
 		Keycloak:   keycloak,
-		OpenFGA:    TupleWriter{Endpoint: os.Getenv("AGENTFLEET_OPENFGA_URL"), StoreID: os.Getenv("AGENTFLEET_OPENFGA_STORE_ID"), ModelID: os.Getenv("AGENTFLEET_OPENFGA_MODEL_ID")},
+		OpenFGA:    TupleWriter{Endpoint: os.Getenv("AGENTFLEET_OPENFGA_URL"), StoreID: os.Getenv("AGENTFLEET_OPENFGA_STORE_ID"), StoreName: envDefault("AGENTFLEET_OPENFGA_STORE_NAME", "inari"), ModelID: os.Getenv("AGENTFLEET_OPENFGA_MODEL_ID")},
 		Prometheus: prometheus, SimulatorImage: simulatorImage,
-		HarnessSHAs:   map[string]string{"inari-agent": os.Getenv("AGENTFLEET_AGENT_SHA"), "inari-server": os.Getenv("AGENTFLEET_SERVER_SHA")},
-		Runner:        ExecRunner{},
-		BackupCommand: os.Getenv("AGENTFLEET_BACKUP_COMMAND"), SuspendResetCommand: os.Getenv("AGENTFLEET_SUSPEND_RESET_COMMAND"),
+		HarnessSHAs: map[string]string{"inari-agent": os.Getenv("AGENTFLEET_AGENT_SHA"), "inari-server": os.Getenv("AGENTFLEET_SERVER_SHA")},
+		Runner:      ExecRunner{},
+		EventRecoveryExecutor: &ProcessEventRecoveryExecutor{
+			TestBinary: os.Getenv("AGENTFLEET_RECOVERY_TEST_BINARY"), ServerBinary: os.Getenv("AGENTFLEET_SERVER_BINARY"),
+			Metrics: newRecoveryMetricSourceFromEnv(),
+		},
+		EventRecoveryCleanupCommand: os.Getenv("AGENTFLEET_RECOVERY_CLEANUP_COMMAND"),
+		BackupCommand:               os.Getenv("AGENTFLEET_BACKUP_COMMAND"), SuspendResetCommand: os.Getenv("AGENTFLEET_SUSPEND_RESET_COMMAND"),
 		ResumeResetCommand: os.Getenv("AGENTFLEET_RESUME_RESET_COMMAND"), JanitorCommand: os.Getenv("AGENTFLEET_JANITOR_COMMAND"),
 		ExternalArtifactBase: os.Getenv("AGENTFLEET_EXTERNAL_ARTIFACT_BASE"), ResetStateCommand: os.Getenv("AGENTFLEET_RESET_STATE_COMMAND"),
 		Canary: CanaryOptions{

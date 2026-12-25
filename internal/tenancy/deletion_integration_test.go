@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -590,7 +591,7 @@ func TestDeleteTenantHTTP(t *testing.T) {
 	}
 
 	newServer := func(id *authn.Identity, gate relationGate) *httptest.Server {
-		router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)), fixedValidator{id: id}, readyOK{})
+		router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), fixedValidator{id: id}, readyOK{})
 		tenancy.NewHandler(svc, gate).RegisterRoutes(api)
 		srv := httptest.NewServer(router)
 		t.Cleanup(srv.Close)

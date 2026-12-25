@@ -706,7 +706,7 @@ func TestCreateTenantHTTPEnforcement(t *testing.T) {
 	newServer := func(allow bool) *httptest.Server {
 		idp := newFakeIdP()
 		svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
-		router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)),
+		router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
 			fixedValidator{id: &authn.Identity{Subject: "user-1"}}, readyOK{})
 		tenancy.NewHandler(svc, allowOrgCreator{allow: allow}).RegisterRoutes(api)
 		srv := httptest.NewServer(router)
@@ -1170,7 +1170,7 @@ func TestTenantSettingsHTTP(t *testing.T) {
 	}
 
 	newServer := func(id *authn.Identity, gate relationGate) *httptest.Server {
-		router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)), fixedValidator{id: id}, readyOK{})
+		router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), fixedValidator{id: id}, readyOK{})
 		tenancy.NewHandler(svc, gate).RegisterRoutes(api)
 		srv := httptest.NewServer(router)
 		t.Cleanup(srv.Close)

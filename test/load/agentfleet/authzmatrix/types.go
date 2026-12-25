@@ -1,6 +1,8 @@
 package authzmatrix
 
 import (
+	"time"
+
 	"github.com/openfga/go-sdk/client"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
@@ -77,23 +79,38 @@ type ClassReport struct {
 	Unexpected int `json:"unexpected"`
 }
 
+type EvidenceReference struct {
+	URI    string `json:"uri"`
+	SHA256 string `json:"sha256"`
+	Bytes  int64  `json:"bytes"`
+}
+
 // PermissionMatrixReport is the ONLY public output; it contains counts/digests,
 // never raw user, organization, team, object or tuple identifiers.
 type PermissionMatrixReport struct {
-	Schema                   string                 `json:"schema"`
-	RunID                    string                 `json:"runId"`
-	Status                   string                 `json:"status"`
-	ExpectedRows             int                    `json:"expectedRows"`
-	GeneratedRows            int                    `json:"generatedRows"`
-	ExecutedRows             int                    `json:"executedRows"`
-	SucceededRows            int                    `json:"succeededRows"`
-	UnexpectedAllows         int                    `json:"unexpectedAllows"`
-	UnexpectedDenies         int                    `json:"unexpectedDenies"`
-	ListObjectDifferences    int                    `json:"listObjectDifferences"`
-	RowErrors                int                    `json:"rowErrors"`
-	Classes                  map[string]ClassReport `json:"classes"`
-	UnmanagedRelations       []string               `json:"unmanagedRelations"`
-	SuperuserDependencyPaths int                    `json:"superuserDependencyPaths"`
-	ActualSuperusers         int                    `json:"actualSuperusers"`
-	ApprovedBreakGlass       int                    `json:"approvedBreakGlass"`
+	Schema                     string                       `json:"schema"`
+	RunID                      string                       `json:"runId"`
+	Status                     string                       `json:"status"`
+	StartedAt                  time.Time                    `json:"startedAt"`
+	CompletedAt                time.Time                    `json:"completedAt"`
+	SourceFingerprint          string                       `json:"sourceFingerprint"`
+	FixtureSHA256              string                       `json:"fixtureSha256"`
+	RecoveredBindingSHA256     string                       `json:"recoveredBindingSha256"`
+	RecoveredRunManifestSHA256 string                       `json:"recoveredRunManifestSha256"`
+	ModelVersion               string                       `json:"modelVersion"`
+	DatabaseSchemaVersion      string                       `json:"databaseSchemaVersion"`
+	ExternalArtifacts          map[string]EvidenceReference `json:"externalArtifacts,omitempty"`
+	ExpectedRows               int                          `json:"expectedRows"`
+	GeneratedRows              int                          `json:"generatedRows"`
+	ExecutedRows               int                          `json:"executedRows"`
+	SucceededRows              int                          `json:"succeededRows"`
+	UnexpectedAllows           int                          `json:"unexpectedAllows"`
+	UnexpectedDenies           int                          `json:"unexpectedDenies"`
+	ListObjectDifferences      int                          `json:"listObjectDifferences"`
+	RowErrors                  int                          `json:"rowErrors"`
+	Classes                    map[string]ClassReport       `json:"classes"`
+	UnmanagedRelations         []string                     `json:"unmanagedRelations"`
+	SuperuserDependencyPaths   int                          `json:"superuserDependencyPaths"`
+	ActualSuperusers           int                          `json:"actualSuperusers"`
+	ApprovedBreakGlass         int                          `json:"approvedBreakGlass"`
 }

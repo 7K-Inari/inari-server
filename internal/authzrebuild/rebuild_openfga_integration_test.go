@@ -16,6 +16,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/types"
+	"github.com/7K-Inari/inari-server/test/load/agentfleet/authzmatrix"
 )
 
 const (
@@ -188,17 +189,33 @@ func TestEmptyStoreRebuildAllowDenyEquivalence(t *testing.T) {
 		t.Fatalf("second rebuild was not a no-op: %+v", second)
 	}
 
-	personas := []string{"admin", "operator", "editor", "viewer", "custom", "outsider"}
 	checks := 0
+	canonical, err := authzmatrix.NewEvaluator(authz.ModelV1(), expectedTuples, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertMatrixCheck := func(store *authz.OpenFGAStore, user, relation, object string, want bool) {
+		t.Helper()
+		expected, err := canonical.Check(user, relation, object)
+		if err != nil {
+			t.Fatalf("canonical Check %s#%s@%s: %v", relation, user, object, err)
+		}
+		if expected != want {
+			t.Errorf("canonical expectation %s#%s@%s = %t, established matrix wants %t", relation, user, object, expected, want)
+		}
+		assertCheck(t, store, user, relation, object, want, &checks)
+	}
+
+	personas := []string{"admin", "operator", "editor", "viewer", "custom", "outsider"}
 	for _, permission := range authz.PermissionCatalog() {
 		relation, _ := authz.PermissionRelation(permission.Slug)
 		for _, persona := range personas {
 			roleTeam, known := matrixRoleTeams[persona]
 			want := known && slices.Contains(roleTeam.permissions, permission.Slug)
 			user := authz.UserObject("u-" + persona)
-			assertCheck(t, rebuilt, user, relation, authz.OrgObject("org:acme"), want, &checks)
-			assertCheck(t, reference, user, relation, authz.OrgObject("org:acme"), want, &checks)
-			assertCheck(t, rebuilt, user, relation, authz.OrgObject("org:empty"), false, &checks)
+			assertMatrixCheck(rebuilt, user, relation, authz.OrgObject("org:acme"), want)
+			assertMatrixCheck(reference, user, relation, authz.OrgObject("org:acme"), want)
+			assertMatrixCheck(rebuilt, user, relation, authz.OrgObject("org:empty"), false)
 		}
 	}
 	childCases := []struct {
@@ -223,8 +240,8 @@ func TestEmptyStoreRebuildAllowDenyEquivalence(t *testing.T) {
 		for _, persona := range personas {
 			roleTeam, known := matrixRoleTeams[persona]
 			want := known && slices.Contains(roleTeam.permissions, child.permission)
-			assertCheck(t, rebuilt, authz.UserObject("u-"+persona), child.relation, child.object, want, &checks)
-			assertCheck(t, reference, authz.UserObject("u-"+persona), child.relation, child.object, want, &checks)
+			assertMatrixCheck(rebuilt, authz.UserObject("u-"+persona), child.relation, child.object, want)
+			assertMatrixCheck(reference, authz.UserObject("u-"+persona), child.relation, child.object, want)
 		}
 	}
 	for _, persona := range personas {
@@ -232,12 +249,12 @@ func TestEmptyStoreRebuildAllowDenyEquivalence(t *testing.T) {
 		manage := known && slices.Contains(roleTeam.permissions, authz.PermResourceTargetsManage)
 		for _, relation := range []string{authz.RelationViewer, authz.RelationUse, authz.RelationProvision} {
 			want := manage || (persona == "editor" && relation != authz.RelationUse)
-			assertCheck(t, rebuilt, authz.UserObject("u-"+persona), relation, authz.ResourceTargetObject("rt1"), want, &checks)
-			assertCheck(t, reference, authz.UserObject("u-"+persona), relation, authz.ResourceTargetObject("rt1"), want, &checks)
+			assertMatrixCheck(rebuilt, authz.UserObject("u-"+persona), relation, authz.ResourceTargetObject("rt1"), want)
+			assertMatrixCheck(reference, authz.UserObject("u-"+persona), relation, authz.ResourceTargetObject("rt1"), want)
 		}
 	}
-	assertCheck(t, rebuilt, authz.UserObject("root"), authz.RelationOrgCreator, authz.ObjectPlatform, true, &checks)
-	assertCheck(t, rebuilt, authz.UserObject("removed-admin"), authz.RelationOrgCreator, authz.ObjectPlatform, false, &checks)
+	assertMatrixCheck(rebuilt, authz.UserObject("root"), authz.RelationOrgCreator, authz.ObjectPlatform, true)
+	assertMatrixCheck(rebuilt, authz.UserObject("removed-admin"), authz.RelationOrgCreator, authz.ObjectPlatform, false)
 	for _, persona := range []string{"admin", "outsider"} {
 		for _, store := range []*authz.OpenFGAStore{reference, rebuilt} {
 			objects, err := store.ListObjects(context.Background(), authz.UserObject("u-"+persona), authz.RelationViewer, authz.TypeResourceTarget)

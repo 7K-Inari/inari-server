@@ -45,6 +45,18 @@ func (o *Orchestrator) RunDisruption(ctx context.Context, caseName string) error
 	if o.opts.EventRecoveryExecutor == nil {
 		return errors.New("agentfleet: run-owned event recovery executor is required")
 	}
+	switch executor := o.opts.EventRecoveryExecutor.(type) {
+	case *ProcessEventRecoveryExecutor:
+		if executor == nil || executor.Metrics == nil {
+			return errors.New("agentfleet: isolated recovery metric source is required before preflight")
+		}
+		if err := validateRecoveryBinary(executor.TestBinary); err != nil {
+			return fmt.Errorf("agentfleet: recovery test binary: %w", err)
+		}
+		if err := validateRecoveryBinary(executor.ServerBinary); err != nil {
+			return fmt.Errorf("agentfleet: ordinary server binary: %w", err)
+		}
+	}
 	if err := RunPreflight(ctx, o.opts.Preflight, o.runner()); err != nil {
 		return err
 	}

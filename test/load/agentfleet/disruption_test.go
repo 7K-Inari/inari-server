@@ -89,6 +89,9 @@ func TestRunDisruptionRejectsMissingProvenanceBeforeAnyCall(t *testing.T) {
 		{"run ID", func(opts *LiveOptions) { opts.RunID = "" }},
 		{"executor", func(opts *LiveOptions) { opts.EventRecoveryExecutor = nil }},
 		{"relative cleanup command", func(opts *LiveOptions) { opts.EventRecoveryCleanupCommand = "cleanup" }},
+		{"process isolated metrics", func(opts *LiveOptions) {
+			opts.EventRecoveryExecutor = &ProcessEventRecoveryExecutor{TestBinary: "/test", ServerBinary: "/server"}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := validGuardOptions(t, "")

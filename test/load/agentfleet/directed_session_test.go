@@ -28,7 +28,11 @@ func TestDirectedSummaryRequiresAuthenticatedRealListener(t *testing.T) {
 		_, _ = w.Write([]byte(`{"agents":[{"clusterId":"cluster-1","connections":1,"messages":{"inari.agent.status-update.v1":2}}]}`))
 	})}
 	go func() { _ = server.Serve(listener) }()
-	defer server.Close()
+	defer func() {
+		if err := server.Close(); err != nil {
+			t.Errorf("close summary server: %v", err)
+		}
+	}()
 	summary, err := waitDirectedSummary(context.Background(), "127.0.0.1:18401", tokenPath, time.Second)
 	if err != nil {
 		t.Fatalf("valid summary rejected: %v", err)

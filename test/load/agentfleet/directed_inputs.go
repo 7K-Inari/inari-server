@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -127,8 +126,4 @@ func PrepareDirectedRunInputs(workdir string, full *FleetFixture, identities []I
 
 func (i *DirectedRunInputs) mappingDigests() map[string]string {
 	return map[string]string{"server-a": i.EndpointA.RawSHA256, "server-b": i.EndpointB.RawSHA256}
-}
-
-func (i *DirectedRunInputs) shapeDigest() string {
-	return strings.ToLower(i.EndpointA.ShapeSHA256)
 }

@@ -88,7 +88,11 @@ func TestDirectedProcessReadinessHonorsTimeoutAndExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() {
+		if err := listener.Close(); err != nil {
+			t.Errorf("close test listener: %v", err)
+		}
+	}()
 	if err := waitDirectedTCP(context.Background(), process, listener.Addr().String(), time.Second); err != nil {
 		t.Fatalf("open listener rejected: %v", err)
 	}

@@ -84,7 +84,7 @@ func waitDirectedOwner(ctx context.Context, database *db.DB, clusterID, expected
 	}
 }
 
-func readDirectedSummary(ctx context.Context, controlAddress, tokenPath string) (AgentSummary, error) {
+func readDirectedSummary(ctx context.Context, controlAddress, tokenPath string) (summary AgentSummary, retErr error) {
 	if controlAddress != "127.0.0.1:18401" && controlAddress != "127.0.0.1:18402" {
 		return AgentSummary{}, errors.New("agentfleet: non-allowlisted summary listener")
 	}
@@ -110,7 +110,11 @@ func readDirectedSummary(ctx context.Context, controlAddress, tokenPath string) 
 	if err != nil {
 		return AgentSummary{}, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			retErr = errors.Join(retErr, closeErr)
+		}
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return AgentSummary{}, fmt.Errorf("agentfleet: summary returned HTTP %d", resp.StatusCode)
 	}

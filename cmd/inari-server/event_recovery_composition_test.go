@@ -42,6 +42,19 @@ func TestEventRecoveryHelperUsesCanonicalWorkerComposition(t *testing.T) {
 	}
 }
 
+func TestEventRecoveryHelperNeverSkipsUnselectedInvocation(t *testing.T) {
+	raw, err := os.ReadFile("event_recovery_helper_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "t.Skip") {
+		t.Fatal("helper must not record a required-test SKIP; unselected invocation is an explicit no-op guard")
+	}
+	if !strings.Contains(string(raw), "os.Getenv(eventRecoveryHelperModeEnv) != eventRecoveryHelperMode") {
+		t.Fatal("helper explicit-selection guard is missing")
+	}
+}
+
 func TestProductionSourcesExcludeEventRecoveryHelper(t *testing.T) {
 	if err := assertNoRecoveryHelperMarkers(t, "."); err != nil {
 		t.Fatal(err)

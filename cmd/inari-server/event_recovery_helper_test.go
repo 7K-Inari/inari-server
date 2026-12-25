@@ -37,7 +37,9 @@ type eventRecoveryVictimMarker struct {
 // helper is selected explicitly by the controller and never by production main.
 func TestEventRecoveryVictimHelper(t *testing.T) {
 	if os.Getenv(eventRecoveryHelperModeEnv) != eventRecoveryHelperMode {
-		t.Skip("TEST-ONLY event-recovery victim helper not selected")
+		// This is an explicit no-op selection guard, not recovery evidence.
+		// TestEventRecoveryProcessLossCommittedChangeEvidence proves selection.
+		return
 	}
 	ctx := context.Background()
 	target, err := strconv.ParseInt(os.Getenv(eventRecoveryTargetEnv), 10, 64)

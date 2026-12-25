@@ -1,6 +1,7 @@
 package tenancy
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,7 @@ import (
 
 func newPlatformTestServer(t *testing.T, svc *Service, allow bool) *httptest.Server {
 	t.Helper()
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)),
+	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stubValidator{id: &authn.Identity{Subject: "u1"}}, stubReady{})
 	NewPlatformHandler(svc, flagAuthorizer{allow: allow}, "platform-admins").RegisterRoutes(api)
 	srv := httptest.NewServer(router)

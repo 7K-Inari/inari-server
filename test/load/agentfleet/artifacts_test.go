@@ -38,6 +38,36 @@ func TestEvidenceStoreWritesDigestBoundExternalReferences(t *testing.T) {
 	}
 }
 
+func TestWriteRunManifestRequiresCandidateProvenance(t *testing.T) {
+	valid := RunManifest{
+		SchemaVersion: "v1", RunID: "e2e-candidate-load", Mode: "candidate",
+		TargetSHA: strings.Repeat("a", 40), TargetImageDigest: "sha256:" + strings.Repeat("b", 64),
+		BaselineRunID: "e2e-baseline-load", BaselineManifestSHA256: strings.Repeat("c", 64),
+	}
+	if err := WriteRunManifest(filepath.Join(t.TempDir(), "manifest.json"), valid, nil); err != nil {
+		t.Fatalf("complete candidate provenance rejected: %v", err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*RunManifest)
+	}{
+		{name: "target", mutate: func(m *RunManifest) { m.TargetSHA = "" }},
+		{name: "image", mutate: func(m *RunManifest) { m.TargetImageDigest = "" }},
+		{name: "baseline run", mutate: func(m *RunManifest) { m.BaselineRunID = "" }},
+		{name: "baseline digest", mutate: func(m *RunManifest) { m.BaselineManifestSHA256 = "" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manifest := valid
+			test.mutate(&manifest)
+			err := WriteRunManifest(filepath.Join(t.TempDir(), "manifest.json"), manifest, nil)
+			if err == nil || !strings.Contains(err.Error(), "candidate") {
+				t.Fatalf("incomplete candidate provenance error = %v", err)
+			}
+		})
+	}
+}
+
 func TestWriteRunManifestRejectsIncompleteExternalArtifactReference(t *testing.T) {
 	manifest := RunManifest{
 		SchemaVersion: "v1", RunID: "e2e-run-load", Mode: "pre-cleanup-baseline",

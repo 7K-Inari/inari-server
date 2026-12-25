@@ -58,15 +58,23 @@ type AgentSpec struct {
 	Addons       []AddonSpec      `json:"addons,omitempty"`
 }
 
+type DatasetProfile string
+
+const (
+	DatasetProfileRelease       DatasetProfile = ""
+	DatasetProfileDiagnostic200 DatasetProfile = "diagnostic-200"
+)
+
 type Dataset struct {
-	SchemaVersion             string      `json:"schemaVersion"`
-	RunID                     string      `json:"runId"`
-	ShapeSHA256               string      `json:"shapeSha256"`
-	ShapeSource               string      `json:"shapeSource"`
-	CapturedAt                time.Time   `json:"capturedAt"`
-	CapabilityIntervalSeconds float64     `json:"capabilityIntervalSeconds"`
-	StatusIntervalSeconds     float64     `json:"statusIntervalSeconds"`
-	Agents                    []AgentSpec `json:"agents"`
+	SchemaVersion             string         `json:"schemaVersion"`
+	Profile                   DatasetProfile `json:"profile,omitempty"`
+	RunID                     string         `json:"runId"`
+	ShapeSHA256               string         `json:"shapeSha256"`
+	ShapeSource               string         `json:"shapeSource"`
+	CapturedAt                time.Time      `json:"capturedAt"`
+	CapabilityIntervalSeconds float64        `json:"capabilityIntervalSeconds"`
+	StatusIntervalSeconds     float64        `json:"statusIntervalSeconds"`
+	Agents                    []AgentSpec    `json:"agents"`
 }
 
 type EventSample struct {
@@ -137,8 +145,20 @@ func validateCapturedShape(shape CapturedShape) error {
 }
 
 func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, error) {
+	return GenerateFleetForProfile(shape, runID, orgID, DatasetProfileRelease)
+}
+
+func GenerateFleetForProfile(shape CapturedShape, runID, orgID string, profile DatasetProfile) (*FleetFixture, error) {
 	if err := validateCapturedShape(shape); err != nil {
 		return nil, err
+	}
+	expectedAgents := 100
+	switch profile {
+	case DatasetProfileRelease:
+	case DatasetProfileDiagnostic200:
+		expectedAgents = 200
+	default:
+		return nil, fmt.Errorf("agentfleet: unsupported dataset profile %q", profile)
 	}
 	if len(shape.Capabilities) == 0 || len(shape.Statuses) == 0 {
 		return nil, errors.New("agentfleet: shape needs capability and status distributions")
@@ -156,11 +176,11 @@ func GenerateFleet(shape CapturedShape, runID, orgID string) (*FleetFixture, err
 		return nil, err
 	}
 	fixture := &FleetFixture{Dataset: Dataset{
-		SchemaVersion: "v1", RunID: runID, ShapeSHA256: shape.SHA256,
+		SchemaVersion: "v1", Profile: profile, RunID: runID, ShapeSHA256: shape.SHA256,
 		ShapeSource: shape.Source, CapturedAt: shape.CapturedAt,
 		CapabilityIntervalSeconds: capabilityInterval, StatusIntervalSeconds: statusInterval,
 	}}
-	for i := 0; i < 100; i++ {
+	for i := 0; i < expectedAgents; i++ {
 		clusterID := fmt.Sprintf("%s-c%03d", runID, i)
 		agent := AgentSpec{TenantID: orgID, ClusterID: clusterID, Addons: append([]AddonSpec(nil), shape.Addons...)}
 		for j, template := range shape.Capabilities {

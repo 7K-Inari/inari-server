@@ -12,21 +12,26 @@ import (
 // PreflightConfig records independently proven prerequisites. False means
 // unproven and always blocks; it never means an optional gate.
 type PreflightConfig struct {
-	ExpectedContext      string
-	ExpectedNamespace    string
-	ExpectedIngress      string
-	BaselineSHA          string
-	BaselineImageDigest  string
-	CapacityApproved     bool
-	PgStatStatements     bool
-	NativeOpenFGAMetrics bool
-	PrometheusCNPG       bool
-	ResetOwnerApproved   bool
-	BackupVerified       bool
-	JanitorOwnerApproved bool
-	NoCompetingLoad      bool
-	TokenTTLProven       bool
-	BruteForceOff        bool
+	ExpectedContext            string
+	ExpectedNamespace          string
+	ExpectedIngress            string
+	Mode                       string
+	BaselineSHA                string
+	BaselineImageDigest        string
+	TargetSHA                  string
+	TargetImageDigest          string
+	RequiredAgents             int
+	DiagnosticCapacityApproved bool
+	CapacityApproved           bool
+	PgStatStatements           bool
+	NativeOpenFGAMetrics       bool
+	PrometheusCNPG             bool
+	ResetOwnerApproved         bool
+	BackupVerified             bool
+	JanitorOwnerApproved       bool
+	NoCompetingLoad            bool
+	TokenTTLProven             bool
+	BruteForceOff              bool
 }
 
 type CommandRunner interface {
@@ -60,14 +65,33 @@ func ValidatePreflight(cfg PreflightConfig) error {
 	if cfg.ExpectedNamespace != ExpectedNamespace || cfg.ExpectedIngress != ExpectedIngress {
 		missing = append(missing, "disposable target")
 	}
-	if !exactHex(cfg.BaselineSHA, 20) || !strings.HasPrefix(cfg.BaselineImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(cfg.BaselineImageDigest, "sha256:"), 32) {
-		missing = append(missing, "baseline SHA/digest")
+	var identitySHA, identityDigest, identityName string
+	switch cfg.Mode {
+	case "", "pre-cleanup-baseline":
+		identitySHA, identityDigest, identityName = cfg.BaselineSHA, cfg.BaselineImageDigest, "baseline SHA/digest"
+	case "candidate", "diagnostic-200":
+		identitySHA, identityDigest, identityName = cfg.TargetSHA, cfg.TargetImageDigest, "target SHA/digest"
+	default:
+		missing = append(missing, "valid run mode")
+	}
+	if identityName != "" && (!exactHex(identitySHA, 20) || !strings.HasPrefix(identityDigest, "sha256:") || !exactHex(strings.TrimPrefix(identityDigest, "sha256:"), 32)) {
+		missing = append(missing, identityName)
+	}
+	requiredAgents := cfg.RequiredAgents
+	if requiredAgents == 0 {
+		requiredAgents = 100
+	}
+	capacityApproved := cfg.CapacityApproved
+	capacityName := "100-agent capacity"
+	if requiredAgents > 100 {
+		capacityApproved = capacityApproved && cfg.DiagnosticCapacityApproved
+		capacityName = fmt.Sprintf("%d-agent capacity", requiredAgents)
 	}
 	checks := []struct {
 		ok   bool
 		name string
 	}{
-		{cfg.CapacityApproved, "100-agent capacity"},
+		{capacityApproved, capacityName},
 		{cfg.PgStatStatements, "pg_stat_statements"},
 		{cfg.NativeOpenFGAMetrics, "native OpenFGA Check/ListObjects metrics"},
 		{cfg.PrometheusCNPG, "Prometheus/CNPG metrics"},

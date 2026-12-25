@@ -1,9 +1,13 @@
 package agentfleet
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -85,6 +89,55 @@ func TestGenerateFleetExactEnvelopeAndResourceRefs(t *testing.T) {
 	}
 	if first.Extension.State != types.ExtensionStateReady || first.Extension.Name != "e2e-run-load-command" || first.Extension.ClientID != "ext-e2e-run-load-command" {
 		t.Fatalf("invalid command fixture: %+v", first.Extension)
+	}
+}
+
+func TestValidateCLIGeneratesDiagnostic200Profile(t *testing.T) {
+	shapePath := filepath.Join(t.TempDir(), "shape.json")
+	if err := WritePrivateJSON(shapePath, validCapturedShape()); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stdout
+	os.Stdout = writer
+	var output bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&output, reader)
+		close(done)
+	}()
+	validateErr := validateCLI([]string{
+		"--shape", shapePath,
+		"--run-id", "e2e-diagnostic-load",
+		"--org-id", "org:e2e",
+		"--profile", "200",
+	})
+	_ = writer.Close()
+	os.Stdout = original
+	<-done
+	_ = reader.Close()
+	if validateErr != nil {
+		t.Fatalf("diagnostic-200 validation rejected: %v", validateErr)
+	}
+	var dataset struct {
+		Profile string      `json:"profile"`
+		Agents  []AgentSpec `json:"agents"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &dataset); err != nil {
+		t.Fatalf("decode diagnostic dataset: %v", err)
+	}
+	if dataset.Profile != "diagnostic-200" || len(dataset.Agents) != 200 {
+		t.Fatalf("diagnostic profile/agents = %q/%d", dataset.Profile, len(dataset.Agents))
+	}
+	instances := 0
+	for _, agent := range dataset.Agents {
+		instances += len(agent.Statuses)
+	}
+	if instances != 10000 {
+		t.Fatalf("diagnostic instances = %d, want 10000", instances)
 	}
 }
 

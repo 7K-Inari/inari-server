@@ -49,6 +49,37 @@ Then run:
 test/load/agentfleet/baseline.sh --run-id=e2e-<utc>-load --org-id=<org-id>
 ```
 
+Candidate S1–S5 reuses that captured shape and requires the complete sanitized
+baseline manifest. Set `AGENTFLEET_TARGET_SHA` and
+`AGENTFLEET_TARGET_IMAGE_DIGEST` to the deployed candidate identity in addition
+to the shared approved environment inputs:
+
+```sh
+test/load/agentfleet/candidate.sh \
+  --run-id=e2e-v1-candidate-<utc>-load-<sha> --org-id=<org-id> \
+  --shape=<baseline-shape.json> --baseline-manifest=<baseline-manifest.json>
+```
+
+The runner rejects missing/incomplete S1–S5 evidence, incomplete baseline
+cleanup, or a different shape SHA before preflight. A baseline scenario may be
+PASS or FAIL; its measured result is preserved rather than hidden.
+
+`validate --profile=200` generates only the fixed 200-agent/10,000-instance
+diagnostic dataset. Release generation remains the default and is unchanged.
+The diagnostic runner uses the same linked baseline shape and requires
+`AGENTFLEET_DIAGNOSTIC_CAPACITY_APPROVED=true` in addition to the 100-agent
+capacity attestation:
+
+```sh
+test/load/agentfleet/diagnostic.sh \
+  --run-id=e2e-v1-diagnostic-<utc>-load-<sha> --org-id=<org-id> \
+  --shape=<baseline-shape.json> --baseline-manifest=<baseline-manifest.json> \
+  --profile=200
+```
+
+It runs a separately labeled 300-second S2-style peak with 100 active syncs.
+These results are diagnostic headroom, not a hidden 100-cluster release gate.
+
 `baseline.sh` registers signal handling through the Go command, runs backup/reset maintenance, the real canary, a fixed 15-minute shape capture, setup/warm-up, S1 with the S5 overlay, S2, S3, S4, and cleanup/restoration. Failures remain in the manifest. Any safety or measurement blocker stops before the next mutation.
 
 Run `cleanup.sh` with the same environment and run ID after an interrupted run. It is idempotent and safe after partial setup. Final success requires zero residuals and restored reset/replica/node state.

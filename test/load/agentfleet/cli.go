@@ -14,7 +14,7 @@ import (
 
 func RunCLI(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("agentfleet-server: validate, preflight, baseline or cleanup required")
+		return errors.New("agentfleet-server: validate, preflight, baseline, candidate, diagnostic or cleanup required")
 	}
 	switch args[0] {
 	case "validate":
@@ -29,7 +29,7 @@ func RunCLI(ctx context.Context, args []string) error {
 		}
 		fmt.Println(`{"status":"PASS"}`)
 		return nil
-	case "baseline", "cleanup":
+	case "baseline", "candidate", "diagnostic", "cleanup":
 		return liveCLI(ctx, args[0], args[1:])
 	default:
 		return fmt.Errorf("agentfleet-server: unsupported command %q", args[0])
@@ -39,18 +39,27 @@ func RunCLI(ctx context.Context, args []string) error {
 func validateCLI(args []string) error {
 	flags := flag.NewFlagSet("validate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var shapePath, runID, orgID string
+	var shapePath, runID, orgID, profileName string
 	flags.StringVar(&shapePath, "shape", "", "captured real-agent shape")
 	flags.StringVar(&runID, "run-id", "", "run ID")
 	flags.StringVar(&orgID, "org-id", "", "organization ID")
+	flags.StringVar(&profileName, "profile", "release", "release or 200")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	profile := DatasetProfileRelease
+	switch profileName {
+	case "", "release":
+	case "200", string(DatasetProfileDiagnostic200):
+		profile = DatasetProfileDiagnostic200
+	default:
+		return fmt.Errorf("agentfleet: unsupported validation profile %q", profileName)
 	}
 	shape, err := LoadCapturedShape(shapePath)
 	if err != nil {
 		return err
 	}
-	fixture, err := GenerateFleet(shape, runID, orgID)
+	fixture, err := GenerateFleetForProfile(shape, runID, orgID, profile)
 	if err != nil {
 		return err
 	}
@@ -91,23 +100,43 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var execute bool
-	var runID, orgID string
+	var runID, orgID, shapePath, baselineManifest, profileName string
 	flags.BoolVar(&execute, "execute", false, "explicit live execution")
 	flags.StringVar(&runID, "run-id", "", "run ID")
 	flags.StringVar(&orgID, "org-id", "", "organization ID")
+	flags.StringVar(&shapePath, "shape", "", "captured real-agent shape")
+	flags.StringVar(&baselineManifest, "baseline-manifest", "", "candidate baseline manifest")
+	flags.StringVar(&profileName, "profile", "", "diagnostic profile")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if !execute {
 		return errors.New("agentfleet-server: --execute is required")
 	}
+	if (command == "candidate" || command == "diagnostic") && baselineManifest == "" {
+		return errors.New("agentfleet: candidate baseline manifest is required")
+	}
+	if command == "diagnostic" && profileName != "200" && profileName != string(DatasetProfileDiagnostic200) {
+		return fmt.Errorf("agentfleet: unsupported diagnostic profile %q", profileName)
+	}
 	opts, err := liveOptionsFromEnv(runID, orgID)
 	if err != nil {
 		return err
 	}
+	if shapePath != "" {
+		opts.ShapePath = shapePath
+	}
 	if command == "baseline" {
 		orchestrator := &Orchestrator{opts: opts}
 		return orchestrator.RunBaseline(ctx)
+	}
+	if command == "candidate" {
+		orchestrator := &Orchestrator{opts: opts}
+		return orchestrator.RunCandidate(ctx, baselineManifest)
+	}
+	if command == "diagnostic" {
+		orchestrator := &Orchestrator{opts: opts}
+		return orchestrator.RunDiagnostic200(ctx, baselineManifest)
 	}
 	shape, err := LoadCapturedShape(opts.ShapePath)
 	if err != nil {
@@ -138,7 +167,10 @@ func liveOptionsFromEnv(runID, orgID string) (LiveOptions, error) {
 	cfg.ExpectedIngress = ExpectedIngress
 	cfg.BaselineSHA = os.Getenv("AGENTFLEET_BASELINE_SHA")
 	cfg.BaselineImageDigest = os.Getenv("AGENTFLEET_BASELINE_IMAGE_DIGEST")
+	cfg.TargetSHA = os.Getenv("AGENTFLEET_TARGET_SHA")
+	cfg.TargetImageDigest = os.Getenv("AGENTFLEET_TARGET_IMAGE_DIGEST")
 	cfg.CapacityApproved = os.Getenv("AGENTFLEET_CAPACITY_APPROVED") == "true"
+	cfg.DiagnosticCapacityApproved = os.Getenv("AGENTFLEET_DIAGNOSTIC_CAPACITY_APPROVED") == "true"
 	cfg.PgStatStatements = os.Getenv("AGENTFLEET_PG_STAT_STATEMENTS") == "true"
 	cfg.NativeOpenFGAMetrics = os.Getenv("AGENTFLEET_NATIVE_OPENFGA_METRICS") == "true"
 	cfg.PrometheusCNPG = os.Getenv("AGENTFLEET_PROMETHEUS_CNPG") == "true"

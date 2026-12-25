@@ -21,25 +21,30 @@ import (
 // LiveOptions binds all state for one run. Secret values enter only through
 // files/environment and are never added to the manifest.
 type LiveOptions struct {
-	Preflight            PreflightConfig
-	RunID                string
-	OrgID                string
-	ArtifactRoot         string
-	ShapePath            string
-	DSN                  string
-	Keycloak             KeycloakConfig
-	OpenFGA              TupleWriter
-	Prometheus           *PrometheusClient
-	Canary               CanaryOptions
-	SimulatorImage       string
-	HarnessSHAs          map[string]string
-	Runner               CommandRunner
-	BackupCommand        string
-	SuspendResetCommand  string
-	ResumeResetCommand   string
-	JanitorCommand       string
-	ExternalArtifactBase string
-	ResetStateCommand    string
+	Preflight              PreflightConfig
+	RunID                  string
+	OrgID                  string
+	ArtifactRoot           string
+	ShapePath              string
+	DSN                    string
+	Keycloak               KeycloakConfig
+	OpenFGA                TupleWriter
+	Prometheus             *PrometheusClient
+	Canary                 CanaryOptions
+	SimulatorImage         string
+	HarnessSHAs            map[string]string
+	Runner                 CommandRunner
+	BackupCommand          string
+	SuspendResetCommand    string
+	ResumeResetCommand     string
+	JanitorCommand         string
+	ExternalArtifactBase   string
+	ResetStateCommand      string
+	BaselineRunID          string
+	BaselineManifestSHA256 string
+	BaselineShapeSHA256    string
+	Profile                DatasetProfile
+	Scenarios              []Scenario
 }
 
 type RedeliveredCommand struct {
@@ -51,6 +56,7 @@ type RedeliveredCommand struct {
 
 type Orchestrator struct {
 	opts            LiveOptions
+	mode            string
 	fixture         *FleetFixture
 	database        *db.DB
 	shape           ShapeSummary
@@ -63,7 +69,13 @@ type Orchestrator struct {
 	cleanupResult   CleanupEvidence
 }
 
-func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
+func (o *Orchestrator) RunBaseline(ctx context.Context) error {
+	return o.runFleet(ctx, "pre-cleanup-baseline")
+}
+
+func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error) {
+	o.mode = mode
+	o.opts.Preflight.Mode = mode
 	if err := o.validate(); err != nil {
 		return err
 	}
@@ -105,10 +117,13 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
 	if err != nil {
 		return err
 	}
+	if (mode == "candidate" || mode == "diagnostic-200") && shape.SHA256 != o.opts.BaselineShapeSHA256 {
+		return fmt.Errorf("agentfleet: %s shape differs from the linked baseline", mode)
+	}
 	if o.shape.Source == "" {
 		o.shape = summarizeCapturedShape(shape)
 	}
-	fixture, err := GenerateFleet(shape, o.opts.RunID, o.opts.OrgID)
+	fixture, err := GenerateFleetForProfile(shape, o.opts.RunID, o.opts.OrgID, o.opts.Profile)
 	if err != nil {
 		return err
 	}
@@ -121,7 +136,11 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) (retErr error) {
 		return err
 	}
 	manifest := o.manifest()
-	for _, scenario := range ApprovedScenarios() {
+	scenarios := o.opts.Scenarios
+	if len(scenarios) == 0 {
+		scenarios = ApprovedScenarios()
+	}
+	for _, scenario := range scenarios {
 		if scenario.ID == "S5" {
 			continue // S5 is measured as the final 11-minute S1 overlay.
 		}
@@ -207,6 +226,11 @@ func (o *Orchestrator) verifyRestoration(ctx context.Context, evidence *CleanupE
 func (o *Orchestrator) validate() error {
 	if err := ValidatePreflight(o.opts.Preflight); err != nil {
 		return err
+	}
+	if o.mode == "candidate" || o.mode == "diagnostic-200" {
+		if !validRunID(o.opts.BaselineRunID) || !exactHex(o.opts.BaselineManifestSHA256, 32) || !exactHex(o.opts.BaselineShapeSHA256, 32) {
+			return errors.New("agentfleet: candidate/diagnostic baseline run, manifest digest and linked shape are required")
+		}
 	}
 	if !validRunID(o.opts.RunID) || o.opts.OrgID == "" || o.opts.ArtifactRoot == "" || o.opts.DSN == "" || o.opts.SimulatorImage == "" {
 		return errors.New("agentfleet: run ID, org, artifact root, DSN and simulator image are required")
@@ -1133,12 +1157,24 @@ func (o *Orchestrator) waitConnections(ctx context.Context, clusters []string, t
 }
 
 func (o *Orchestrator) manifest() RunManifest {
-	return RunManifest{
-		SchemaVersion: "v1", RunID: o.opts.RunID, Mode: "pre-cleanup-baseline",
+	manifest := RunManifest{
+		SchemaVersion: "v1", RunID: o.opts.RunID, Mode: o.mode,
 		BaselineSHA: o.opts.Preflight.BaselineSHA, BaselineImageDigest: o.opts.Preflight.BaselineImageDigest,
 		HarnessSHAs: o.opts.HarnessSHAs, IndependentTenantClusters: false,
 		ProtocolIdentities: 100, Shape: o.shape, ExternalArtifacts: o.artifacts,
 	}
+	if o.mode == "candidate" || o.mode == "diagnostic-200" {
+		manifest.BaselineSHA = ""
+		manifest.BaselineImageDigest = ""
+		manifest.TargetSHA = o.opts.Preflight.TargetSHA
+		manifest.TargetImageDigest = o.opts.Preflight.TargetImageDigest
+		manifest.BaselineRunID = o.opts.BaselineRunID
+		manifest.BaselineManifestSHA256 = o.opts.BaselineManifestSHA256
+	}
+	if o.fixture != nil {
+		manifest.ProtocolIdentities = len(o.fixture.Dataset.Agents)
+	}
+	return manifest
 }
 
 func (o *Orchestrator) writeManifest(manifest RunManifest) error {

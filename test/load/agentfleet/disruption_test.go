@@ -44,7 +44,7 @@ func validRecoveryExecution() EventRecoveryExecution {
 
 func TestRunDisruptionWritesSanitizedEventRecoveryManifest(t *testing.T) {
 	opts := validGuardOptions(t, "")
-	opts.EventRecoveryCleanupCommand = "cleanup"
+	opts.EventRecoveryCleanupCommand = "/approved/cleanup"
 	preflight := &recoveryPreflightRunner{}
 	opts.Runner = preflight
 	calls := 0
@@ -88,6 +88,7 @@ func TestRunDisruptionRejectsMissingProvenanceBeforeAnyCall(t *testing.T) {
 		{"target digest", func(opts *LiveOptions) { opts.Preflight.TargetImageDigest = "" }},
 		{"run ID", func(opts *LiveOptions) { opts.RunID = "" }},
 		{"executor", func(opts *LiveOptions) { opts.EventRecoveryExecutor = nil }},
+		{"relative cleanup command", func(opts *LiveOptions) { opts.EventRecoveryCleanupCommand = "cleanup" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := validGuardOptions(t, "")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -35,7 +36,7 @@ func (o *Orchestrator) RunDisruption(ctx context.Context, caseName string) error
 	if caseName != EventRecoveryCase {
 		return fmt.Errorf("agentfleet: unsupported disruption case %q", caseName)
 	}
-	if !validRunID(o.opts.RunID) || o.opts.ArtifactRoot == "" || o.opts.DSN == "" || o.opts.ExternalArtifactBase == "" || o.opts.EventRecoveryCleanupCommand == "" {
+	if !validRunID(o.opts.RunID) || o.opts.ArtifactRoot == "" || o.opts.DSN == "" || o.opts.ExternalArtifactBase == "" || o.opts.EventRecoveryCleanupCommand == "" || !filepath.IsAbs(o.opts.EventRecoveryCleanupCommand) {
 		return errors.New("agentfleet: event recovery requires run ID, isolated DSN, artifact root, external evidence base and cleanup command")
 	}
 	if !exactHex(o.opts.Preflight.TargetSHA, 20) || !strings.HasPrefix(o.opts.Preflight.TargetImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(o.opts.Preflight.TargetImageDigest, "sha256:"), 32) {

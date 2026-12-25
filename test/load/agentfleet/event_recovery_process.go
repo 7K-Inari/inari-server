@@ -149,7 +149,7 @@ func (p *ProcessEventRecoveryExecutor) executeEventRecovery(ctx context.Context,
 	survivor = steadyServer
 	steadyIDs := make([]int64, 0, 120)
 	for i := 0; i < 120; i++ {
-		id, err := appendProcessRecoveryEvent(ctx, database, orgID, "steady")
+		id, err := appendProcessRecoveryEvent(ctx, database, orgID, fmt.Sprintf("steady-%03d", i))
 		if err != nil {
 			return execution, err
 		}
@@ -330,11 +330,11 @@ func seedRecoveryCluster(ctx context.Context, database *db.DB, orgID, clusterID,
 func appendProcessRecoveryEvent(ctx context.Context, database *db.DB, orgID, suffix string) (int64, error) {
 	var id int64
 	if err := database.WithTx(ctx, func(tx pgx.Tx) error {
-		return audit.AppendOutbox(ctx, tx, orgID, types.EventClusterCreated, types.ClusterPayload{OrgID: orgID, ClusterID: "cluster:" + suffix})
+		if err := audit.AppendOutbox(ctx, tx, orgID, types.EventClusterCreated, types.ClusterPayload{OrgID: orgID, ClusterID: "cluster:" + suffix}); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT id FROM outbox WHERE org_id=$1 AND event_type=$2 AND payload->>'clusterId'=$3 ORDER BY id DESC LIMIT 1`, orgID, types.EventClusterCreated, "cluster:"+suffix).Scan(&id)
 	}); err != nil {
-		return 0, err
-	}
-	if err := database.Pool.QueryRow(ctx, "SELECT max(id) FROM outbox").Scan(&id); err != nil {
 		return 0, err
 	}
 	return id, nil

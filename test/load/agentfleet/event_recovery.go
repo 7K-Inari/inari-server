@@ -13,6 +13,10 @@ const (
 	EventRecoveryMaxLagP95Secs   = 10
 	EventRecoveryMaxLagSecs      = 30
 	EventRecoveryMaxDrainSeconds = 300
+	EventRecoveryHelperModeEnv   = "INARI_TEST_EVENT_RECOVERY_HELPER"
+	EventRecoveryTargetEnv       = "INARI_TEST_EVENT_RECOVERY_TARGET"
+	EventRecoveryMarkerEnv       = "INARI_TEST_EVENT_RECOVERY_MARKER"
+	EventRecoveryHelperMode      = "event-recovery-before-outcome-v1"
 )
 
 // ClaimTransition is one committed outbox_deliveries change observed through

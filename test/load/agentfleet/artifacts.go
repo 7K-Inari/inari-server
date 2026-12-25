@@ -117,6 +117,7 @@ type RunManifest struct {
 	ProtocolIdentities        int                          `json:"protocolIdentities"`
 	Shape                     ShapeSummary                 `json:"shape"`
 	Scenarios                 []ScenarioResult             `json:"scenarios"`
+	EventRecovery             *EventRecoveryReport         `json:"eventRecovery,omitempty"`
 	Cleanup                   CleanupEvidence              `json:"cleanup"`
 	ExternalArtifacts         map[string]ArtifactReference `json:"externalArtifacts,omitempty"`
 }
@@ -139,7 +140,8 @@ type ShapeSummary struct {
 }
 
 func validateCandidateProvenance(manifest RunManifest) error {
-	if manifest.Mode != "candidate" && manifest.Mode != "diagnostic-200" {
+	requiresTarget := manifest.Mode == "candidate" || manifest.Mode == "diagnostic-200" || manifest.Mode == EventRecoveryCase
+	if !requiresTarget {
 		return nil
 	}
 	if !exactHex(manifest.TargetSHA, 20) {
@@ -147,6 +149,9 @@ func validateCandidateProvenance(manifest RunManifest) error {
 	}
 	if !strings.HasPrefix(manifest.TargetImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(manifest.TargetImageDigest, "sha256:"), 32) {
 		return fmt.Errorf("agentfleet: %s target image digest is required", manifest.Mode)
+	}
+	if manifest.Mode == EventRecoveryCase {
+		return nil
 	}
 	if !validRunID(manifest.BaselineRunID) || !exactHex(manifest.BaselineManifestSHA256, 32) {
 		return fmt.Errorf("agentfleet: %s baseline run and manifest SHA-256 are required", manifest.Mode)

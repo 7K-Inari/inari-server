@@ -33,6 +33,7 @@ func ParentAssignments(fixture *FleetFixture) []authz.Tuple {
 type TupleWriter struct {
 	Endpoint   string
 	StoreID    string
+	StoreName  string
 	ModelID    string
 	HTTPClient *http.Client
 }

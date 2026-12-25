@@ -20,10 +20,10 @@ import (
 )
 
 const (
-	eventRecoveryHelperModeEnv = "INARI_TEST_EVENT_RECOVERY_HELPER"
-	eventRecoveryTargetEnv     = "INARI_TEST_EVENT_RECOVERY_TARGET"
-	eventRecoveryMarkerEnv     = "INARI_TEST_EVENT_RECOVERY_MARKER"
-	eventRecoveryHelperMode    = "event-recovery-before-outcome-v1"
+	eventRecoveryHelperModeEnv = agentfleet.EventRecoveryHelperModeEnv
+	eventRecoveryTargetEnv     = agentfleet.EventRecoveryTargetEnv
+	eventRecoveryMarkerEnv     = agentfleet.EventRecoveryMarkerEnv
+	eventRecoveryHelperMode    = agentfleet.EventRecoveryHelperMode
 )
 
 type eventRecoveryVictimMarker struct {

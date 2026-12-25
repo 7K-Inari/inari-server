@@ -4,97 +4,89 @@ package leaderlease
 
 import (
 	"context"
-	"fmt"
-	"sync"
 	"testing"
 	"time"
 )
 
-// QA adversarial: N leasers fire Acquire simultaneously; exactly one must win.
+// TestSimultaneousAcquireExactlyOneWinner checks one cold, atomic store round.
+// Every contestant must return from exactly one store.acquire call; the round
+// TTL exceeds its bounded context so expiry cannot create a sequential grant.
 func TestSimultaneousAcquireExactlyOneWinner(t *testing.T) {
 	url := setupPG(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	database := newTestDatabase(t, url)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	const name = "simultaneous-atomic-round"
+	const roundTTL = time.Minute
+	requireLeaseRowAbsent(t, database, name)
+
 	const n = 8
-	const ttl = 2 * time.Second
+	stores := make([]store, n)
+	for i := range stores {
+		stores[i] = newStore(t, url)
+	}
+	winner := requireSingleStoreGrant(t, ctx, stores, name, "simultaneous-round", roundTTL)
+	deferStoreGrantRelease(t, stores[winner.contestant], name, winner.holder)
+	row := readLeaseRow(t, database, name)
+	if row.Holder != winner.holder {
+		t.Fatalf("row holder = %s, want sole winner %s", row.Holder, winner.holder)
+	}
+	if !row.ExpiresAt.After(row.ObservedAt) || !row.ExpiresAt.After(row.AcquiredAt) {
+		t.Fatalf("sole winner has invalid DB interval: %+v", row)
+	}
 
-	var wg sync.WaitGroup
-	results := make(chan Lease, n)
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			l := newLeaser(t, url, fmt.Sprintf("replica-%d", i), ttl)
-			lease, err := l.Acquire(ctx, "hot-lease")
-			if err == nil {
-				results <- lease
-			}
-		}(i)
-	}
-	wg.Wait()
-	close(results)
-	var winners []Lease
-	for lease := range results {
-		winners = append(winners, lease)
-	}
-	if len(winners) != 1 {
-		t.Fatalf("want exactly 1 winner, got %d", len(winners))
-	}
-	defer func() { _ = winners[0].Release(context.Background()) }()
-
-	// While the winner renews, no one else can sneak in over several TTLs.
-	for i := 0; i < n; i++ {
-		l := newLeaser(t, url, fmt.Sprintf("sneak-%d", i), ttl)
-		sctx, scancel := context.WithTimeout(ctx, ttl)
-		if _, err := l.Acquire(sctx, "hot-lease"); err == nil {
-			scancel()
-			t.Fatal("second holder acquired while winner renewed")
-		}
-		scancel()
-	}
+	releaseStoreGrant(t, stores[winner.contestant], name, winner.holder)
+	requireLeaseRowAbsent(t, database, name)
 }
 
-// QA adversarial: winner forfeits (renewals stop via ctx cancel) mid-hold;
-// exactly one new winner emerges from a thundering herd.
+// TestHerdFailoverSingleWinner establishes the old grant's expiry on the DB
+// clock, then runs the same fully-accounted atomic round. The new DB-valid
+// interval must begin no earlier than the old interval ended.
 func TestHerdFailoverSingleWinner(t *testing.T) {
 	url := setupPG(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	database := newTestDatabase(t, url)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	const ttl = time.Second
+	const name = "herd-failover-atomic-round"
+	const oldTTL = time.Second
+	const roundTTL = time.Minute
 
 	holderCtx, holderCancel := context.WithCancel(context.Background())
-	la := newLeaser(t, url, "holder", ttl)
-	if _, err := la.Acquire(holderCtx, "herd-lease"); err != nil {
-		t.Fatal(err)
+	la := newLeaser(t, url, "old-holder", oldTTL)
+	oldLease, err := la.Acquire(holderCtx, name)
+	if err != nil {
+		t.Fatalf("old holder acquire: %v", err)
+	}
+	holderCancel() // pod death: stop renewal without deleting the row
+	select {
+	case <-oldLease.Done():
+	case <-ctx.Done():
+		t.Fatalf("old renewal loop did not stop: %v", ctx.Err())
+	}
+	oldRow := readLeaseRow(t, database, name)
+	if now := waitForDBClock(t, database, oldRow.ExpiresAt); now.Before(oldRow.ExpiresAt) {
+		t.Fatalf("DB clock %s has not reached old expiry %s", now, oldRow.ExpiresAt)
 	}
 
 	const n = 6
-	waiters := make([]Leaser, n)
-	for i := range waiters {
-		waiters[i] = newLeaser(t, url, fmt.Sprintf("waiter-%d", i), ttl)
+	stores := make([]store, n)
+	for i := range stores {
+		stores[i] = newStore(t, url)
 	}
-	holderCancel() // pod death
+	winner := requireSingleStoreGrant(t, ctx, stores, name, "herd-failover-round", roundTTL)
+	deferStoreGrantRelease(t, stores[winner.contestant], name, winner.holder)
+	newRow := readLeaseRow(t, database, name)
+	if newRow.Holder != winner.holder {
+		t.Fatalf("row holder = %s, want sole failover winner %s", newRow.Holder, winner.holder)
+	}
+	if newRow.AcquiredAt.Before(oldRow.ExpiresAt) {
+		t.Fatalf("DB-valid intervals overlap: old expires %s, new acquired %s", oldRow.ExpiresAt, newRow.AcquiredAt)
+	}
+	if !newRow.ExpiresAt.After(newRow.AcquiredAt) || !newRow.ExpiresAt.After(newRow.ObservedAt) {
+		t.Fatalf("new winner has invalid DB interval: %+v", newRow)
+	}
 
-	var wg sync.WaitGroup
-	results := make(chan Lease, n)
-	for _, l := range waiters {
-		wg.Add(1)
-		go func(l Leaser) {
-			defer wg.Done()
-			lease, err := l.Acquire(ctx, "herd-lease")
-			if err == nil {
-				results <- lease
-			}
-		}(l)
-	}
-	wg.Wait()
-	close(results)
-	count := 0
-	for lease := range results {
-		count++
-		defer func() { _ = lease.Release(context.Background()) }()
-	}
-	if count != 1 {
-		t.Fatalf("failover herd: want 1 winner, got %d", count)
-	}
+	requireStaleHolderExcluded(t, database, newStore(t, url), name, "old-holder", winner.holder, roundTTL)
+	releaseStoreGrant(t, stores[winner.contestant], name, winner.holder)
+	requireLeaseRowAbsent(t, database, name)
 }

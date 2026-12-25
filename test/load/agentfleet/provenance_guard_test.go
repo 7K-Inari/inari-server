@@ -54,11 +54,12 @@ func TestCandidateAndDiagnosticRequireTargetBeforeAnyRunnerCall(t *testing.T) {
 			t.Run(mode+"/"+missing, func(t *testing.T) {
 				shapePath := writeGuardShape(t, shape)
 				opts := validGuardOptions(t, shapePath)
-				if missing == "sha" {
+				switch missing {
+				case "sha":
 					opts.Preflight.TargetSHA = ""
-				} else if missing == "digest" {
+				case "digest":
 					opts.Preflight.TargetImageDigest = ""
-				} else {
+				default:
 					opts.Preflight.TargetSHA = ""
 					opts.Preflight.TargetImageDigest = ""
 				}

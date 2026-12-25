@@ -104,6 +104,25 @@ In addition to the shared approved inputs, it requires absolute `AGENTFLEET_RECO
 
 No local kind is allowed. Use GitHub Actions for kind and long integration suites, coordinate before any long local testcontainers run, and do not contact `inari-e2e` without separate G2/candidate-lock/live-window approval. Current implementation and CI status are not live event-recovery evidence.
 
+## Directed-stream transport composition (TEST-ONLY)
+
+The `directed-stream` case consumes the agent `directed-run` mapping contract to force one real identity through two explicitly selected server pods. It requires distinct `--server-pod-a` and `--server-pod-b` names, exact target SHA/image digest, an absolute `AGENTFLEET_AGENT_BINARY`, and its matching `AGENTFLEET_AGENT_BINARY_SHA256`. The binary digest is checked before preflight; no registry or simulator image is used.
+
+```sh
+test/load/agentfleet/disruption.sh --execute \
+  --run-id=e2e-<approved-run>-load-directed --org-id=<approved-org> \
+  --case=directed-stream \
+  --server-pod-a=<explicit-pod-a> --server-pod-b=<explicit-pod-b>
+```
+
+The composer resolves both pods to distinct UIDs, ready `server` containers, named `http` ports, `deployment/inari-server` ownership, exact image digests, and unambiguous per-pod `INARI_AGENT_INSTANCE_ID` values. It starts owned `kubectl port-forward pod/<name>` children and real host-side agent children using one mounted identity and separate versioned mappings. It never substitutes a Service, Deployment, ingress, load balancer, fake transport, or fake protocol client.
+
+For each leg, a real summary must report a live connection and the database must show one live `agent_sessions` generation owned by the selected pod. Pod A must be observed before leg B starts; pod B must then own a distinct generation while leg A remains alive. Pod UID/image/owner identity is re-resolved, and any third ownership change before controlled stop, dead child, wrong owner, duplicate generation, missing summary, or incomplete artifact fails the run. Raw pod/owner/session evidence is private and digest-linked; public manifests contain hashes and `ownershipGateSatisfied=false`.
+
+A PASS is **directed-transport-only**. It does not satisfy the full W6 ownership gate, old-owner drain, stale renewal/release, owner death, REST availability, command loss, 42-second convergence, or 30-second reconnect requirements. Those belong to a later separately authorized ownership consumer.
+
+Every child and listener is stopped on success, failure, cancellation, and partial setup. Only selected fixture clients/tuples/rows and owned host resources are removed; full-fleet cleanup is not reused. The full release dataset remains available for agent validation while only the selected cluster and its 50 instances are provisioned. Nightly reset, replica/node state, final health, and residual checks are mandatory. No local kind, simulator push, or `inari-e2e` contact is authorized without the separate G2/candidate-lock/live-window decision.
+
 ## DR permissionMatrix runner (read-only)
 
 The `authz-matrix` command reuses the complete PostgreSQL/Keycloak source, `Rebuilder.Verify`, canonical `ModelV1`, and `OpenExistingOpenFGAStore`. It never creates a store/model, migrates PostgreSQL, writes tuples or emits the DR five-check document. Its only product is `inari.authz-permission-matrix/v1` permissionMatrix evidence; PITR, RPO/RTO, rebuild, replay, canonical smoke and agent reconnect remain independent owner checks.

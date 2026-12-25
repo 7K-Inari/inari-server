@@ -100,7 +100,7 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var execute bool
-	var runID, orgID, shapePath, baselineManifest, profileName, caseName string
+	var runID, orgID, shapePath, baselineManifest, profileName, caseName, serverPodA, serverPodB string
 	flags.BoolVar(&execute, "execute", false, "explicit live execution")
 	flags.StringVar(&runID, "run-id", "", "run ID")
 	flags.StringVar(&orgID, "org-id", "", "organization ID")
@@ -108,6 +108,8 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	flags.StringVar(&baselineManifest, "baseline-manifest", "", "candidate baseline manifest")
 	flags.StringVar(&profileName, "profile", "", "diagnostic profile")
 	flags.StringVar(&caseName, "case", "", "disruption case")
+	flags.StringVar(&serverPodA, "server-pod-a", "", "explicitly selected server pod A")
+	flags.StringVar(&serverPodB, "server-pod-b", "", "explicitly selected server pod B")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -120,8 +122,14 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	if command == "diagnostic" && profileName != "200" && profileName != string(DatasetProfileDiagnostic200) {
 		return fmt.Errorf("agentfleet: unsupported diagnostic profile %q", profileName)
 	}
-	if command == "disruption" && caseName != EventRecoveryCase {
+	if command == "disruption" && caseName != EventRecoveryCase && caseName != DirectedStreamCase {
 		return fmt.Errorf("agentfleet: unsupported disruption case %q", caseName)
+	}
+	if command == "disruption" && caseName == DirectedStreamCase && (serverPodA == "" || serverPodB == "" || serverPodA == serverPodB) {
+		return errors.New("agentfleet: directed stream requires two distinct selected server pods")
+	}
+	if caseName != DirectedStreamCase && (serverPodA != "" || serverPodB != "") {
+		return errors.New("agentfleet: server pod flags are allowed only for directed-stream")
 	}
 	opts, err := liveOptionsFromEnv(runID, orgID)
 	if err != nil {
@@ -143,6 +151,7 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 		return orchestrator.RunDiagnostic200(ctx, baselineManifest)
 	}
 	if command == "disruption" {
+		opts.ServerPodA, opts.ServerPodB = serverPodA, serverPodB
 		orchestrator := &Orchestrator{opts: opts}
 		return orchestrator.RunDisruption(ctx, caseName)
 	}
@@ -216,7 +225,10 @@ func liveOptionsFromEnv(runID, orgID string) (LiveOptions, error) {
 			Metrics: newRecoveryMetricSourceFromEnv(),
 		},
 		EventRecoveryCleanupCommand: os.Getenv("AGENTFLEET_RECOVERY_CLEANUP_COMMAND"),
-		BackupCommand:               os.Getenv("AGENTFLEET_BACKUP_COMMAND"), SuspendResetCommand: os.Getenv("AGENTFLEET_SUSPEND_RESET_COMMAND"),
+		DirectedExecutor: &ProcessDirectedStreamExecutor{
+			AgentBinary: os.Getenv("AGENTFLEET_AGENT_BINARY"), AgentBinarySHA256: os.Getenv("AGENTFLEET_AGENT_BINARY_SHA256"),
+		},
+		BackupCommand: os.Getenv("AGENTFLEET_BACKUP_COMMAND"), SuspendResetCommand: os.Getenv("AGENTFLEET_SUSPEND_RESET_COMMAND"),
 		ResumeResetCommand: os.Getenv("AGENTFLEET_RESUME_RESET_COMMAND"), JanitorCommand: os.Getenv("AGENTFLEET_JANITOR_COMMAND"),
 		ExternalArtifactBase: os.Getenv("AGENTFLEET_EXTERNAL_ARTIFACT_BASE"), ResetStateCommand: os.Getenv("AGENTFLEET_RESET_STATE_COMMAND"),
 		Canary: CanaryOptions{

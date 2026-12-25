@@ -69,7 +69,7 @@ func ValidatePreflight(cfg PreflightConfig) error {
 	switch cfg.Mode {
 	case "", "pre-cleanup-baseline":
 		identitySHA, identityDigest, identityName = cfg.BaselineSHA, cfg.BaselineImageDigest, "baseline SHA/digest"
-	case "candidate", "diagnostic-200":
+	case "candidate", "diagnostic-200", DirectedStreamCase:
 		identitySHA, identityDigest, identityName = cfg.TargetSHA, cfg.TargetImageDigest, "target SHA/digest"
 	default:
 		missing = append(missing, "valid run mode")

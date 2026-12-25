@@ -118,6 +118,7 @@ type RunManifest struct {
 	Shape                     ShapeSummary                 `json:"shape"`
 	Scenarios                 []ScenarioResult             `json:"scenarios"`
 	EventRecovery             *EventRecoveryReport         `json:"eventRecovery,omitempty"`
+	DirectedStream            *DirectedStreamReport        `json:"directedStream,omitempty"`
 	Cleanup                   CleanupEvidence              `json:"cleanup"`
 	ExternalArtifacts         map[string]ArtifactReference `json:"externalArtifacts,omitempty"`
 }
@@ -140,7 +141,7 @@ type ShapeSummary struct {
 }
 
 func validateCandidateProvenance(manifest RunManifest) error {
-	requiresTarget := manifest.Mode == "candidate" || manifest.Mode == "diagnostic-200" || manifest.Mode == EventRecoveryCase
+	requiresTarget := manifest.Mode == "candidate" || manifest.Mode == "diagnostic-200" || manifest.Mode == EventRecoveryCase || manifest.Mode == DirectedStreamCase
 	if !requiresTarget {
 		return nil
 	}
@@ -149,6 +150,18 @@ func validateCandidateProvenance(manifest RunManifest) error {
 	}
 	if !strings.HasPrefix(manifest.TargetImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(manifest.TargetImageDigest, "sha256:"), 32) {
 		return fmt.Errorf("agentfleet: %s target image digest is required", manifest.Mode)
+	}
+	if manifest.Mode == DirectedStreamCase {
+		if manifest.DirectedStream == nil {
+			return errors.New("agentfleet: directed-stream report is required")
+		}
+		if manifest.DirectedStream.ClaimScope != DirectedClaimScope || manifest.DirectedStream.OwnershipGateSatisfied {
+			return errors.New("agentfleet: directed transport cannot satisfy the ownership gate")
+		}
+		if manifest.DirectedStream.Status == "PASS" {
+			return EvaluateDirectedStreamReport(*manifest.DirectedStream)
+		}
+		return nil
 	}
 	if manifest.Mode == EventRecoveryCase {
 		return nil

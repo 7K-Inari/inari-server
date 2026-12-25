@@ -47,6 +47,9 @@ type LiveOptions struct {
 	Scenarios                   []Scenario
 	EventRecoveryExecutor       EventRecoveryExecutor
 	EventRecoveryCleanupCommand string
+	DirectedExecutor            DirectedStreamExecutor
+	ServerPodA                  string
+	ServerPodB                  string
 }
 
 type RedeliveredCommand struct {

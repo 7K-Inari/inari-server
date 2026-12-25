@@ -87,3 +87,19 @@ Run `cleanup.sh` with the same environment and run ID after an interrupted run. 
 ## Evidence
 
 Raw shape templates, identity files, SQL/Prometheus snapshots, and k6 logs stay under the access-controlled `AGENTFLEET_ARTIFACT_ROOT/raw`. The only publishable output is the small sanitized `evidence/v1/<run-id>/manifest.json` produced by the runner. Hand that manifest and its external raw-artifact references to the architecture child for canonical publication; this task does not edit `inari-docs` or `inari-tests`.
+
+## Event-recovery harness (TEST-ONLY; not live approval)
+
+The `event-recovery` disruption case composes a same-package `cmd/inari-server` integration-test victim, an ordinary server survivor, a dedicated migrated PostgreSQL database and an existing OpenFGA store. The helper exists only in `_test.go` and is selected only by `INARI_TEST_EVENT_RECOVERY_HELPER=event-recovery-before-outcome-v1`; production sources and the ordinary binary do not contain that control. No production fault flag, database trigger, chart or public image is introduced.
+
+A run-owned logical `test_decoding` slot is created before the target append/claim and retains committed Claim/Renew/Complete records in LSN/capture order. Complete clears the mutable row, so current-row polling is not accepted as claim evidence. The final persisted victim expiry is read after externally proven SIGKILL and before survivor startup, including every committed renewal. The crash target and all 64 unique backlog events must each be DELIVERED with exactly one visible effect; the target has exactly two attempts and one natural-expiry redelivery. Steady oldest-event lag p95/max remain bounded by 10s/30s and all-delivered post-loss drain by 300s. `claim_expired` uses an explicitly isolated run-local metric baseline/final delta, never a shared global total.
+
+The future guarded entrypoint is:
+
+```sh
+test/load/agentfleet/disruption.sh --case=event-recovery --run-id=e2e-<run>-load
+```
+
+In addition to the shared approved inputs, it requires absolute `AGENTFLEET_RECOVERY_TEST_BINARY` and `AGENTFLEET_SERVER_BINARY` paths, `AGENTFLEET_OPENFGA_STORE_NAME`, an isolated `AGENTFLEET_RECOVERY_PROMETHEUS_URL` with `AGENTFLEET_RECOVERY_METRICS_ISOLATED=true`, and an approved idempotent `AGENTFLEET_RECOVERY_CLEANUP_COMMAND` owning only the run-scoped DB/FGA/process resources. The command is not a public release or registry path. Raw event IDs, claim tokens, owners and CDC records stay protected; public manifests contain only aggregate counts, digests, timings and cleanup.
+
+No local kind is allowed. Use GitHub Actions for kind and long integration suites, coordinate before any long local testcontainers run, and do not contact `inari-e2e` without separate G2/candidate-lock/live-window approval. Current implementation and CI status are not live event-recovery evidence.

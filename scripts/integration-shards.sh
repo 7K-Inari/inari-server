@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.."
 # Critical shard is always required (migrations, leader lease, PostgreSQL outbox,
 # audit, authz, orchestrator, approvals, inventory store). Long tail balanced
 # by integration test file count.
-CRITICAL="internal/db internal/leaderlease internal/audit internal/auditapi internal/planlimits internal/authz internal/authzrebuild internal/orchestrator internal/approvals internal/inventory internal/deploymentplan"
+CRITICAL="internal/db internal/leaderlease internal/audit internal/auditapi internal/planlimits internal/authz internal/authzrebuild internal/orchestrator internal/approvals internal/inventory internal/deploymentplan cmd/inari-server test/load/agentfleet"
 CORE_SERVICES="internal/tenancy internal/scaffold internal/gitrepos internal/gitwebhook"
 MODULES_A="internal/policyservice internal/platformresources internal/extensionhost internal/agentgateway internal/kubeproxy internal/usergit internal/featureflags internal/resourcetargets internal/verification"
 MODULES_B="internal/tenantzonefactory internal/secretstores internal/rbacmaterialize internal/notifications internal/fleetmanager internal/clusterregistry internal/cloudaccounts internal/catalog internal/cache internal/addons internal/clusterdex internal/capabilities"
@@ -50,7 +50,7 @@ packages() {
 verify() {
   local actual expected covered dup missing rc=0
   # Every directory containing integration-tagged test files.
-  actual=$(grep -rl --include='*_test.go' -e '^//go:build integration' internal/ \
+  actual=$(grep -rl --include='*_test.go' -e '^//go:build integration' internal/ cmd/ test/ \
     | xargs -n1 dirname | sort -u)
   # Every directory claimed by the shard map.
   expected=$(for s in $(all_shards); do for p in $(packages "$s"); do echo "${p#./}"; done; done | sort)

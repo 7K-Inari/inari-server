@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"sync"
 	"time"
 
@@ -42,16 +43,27 @@ type SharedPG struct {
 	adminDSN string
 }
 
+func postgresCommandFromEnvironment() []string {
+	if os.Getenv("INARI_TEST_POSTGRES_WAL_LEVEL") == "logical" {
+		return []string{"postgres", "-c", "wal_level=logical"}
+	}
+	return nil
+}
+
 // SharedPostgres starts (once per test binary) a shared Postgres container
 // and returns it. Subsequent calls return the same instance.
 func SharedPostgres(ctx context.Context) (*SharedPG, error) {
 	pgOnce.Do(func() {
-		pg, err := postgres.Run(ctx, "postgres:16-alpine",
+		opts := []testcontainers.ContainerCustomizer{
 			postgres.WithDatabase("inari"),
 			postgres.WithUsername("inari"),
 			postgres.WithPassword("inari"),
 			testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2)),
-		)
+		}
+		if command := postgresCommandFromEnvironment(); len(command) > 0 {
+			opts = append(opts, testcontainers.WithCmd(command...))
+		}
+		pg, err := postgres.Run(ctx, "postgres:16-alpine", opts...)
 		if err != nil {
 			pgErr = err
 			return

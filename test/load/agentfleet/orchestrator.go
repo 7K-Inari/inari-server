@@ -21,30 +21,32 @@ import (
 // LiveOptions binds all state for one run. Secret values enter only through
 // files/environment and are never added to the manifest.
 type LiveOptions struct {
-	Preflight              PreflightConfig
-	RunID                  string
-	OrgID                  string
-	ArtifactRoot           string
-	ShapePath              string
-	DSN                    string
-	Keycloak               KeycloakConfig
-	OpenFGA                TupleWriter
-	Prometheus             *PrometheusClient
-	Canary                 CanaryOptions
-	SimulatorImage         string
-	HarnessSHAs            map[string]string
-	Runner                 CommandRunner
-	BackupCommand          string
-	SuspendResetCommand    string
-	ResumeResetCommand     string
-	JanitorCommand         string
-	ExternalArtifactBase   string
-	ResetStateCommand      string
-	BaselineRunID          string
-	BaselineManifestSHA256 string
-	BaselineShapeSHA256    string
-	Profile                DatasetProfile
-	Scenarios              []Scenario
+	Preflight                   PreflightConfig
+	RunID                       string
+	OrgID                       string
+	ArtifactRoot                string
+	ShapePath                   string
+	DSN                         string
+	Keycloak                    KeycloakConfig
+	OpenFGA                     TupleWriter
+	Prometheus                  *PrometheusClient
+	Canary                      CanaryOptions
+	SimulatorImage              string
+	HarnessSHAs                 map[string]string
+	Runner                      CommandRunner
+	BackupCommand               string
+	SuspendResetCommand         string
+	ResumeResetCommand          string
+	JanitorCommand              string
+	ExternalArtifactBase        string
+	ResetStateCommand           string
+	BaselineRunID               string
+	BaselineManifestSHA256      string
+	BaselineShapeSHA256         string
+	Profile                     DatasetProfile
+	Scenarios                   []Scenario
+	EventRecoveryExecutor       EventRecoveryExecutor
+	EventRecoveryCleanupCommand string
 }
 
 type RedeliveredCommand struct {

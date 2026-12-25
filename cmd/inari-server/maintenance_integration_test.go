@@ -15,6 +15,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv(eventRecoveryHelperModeEnv) == eventRecoveryHelperMode {
+		os.Exit(m.Run())
+	}
+	// The recovery proof uses logical decoding; other packages retain the
+	// shared harness's default WAL configuration.
+	_ = os.Setenv("INARI_TEST_POSTGRES_WAL_LEVEL", "logical")
 	ctx := context.Background()
 	_, _ = testutil.SharedPostgres(ctx)
 	code := m.Run()

@@ -15,6 +15,7 @@ type PreflightConfig struct {
 	ExpectedContext            string
 	ExpectedNamespace          string
 	ExpectedIngress            string
+	Mode                       string
 	BaselineSHA                string
 	BaselineImageDigest        string
 	TargetSHA                  string
@@ -64,11 +65,16 @@ func ValidatePreflight(cfg PreflightConfig) error {
 	if cfg.ExpectedNamespace != ExpectedNamespace || cfg.ExpectedIngress != ExpectedIngress {
 		missing = append(missing, "disposable target")
 	}
-	identitySHA, identityDigest, identityName := cfg.BaselineSHA, cfg.BaselineImageDigest, "baseline SHA/digest"
-	if cfg.TargetSHA != "" || cfg.TargetImageDigest != "" {
+	var identitySHA, identityDigest, identityName string
+	switch cfg.Mode {
+	case "", "pre-cleanup-baseline":
+		identitySHA, identityDigest, identityName = cfg.BaselineSHA, cfg.BaselineImageDigest, "baseline SHA/digest"
+	case "candidate", "diagnostic-200":
 		identitySHA, identityDigest, identityName = cfg.TargetSHA, cfg.TargetImageDigest, "target SHA/digest"
+	default:
+		missing = append(missing, "valid run mode")
 	}
-	if !exactHex(identitySHA, 20) || !strings.HasPrefix(identityDigest, "sha256:") || !exactHex(strings.TrimPrefix(identityDigest, "sha256:"), 32) {
+	if identityName != "" && (!exactHex(identitySHA, 20) || !strings.HasPrefix(identityDigest, "sha256:") || !exactHex(strings.TrimPrefix(identityDigest, "sha256:"), 32)) {
 		missing = append(missing, identityName)
 	}
 	requiredAgents := cfg.RequiredAgents

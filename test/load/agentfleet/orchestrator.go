@@ -75,6 +75,7 @@ func (o *Orchestrator) RunBaseline(ctx context.Context) error {
 
 func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error) {
 	o.mode = mode
+	o.opts.Preflight.Mode = mode
 	if err := o.validate(); err != nil {
 		return err
 	}
@@ -116,8 +117,8 @@ func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error)
 	if err != nil {
 		return err
 	}
-	if mode == "candidate" && shape.SHA256 != o.opts.BaselineShapeSHA256 {
-		return errors.New("agentfleet: candidate shape differs from the linked baseline")
+	if (mode == "candidate" || mode == "diagnostic-200") && shape.SHA256 != o.opts.BaselineShapeSHA256 {
+		return fmt.Errorf("agentfleet: %s shape differs from the linked baseline", mode)
 	}
 	if o.shape.Source == "" {
 		o.shape = summarizeCapturedShape(shape)
@@ -225,6 +226,11 @@ func (o *Orchestrator) verifyRestoration(ctx context.Context, evidence *CleanupE
 func (o *Orchestrator) validate() error {
 	if err := ValidatePreflight(o.opts.Preflight); err != nil {
 		return err
+	}
+	if o.mode == "candidate" || o.mode == "diagnostic-200" {
+		if !validRunID(o.opts.BaselineRunID) || !exactHex(o.opts.BaselineManifestSHA256, 32) || !exactHex(o.opts.BaselineShapeSHA256, 32) {
+			return errors.New("agentfleet: candidate/diagnostic baseline run, manifest digest and linked shape are required")
+		}
 	}
 	if !validRunID(o.opts.RunID) || o.opts.OrgID == "" || o.opts.ArtifactRoot == "" || o.opts.DSN == "" || o.opts.SimulatorImage == "" {
 		return errors.New("agentfleet: run ID, org, artifact root, DSN and simulator image are required")

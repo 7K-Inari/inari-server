@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 type BaselineReference struct {
@@ -43,6 +44,12 @@ func LoadBaselineManifest(path string) (BaselineReference, error) {
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return BaselineReference{}, errors.New("agentfleet: baseline manifest contains trailing JSON")
+	}
+	if !validRunID(manifest.RunID) {
+		return BaselineReference{}, errors.New("agentfleet: baseline manifest run ID is invalid")
+	}
+	if !exactHex(manifest.BaselineSHA, 20) || !strings.HasPrefix(manifest.BaselineImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(manifest.BaselineImageDigest, "sha256:"), 32) {
+		return BaselineReference{}, errors.New("agentfleet: baseline manifest SHA/digest is invalid")
 	}
 	if manifest.Mode != "pre-cleanup-baseline" || manifest.ProtocolIdentities != 100 || manifest.IndependentTenantClusters {
 		return BaselineReference{}, errors.New("agentfleet: baseline manifest has invalid mode or fleet identity")

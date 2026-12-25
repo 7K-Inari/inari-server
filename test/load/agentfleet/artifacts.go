@@ -119,6 +119,7 @@ type RunManifest struct {
 	Scenarios                 []ScenarioResult             `json:"scenarios"`
 	EventRecovery             *EventRecoveryReport         `json:"eventRecovery,omitempty"`
 	DirectedStream            *DirectedStreamReport        `json:"directedStream,omitempty"`
+	Events2x                  *Events2xReport              `json:"events2x,omitempty"`
 	Cleanup                   CleanupEvidence              `json:"cleanup"`
 	ExternalArtifacts         map[string]ArtifactReference `json:"externalArtifacts,omitempty"`
 }
@@ -141,7 +142,7 @@ type ShapeSummary struct {
 }
 
 func validateCandidateProvenance(manifest RunManifest) error {
-	requiresTarget := manifest.Mode == "candidate" || manifest.Mode == "diagnostic-200" || manifest.Mode == EventRecoveryCase || manifest.Mode == DirectedStreamCase
+	requiresTarget := manifest.Mode == "candidate" || manifest.Mode == "diagnostic-200" || manifest.Mode == EventRecoveryCase || manifest.Mode == DirectedStreamCase || manifest.Mode == DiagnosticEvents2x
 	if !requiresTarget {
 		return nil
 	}
@@ -150,6 +151,24 @@ func validateCandidateProvenance(manifest RunManifest) error {
 	}
 	if !strings.HasPrefix(manifest.TargetImageDigest, "sha256:") || !exactHex(strings.TrimPrefix(manifest.TargetImageDigest, "sha256:"), 32) {
 		return fmt.Errorf("agentfleet: %s target image digest is required", manifest.Mode)
+	}
+	if manifest.Mode == DiagnosticEvents2x {
+		if manifest.Events2x == nil {
+			return errors.New("agentfleet: events-2x report is required")
+		}
+		if manifest.Events2x.ClaimScope != "diagnostic-only" {
+			return errors.New("agentfleet: events-2x must remain diagnostic-only")
+		}
+		if !validRunID(manifest.BaselineRunID) || !exactHex(manifest.BaselineManifestSHA256, 32) {
+			return errors.New("agentfleet: events-2x baseline run and manifest SHA-256 are required")
+		}
+		if !exactLowerHex(manifest.Events2x.DatasetSHA256, 32) || !exactLowerHex(manifest.Events2x.BaselineDatasetSHA256, 32) || !exactLowerHex(manifest.Events2x.ShapeSHA256, 32) || !exactLowerHex(manifest.Events2x.SamplerImageDigest, 32) || !exactLowerHex(manifest.Events2x.TemplateSHA256, 32) {
+			return errors.New("agentfleet: events-2x dataset/shape/sampler/template provenance is invalid")
+		}
+		if manifest.Events2x.Status == "COMPLETE" && len(manifest.Events2x.Shards) != 4 {
+			return errors.New("agentfleet: events-2x COMPLETE requires all four shards")
+		}
+		return nil
 	}
 	if manifest.Mode == DirectedStreamCase {
 		if manifest.DirectedStream == nil {

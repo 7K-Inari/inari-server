@@ -50,6 +50,8 @@ type LiveOptions struct {
 	DirectedExecutor            DirectedStreamExecutor
 	ServerPodA                  string
 	ServerPodB                  string
+	EventRateMultiplier         int
+	Events2xEvidence            *ClosedEpochEvidence
 }
 
 type RedeliveredCommand struct {
@@ -65,6 +67,8 @@ type Orchestrator struct {
 	fixture         *FleetFixture
 	database        *db.DB
 	shape           ShapeSummary
+	capturedShape   *CapturedShape
+	events2xReport  *Events2xReport
 	results         []ScenarioResult
 	extensionSecret string
 	evidence        EvidenceStore
@@ -122,6 +126,7 @@ func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error)
 	if err != nil {
 		return err
 	}
+	o.capturedShape = &shape
 	if (mode == "candidate" || mode == "diagnostic-200") && shape.SHA256 != o.opts.BaselineShapeSHA256 {
 		return fmt.Errorf("agentfleet: %s shape differs from the linked baseline", mode)
 	}
@@ -132,6 +137,11 @@ func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error)
 	if err != nil {
 		return err
 	}
+	if o.opts.EventRateMultiplier != 0 {
+		if err := applyEventRateMultiplier(&fixture.Dataset, o.opts.EventRateMultiplier); err != nil {
+			return err
+		}
+	}
 	o.fixture = fixture
 	if err := o.setup(ctx); err != nil {
 		evidence := o.cleanup(context.Background())
@@ -139,6 +149,20 @@ func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error)
 			return errors.Join(err, errors.New("agentfleet: partial setup cleanup/restoration is incomplete"))
 		}
 		return err
+	}
+	if mode == DiagnosticEvents2x {
+		generationErr := o.runEvents2xGeneration(ctx)
+		manifest := o.manifest()
+		manifest.Cleanup = o.cleanup(ctx)
+		o.finishEvents2x(manifest.Cleanup, generationErr)
+		writeErr := o.writeManifest(manifest)
+		if generationErr != nil {
+			return errors.Join(generationErr, writeErr)
+		}
+		if !manifest.Cleanup.Complete() {
+			return errors.Join(errors.New("agentfleet: events-2x cleanup/restoration is incomplete"), writeErr)
+		}
+		return writeErr
 	}
 	manifest := o.manifest()
 	scenarios := o.opts.Scenarios
@@ -172,6 +196,23 @@ func (o *Orchestrator) runFleet(ctx context.Context, mode string) (retErr error)
 		return cleanupErr
 	}
 	return o.writeManifest(manifest)
+}
+
+func (o *Orchestrator) finishEvents2x(cleanup CleanupEvidence, generationErr error) {
+	if o.events2xReport == nil {
+		return
+	}
+	if !o.events2xReport.DrainStart.IsZero() {
+		o.events2xReport.DrainSeconds = time.Since(o.events2xReport.DrainStart).Seconds()
+	}
+	o.events2xReport.Residuals = len(cleanup.Residuals)
+	if generationErr == nil && cleanup.Complete() {
+		o.events2xReport.Status = "COMPLETE"
+		return
+	}
+	o.events2xReport.Status = "INCOMPLETE"
+	o.events2xReport.FirstBottleneck = "not_determinable"
+	o.events2xReport.BottleneckCandidates = append([]string(nil), cleanup.Residuals...)
 }
 
 func (o *Orchestrator) captureOriginalRestoration(ctx context.Context) error {
@@ -1175,6 +1216,9 @@ func (o *Orchestrator) manifest() RunManifest {
 		manifest.TargetImageDigest = o.opts.Preflight.TargetImageDigest
 		manifest.BaselineRunID = o.opts.BaselineRunID
 		manifest.BaselineManifestSHA256 = o.opts.BaselineManifestSHA256
+	}
+	if o.events2xReport != nil {
+		manifest.Events2x = o.events2xReport
 	}
 	if o.fixture != nil {
 		manifest.ProtocolIdentities = len(o.fixture.Dataset.Agents)

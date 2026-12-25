@@ -75,6 +75,7 @@ type Dataset struct {
 	CapabilityIntervalSeconds float64        `json:"capabilityIntervalSeconds"`
 	StatusIntervalSeconds     float64        `json:"statusIntervalSeconds"`
 	Agents                    []AgentSpec    `json:"agents"`
+	rawSHA256                 string
 }
 
 type EventSample struct {
@@ -240,6 +241,12 @@ func GenerateFleetForProfile(shape CapturedShape, runID, orgID string, profile D
 		Version: "v1", Kind: "backend", Manifest: json.RawMessage(`{}`),
 		State: types.ExtensionStateReady, ClientID: "ext-" + extensionName,
 	}
+	raw, err := json.Marshal(fixture.Dataset)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(raw)
+	fixture.Dataset.rawSHA256 = hex.EncodeToString(digest[:])
 	return fixture, nil
 }
 

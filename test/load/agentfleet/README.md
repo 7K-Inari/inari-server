@@ -103,3 +103,25 @@ test/load/agentfleet/disruption.sh --case=event-recovery --run-id=e2e-<run>-load
 In addition to the shared approved inputs, it requires absolute `AGENTFLEET_RECOVERY_TEST_BINARY` and `AGENTFLEET_SERVER_BINARY` paths, `AGENTFLEET_OPENFGA_STORE_NAME`, an isolated `AGENTFLEET_RECOVERY_PROMETHEUS_URL` with `AGENTFLEET_RECOVERY_METRICS_ISOLATED=true`, and an approved idempotent `AGENTFLEET_RECOVERY_CLEANUP_COMMAND` owning only the run-scoped DB/FGA/process resources. The command is not a public release or registry path. Raw event IDs, claim tokens, owners and CDC records stay protected; public manifests contain only aggregate counts, digests, timings and cleanup.
 
 No local kind is allowed. Use GitHub Actions for kind and long integration suites, coordinate before any long local testcontainers run, and do not contact `inari-e2e` without separate G2/candidate-lock/live-window approval. Current implementation and CI status are not live event-recovery evidence.
+
+## DR permissionMatrix runner (read-only)
+
+The `authz-matrix` command reuses the complete PostgreSQL/Keycloak source, `Rebuilder.Verify`, canonical `ModelV1`, and `OpenExistingOpenFGAStore`. It never creates a store/model, migrates PostgreSQL, writes tuples or emits the DR five-check document. Its only product is `inari.authz-permission-matrix/v1` permissionMatrix evidence; PITR, RPO/RTO, rebuild, replay, canonical smoke and agent reconnect remain independent owner checks.
+
+Before execution, the recovery owner supplies:
+
+- a pre-registered `inari.dr-authorization-fixture/v1` with issuing owner, source/model/schema identity, capture timestamp and immutable pre-deletion artifact references;
+- an `inari.dr-authorization-binding/v1` linking the exact fixture digest to the exact recovered run manifest and approved break-glass inventory;
+- digest/byte-verified `inari.dr-pre-deletion-evidence/v1` proving every tombstone existed and supplying its observed positive controls.
+
+The matrix uses explicit Cartesian/applicability rules and stable unique row keys for active/empty/deleted organizations, current/deleted teams, every parent type/edge, platform admins and resource-target grants. Every actual direct superuser is added to the `org_creator` Check universe, including an actual-only subject absent from fixture personas; actual tuples never become expected state. Undeclared grants fail closed. Direct superuser Check rows remain excluded/reported, and the reviewed `org_creator` dependency is handled only by authenticated break-glass evidence.
+
+All generated rows must execute and succeed: expected=generated=executed=succeeded, with zero unexpected allows/denies, ListObjects differences or row errors. Raw identities, tuples, rows and provenance remain access-controlled and digest-linked. Public output contains only counts, versions, digests, timestamps, status and artifact references.
+
+The future guarded entrypoint is:
+
+```sh
+test/load/agentfleet/authz-matrix.sh --run-id=e2e-<recovered-run>-load
+```
+
+Required environment inputs are `AGENTFLEET_AUTHZ_FIXTURE`, `AGENTFLEET_AUTHZ_BINDING`, `AGENTFLEET_AUTHZ_PRE_DELETION_EVIDENCE`, `AGENTFLEET_AUTHZ_TRUSTED_PRE_REGISTERED_MANIFEST_SHA256`, `AGENTFLEET_AUTHZ_RECOVERED_RUN_MANIFEST_SHA256`, and `AGENTFLEET_AUTHZ_DATABASE_SCHEMA_VERSION` (normally `v1`). Existing `AGENTFLEET_DATABASE_URL`, Keycloak admin and OpenFGA endpoint/store-name inputs are reused. Read-only preflight and all G2/live gates remain mandatory; no current execution or recovery claim is implied.

@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -38,7 +39,7 @@ func (f flagAuthorizer) ListObjects(context.Context, string, string, string) ([]
 
 func newMeTestServer(t *testing.T, az authz.Authorizer) *httptest.Server {
 	t.Helper()
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)),
+	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stubValidator{id: &authn.Identity{Subject: "u1"}}, stubReady{})
 	NewMeHandler(az, nil, nil).RegisterRoutes(api)
 	NewHandler(nil, az).RegisterRoutes(api)
@@ -75,7 +76,7 @@ func (s stubMemberResolver) ListMemberRoleNames(context.Context, string, string)
 }
 
 func TestMyPermissionsRoles(t *testing.T) {
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)),
+	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stubValidator{id: &authn.Identity{Subject: "u1", Organizations: []string{"acme"}}}, stubReady{})
 	NewMeHandler(roleAuthorizer{},
 		stubTenantResolver{org: &types.Organization{ID: "org:o1", Slug: "acme"}},
@@ -219,7 +220,7 @@ func (s multiTenantResolver) GetTenant(_ context.Context, slug string) (*types.O
 }
 
 func TestMyPermissionsTenantCapabilities(t *testing.T) {
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)),
+	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stubValidator{id: &authn.Identity{Subject: "u1", Organizations: []string{"acme", "beta", "gamma", "delta"}}}, stubReady{})
 	NewMeHandler(multiRoleAuthorizer{}, multiTenantResolver{orgs: map[string]*types.Organization{
 		"acme":  {ID: "org:o1", Slug: "acme"},
@@ -278,7 +279,7 @@ func TestMyPermissionsTenantCapabilities(t *testing.T) {
 // catch a stray duplicate field or a renamed key, so this decodes the raw
 // JSON into a generic map.
 func TestMyPermissionsContractShape(t *testing.T) {
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)),
+	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stubValidator{id: &authn.Identity{Subject: "u1", Organizations: []string{"acme"}}}, stubReady{})
 	NewMeHandler(roleAuthorizer{},
 		stubTenantResolver{org: &types.Organization{ID: "org:o1", Slug: "acme"}},
@@ -337,7 +338,7 @@ func TestMyPermissionsContractShape(t *testing.T) {
 // A stale org claim (e.g. a deleted tenant still in the token) is skipped
 // instead of failing the whole projection.
 func TestMyPermissionsSkipsStaleOrgClaim(t *testing.T) {
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(nil, nil)),
+	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stubValidator{id: &authn.Identity{Subject: "u1", Organizations: []string{"acme", "ghost"}}}, stubReady{})
 	NewMeHandler(multiRoleAuthorizer{}, multiTenantResolver{orgs: map[string]*types.Organization{
 		"acme": {ID: "org:o1", Slug: "acme"},

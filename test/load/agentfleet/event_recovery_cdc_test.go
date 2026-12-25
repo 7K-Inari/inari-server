@@ -38,6 +38,20 @@ func TestDecodeDeliveryChangePreservesClaimRenewAndComplete(t *testing.T) {
 	}
 }
 
+func TestDecodeDeliveryChangeAcceptsPostgresTypeAnnotations(t *testing.T) {
+	raw := strings.NewReplacer(
+		"outbox_event_id:", "outbox_event_id[bigint]:",
+		"claim_token:", "claim_token[uuid]:",
+		"leased_at:", "leased_at[timestamp with time zone]:",
+		"lease_expires_at:", "lease_expires_at[timestamp with time zone]:",
+		"updated_at:", "updated_at[timestamp with time zone]:",
+	).Replace(testDeliveryClaim) + " next_attempt_at[timestamp with time zone]:'2026-12-25 01:00:00+00'"
+	claim, ok, err := decodeDeliveryChange(RawChange{Data: raw}, nil)
+	if err != nil || !ok || claim.Kind != "claim" || claim.LeasedAt.IsZero() || claim.LeaseExpiresAt.IsZero() {
+		t.Fatalf("typed delivery claim = %+v ok=%t err=%v", claim, ok, err)
+	}
+}
+
 func TestDecodeDeliveryChangeSkipsUnrelatedRecords(t *testing.T) {
 	for _, raw := range []string{
 		"BEGIN 900",

@@ -412,8 +412,11 @@ func stopOrdinaryRecoveryServer(process *recoveryServerProcess) error {
 		return err
 	case <-time.After(15 * time.Second):
 		_ = process.cmd.Process.Kill()
-		<-done
+		waitErr := <-done
 		process.exited = true
+		if waitErr != nil {
+			return errors.Join(errors.New("agentfleet: ordinary server did not drain within 15s"), waitErr)
+		}
 		return errors.New("agentfleet: ordinary server did not drain within 15s")
 	}
 }

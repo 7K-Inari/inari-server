@@ -199,6 +199,7 @@ func splitTestDecodingFields(input string) (map[string]string, error) {
 	var tokens []string
 	start := -1
 	quoted := false
+	bracketDepth := 0
 	for i := 0; i < len(input); i++ {
 		if input[i] == '\'' {
 			if quoted && i+1 < len(input) && input[i+1] == '\'' {
@@ -207,7 +208,18 @@ func splitTestDecodingFields(input string) (map[string]string, error) {
 			}
 			quoted = !quoted
 		}
-		if unicode.IsSpace(rune(input[i])) && !quoted {
+		if !quoted {
+			switch input[i] {
+			case '[':
+				bracketDepth++
+			case ']':
+				bracketDepth--
+				if bracketDepth < 0 {
+					return nil, errors.New("event recovery: unbalanced type annotation")
+				}
+			}
+		}
+		if unicode.IsSpace(rune(input[i])) && !quoted && bracketDepth == 0 {
 			if start >= 0 {
 				tokens = append(tokens, input[start:i])
 				start = -1
@@ -218,8 +230,8 @@ func splitTestDecodingFields(input string) (map[string]string, error) {
 			start = i
 		}
 	}
-	if quoted {
-		return nil, errors.New("event recovery: unterminated quoted value")
+	if quoted || bracketDepth != 0 {
+		return nil, errors.New("event recovery: unterminated quoted value or type annotation")
 	}
 	if start >= 0 {
 		tokens = append(tokens, input[start:])
@@ -230,6 +242,9 @@ func splitTestDecodingFields(input string) (map[string]string, error) {
 		if !found || key == "" {
 			return nil, fmt.Errorf("event recovery: malformed field %q", token)
 		}
+		// test_decoding appends SQL types such as [timestamp with time zone]
+		// to column names; the canonical field name precedes the annotation.
+		key = strings.SplitN(key, "[", 2)[0]
 		if _, exists := fields[key]; exists {
 			return nil, fmt.Errorf("event recovery: duplicate field %q", key)
 		}

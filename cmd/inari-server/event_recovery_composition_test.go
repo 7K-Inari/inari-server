@@ -43,7 +43,9 @@ func TestEventRecoveryHelperUsesCanonicalWorkerComposition(t *testing.T) {
 }
 
 func TestProductionSourcesExcludeEventRecoveryHelper(t *testing.T) {
-	assertNoRecoveryHelperMarkers(t, ".")
+	if err := assertNoRecoveryHelperMarkers(t, "."); err != nil {
+		t.Fatal(err)
+	}
 	withMarker := t.TempDir()
 	if err := os.WriteFile(filepath.Join(withMarker, "main.go"), []byte("package main\n// INARI_TEST_EVENT_RECOVERY_HELPER must not appear in production\n"), 0o600); err != nil {
 		t.Fatal(err)

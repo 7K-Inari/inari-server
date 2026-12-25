@@ -80,6 +80,25 @@ test/load/agentfleet/diagnostic.sh \
 It runs a separately labeled 300-second S2-style peak with 100 active syncs.
 These results are diagnostic headroom, not a hidden 100-cluster release gate.
 
+## Events-2x diagnostic (TEST-ONLY; not a release gate)
+
+The `events-2x` profile is a separate 100-agent/5,000-instance, one-hour diagnostic. It consumes authenticated closed-epoch S1 evidence with all four shards, 25 unique agents per shard, start/final counters, actual G0/G1 boundaries, activeSeconds, and digest-bound artifact references. Missing, tampered, mismatched, or historically unavailable inputs return **BLOCKED before preflight/mutation**; they are never estimated or backfilled. Post-start observation, finality, boundary, or timeout failures are **INCOMPLETE**, never a healthy zero.
+
+```sh
+test/load/agentfleet/diagnostic.sh \
+  --run-id=e2e-v1-events2x-<utc>-load-<sha> --org-id=<org-id> \
+  --shape=<baseline-shape.json> --baseline-manifest=<baseline-manifest.json> \
+  --profile=events-2x --closed-epoch-evidence=<closed-epoch.json>
+```
+
+The canonical family ledger maps capability and status ticks to exactly halved intervals, shared-tick addon reports to the same status-tick halving, and extension ACK/NACK to a 150-second scheduler (offsets 0,150,…,3450, none at 3600). Other successful orchestration families block the run. Keepalive, token and connection metrics are outside successful-load targets; send-error families are not successful load. Full/empty syncs remain payload variants rather than independent rates.
+
+Four simulator shards arm a common requested G0 and G1=G0+3600s with the merged StopProduction API. At G1, new admission closes; accepted pre-G1 commands, journal writes, terminal ACK/NACK and in-flight sends finish before final C1 counters are read. Final summaries must exactly reconcile to C1, and `activeSeconds=actual G1-actual G0` excludes quiescence, summary reads and drain. Post-G1/post-ack or unattributable production invalidates finality.
+
+The report records target and achieved messages/s and bytes/s per family, payload distributions, dataset/shape/sampler/template digests, active windows, outbox lag/drain and clock uncertainty. No achieved-ratio, lag, drain, target, or S1–S5 threshold is added. `diagnostic COMPLETE` is possible only after all evidence and cleanup exist. Bottleneck reporting is `not_observed` only when no candidate is seen, otherwise `not_determinable` with unordered candidates; capacity is never called unlimited.
+
+No local kind, simulator push, or `inari-e2e` contact is authorized by this implementation. Later execution requires G2, a healthy 100-cluster candidate, ordinary and separate diagnostic capacity attestation, private registry/run ownership, and a separate live-window decision.
+
 `baseline.sh` registers signal handling through the Go command, runs backup/reset maintenance, the real canary, a fixed 15-minute shape capture, setup/warm-up, S1 with the S5 overlay, S2, S3, S4, and cleanup/restoration. Failures remain in the manifest. Any safety or measurement blocker stops before the next mutation.
 
 Run `cleanup.sh` with the same environment and run ID after an interrupted run. It is idempotent and safe after partial setup. Final success requires zero residuals and restored reset/replica/node state.

@@ -69,7 +69,7 @@ func ValidatePreflight(cfg PreflightConfig) error {
 	switch cfg.Mode {
 	case "", "pre-cleanup-baseline":
 		identitySHA, identityDigest, identityName = cfg.BaselineSHA, cfg.BaselineImageDigest, "baseline SHA/digest"
-	case "candidate", "diagnostic-200", DirectedStreamCase:
+	case "candidate", "diagnostic-200", DirectedStreamCase, DiagnosticEvents2x:
 		identitySHA, identityDigest, identityName = cfg.TargetSHA, cfg.TargetImageDigest, "target SHA/digest"
 	default:
 		missing = append(missing, "valid run mode")
@@ -86,6 +86,10 @@ func ValidatePreflight(cfg PreflightConfig) error {
 	if requiredAgents > 100 {
 		capacityApproved = capacityApproved && cfg.DiagnosticCapacityApproved
 		capacityName = fmt.Sprintf("%d-agent capacity", requiredAgents)
+	}
+	if cfg.Mode == DiagnosticEvents2x {
+		capacityApproved = capacityApproved && cfg.DiagnosticCapacityApproved
+		capacityName = "diagnostic capacity"
 	}
 	checks := []struct {
 		ok   bool

@@ -100,7 +100,7 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var execute bool
-	var runID, orgID, shapePath, baselineManifest, profileName, caseName, serverPodA, serverPodB string
+	var runID, orgID, shapePath, baselineManifest, profileName, caseName, serverPodA, serverPodB, closedEpochEvidence string
 	flags.BoolVar(&execute, "execute", false, "explicit live execution")
 	flags.StringVar(&runID, "run-id", "", "run ID")
 	flags.StringVar(&orgID, "org-id", "", "organization ID")
@@ -110,6 +110,7 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	flags.StringVar(&caseName, "case", "", "disruption case")
 	flags.StringVar(&serverPodA, "server-pod-a", "", "explicitly selected server pod A")
 	flags.StringVar(&serverPodB, "server-pod-b", "", "explicitly selected server pod B")
+	flags.StringVar(&closedEpochEvidence, "closed-epoch-evidence", "", "authenticated closed-epoch S1 evidence")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -119,8 +120,11 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	if (command == "candidate" || command == "diagnostic") && baselineManifest == "" {
 		return errors.New("agentfleet: candidate baseline manifest is required")
 	}
-	if command == "diagnostic" && profileName != "200" && profileName != string(DatasetProfileDiagnostic200) {
+	if command == "diagnostic" && profileName != "200" && profileName != string(DatasetProfileDiagnostic200) && profileName != DiagnosticEvents2x {
 		return fmt.Errorf("agentfleet: unsupported diagnostic profile %q", profileName)
+	}
+	if command == "diagnostic" && profileName == DiagnosticEvents2x && closedEpochEvidence == "" {
+		return errors.New("agentfleet: events-2x requires closed-epoch S1 evidence")
 	}
 	if command == "disruption" && caseName != EventRecoveryCase && caseName != DirectedStreamCase {
 		return fmt.Errorf("agentfleet: unsupported disruption case %q", caseName)
@@ -148,6 +152,9 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 	}
 	if command == "diagnostic" {
 		orchestrator := &Orchestrator{opts: opts}
+		if profileName == DiagnosticEvents2x {
+			return orchestrator.RunDiagnosticEvents2x(ctx, baselineManifest, closedEpochEvidence)
+		}
 		return orchestrator.RunDiagnostic200(ctx, baselineManifest)
 	}
 	if command == "disruption" {

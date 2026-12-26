@@ -33,6 +33,12 @@ func TestCanaryValuesUsesAgentControlPlane(t *testing.T) {
 	if strings.Contains(rendered, "controlPlane: https://inari-e2e.7kgroup.org") {
 		t.Fatalf("REST-only host rendered as agent control plane: %s", rendered)
 	}
+	if !strings.Contains(rendered, "remotePath: inari/clusters/test/oidc-client-secret") {
+		t.Fatalf("typed cluster ID was not stripped from Vault path: %s", rendered)
+	}
+	if strings.Contains(rendered, "remotePath: inari/clusters/cluster:") {
+		t.Fatalf("typed cluster ID leaked into Vault path: %s", rendered)
+	}
 }
 
 func TestReplayRegistrationTokenRequiresUsedTokenResponse(t *testing.T) {

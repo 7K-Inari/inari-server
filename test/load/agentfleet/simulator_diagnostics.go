@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"time"
 )
 
 // captureSimulatorDiagnostics retains protected diagnostics before cleanup.
@@ -33,4 +35,35 @@ func (o *Orchestrator) captureSimulatorDiagnostics(ctx context.Context, scenario
 		}
 	}
 	return directory
+}
+
+// captureResyncDiagnostics retains per-shard terminal state while simulators
+// are still alive. Summaries contain no mounted identity material.
+func (o *Orchestrator) captureResyncDiagnostics(pending map[string]time.Time, expected map[string]string) string {
+	directory := filepath.Join(o.opts.ArtifactRoot, "raw", o.opts.RunID)
+	_ = os.MkdirAll(directory, 0o700)
+	pendingIDs := make([]string, 0, len(pending))
+	for clusterID := range pending {
+		pendingIDs = append(pendingIDs, clusterID)
+	}
+	sort.Strings(pendingIDs)
+	report := map[string]any{
+		"pendingClusterIds": pendingIDs,
+		"pendingCount":      len(pendingIDs),
+		"expectedCount":     len(expected),
+		"shards":            map[string]any{},
+	}
+	shards := report["shards"].(map[string]any)
+	for shard := 0; shard < 4; shard++ {
+		key := fmt.Sprintf("shard-%d", shard)
+		summaries, err := o.shardSummaries(shard)
+		if err != nil {
+			shards[key] = map[string]string{"error": err.Error()}
+			continue
+		}
+		shards[key] = map[string]any{"summaries": summaries}
+	}
+	path := filepath.Join(directory, "warmup-resync-diagnostics.json")
+	_ = WritePrivateJSON(path, report)
+	return path
 }

@@ -989,7 +989,8 @@ func (o *Orchestrator) waitResync(ctx context.Context, expected map[string]strin
 			return durations, err
 		}
 		if time.Since(start) > time.Duration(timeoutSeconds)*time.Second {
-			return durations, fmt.Errorf("agentfleet: %d resyncs exceeded %ds", len(pending), timeoutSeconds)
+			path := o.captureResyncDiagnostics(pending, expected)
+			return durations, fmt.Errorf("agentfleet: %d resyncs exceeded %ds (diagnostics: %s)", len(pending), timeoutSeconds, path)
 		}
 		select {
 		case <-time.After(250 * time.Millisecond):

@@ -38,6 +38,7 @@ func TestSimulatorManifestUsesVerifiedArtifactDelivery(t *testing.T) {
 		"emptyDir: {}",
 		"runAsNonRoot: true",
 		"automountServiceAccountToken: false",
+		"imagePullSecrets:\n        - name: harbor-docker-pull",
 	} {
 		if !strings.Contains(manifest, required) {
 			t.Fatalf("simulator manifest missing %q", required)

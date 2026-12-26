@@ -2,7 +2,7 @@
 
 This directory owns the schema-valid dataset, resource-ref assignments, real extension `InvokeAction` driver, SQL/Prometheus collection, S1–S5 assertions, live manifests, and sanitized evidence for the pre-cleanup baseline. The simulator and its real protocol lifecycle live in `inari-agent/test/load/agentfleet`.
 
-Large capability schemas are stored once in `capabilityTemplates` and referenced by per-agent `templateIndex` entries. The generator uploads the resulting dataset to the run-scoped private evidence object and creates a run-labeled delivery Secret without logging credentials. Each simulator downloads that object into an `emptyDir` and verifies the exact raw SHA-256 before startup; no oversized ConfigMap or dataset-presigning URL is used.
+Large capability schemas are stored once in `capabilityTemplates` and referenced by per-agent `templateIndex` entries. The generator uploads the resulting dataset to the run-scoped private evidence object and creates a run-labeled delivery Secret without logging credentials. Each simulator downloads that object into an `emptyDir` and verifies the exact raw SHA-256 before startup; no oversized ConfigMap or dataset-presigning URL is used. The pod references the existing `harbor-docker-pull` imagePullSecret for the private simulator image without copying registry credentials into the manifest.
 
 The 100 bulk identities are explicitly **not 100 independent tenant clusters** and are not registration-load measurements. One released-agent canary proves the real registration/ESO/Vault path and supplies the empirical payload/rate shape. S5 is the final 11-minute S1 overlay; S4 is the only restart. No candidate, HA/DR, headroom, or production-logic change belongs here.
 

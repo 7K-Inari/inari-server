@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -302,20 +303,50 @@ func replayRegistrationToken(ctx context.Context, client *http.Client, opts Cana
 	return nil
 }
 
+func allocateCanaryLoopbackPort() (int, error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		return 0, err
+	}
+	return port, nil
+}
+
 func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptions, namespace string) (CapturedShape, ShapeSummary, error) {
 	podBytes, err := exec.CommandContext(ctx, "kubectl", "--namespace", namespace, "get", "pods", "-l", "app.kubernetes.io/name=inari-agent", "-o", "jsonpath={.items[0].metadata.name}").Output()
 	if err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
+	portNumber, err := allocateCanaryLoopbackPort()
+	if err != nil {
+		return CapturedShape{}, ShapeSummary{}, fmt.Errorf("agentfleet: allocate shape loopback port: %w", err)
+	}
 	portCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	port := exec.CommandContext(portCtx, "kubectl", "--namespace", namespace, "port-forward", "pod/"+strings.TrimSpace(string(podBytes)), "18080:8080")
+	var portOutput bytes.Buffer
+	port := exec.CommandContext(portCtx, "kubectl", "--address", "127.0.0.1", "--namespace", namespace, "port-forward", "pod/"+strings.TrimSpace(string(podBytes)), fmt.Sprintf("%d:8080", portNumber))
+	port.Stdout = &portOutput
+	port.Stderr = &portOutput
 	if err := port.Start(); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	defer func() { _ = port.Process.Kill(); _, _ = port.Process.Wait() }()
-	time.Sleep(time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:18080/shape", nil)
+	forwardWait := make(chan struct{})
+	var forwardErr error
+	go func() {
+		forwardErr = port.Wait()
+		close(forwardWait)
+	}()
+	forwardExited := false
+	defer func() {
+		_ = port.Process.Kill()
+		if !forwardExited {
+			<-forwardWait
+		}
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/shape", portNumber), nil)
 	if err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
@@ -349,6 +380,9 @@ func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptio
 			}
 		}
 		select {
+		case <-forwardWait:
+			forwardExited = true
+			return CapturedShape{}, ShapeSummary{}, fmt.Errorf("agentfleet: shape port-forward stopped: %v (%s)", forwardErr, bytes.TrimSpace(portOutput.Bytes()))
 		case <-ctx.Done():
 			return CapturedShape{}, ShapeSummary{}, ctx.Err()
 		case <-timeout.C:

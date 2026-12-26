@@ -68,6 +68,7 @@ type Orchestrator struct {
 	database        *db.DB
 	shape           ShapeSummary
 	capturedShape   *CapturedShape
+	datasetURI      string
 	events2xReport  *Events2xReport
 	results         []ScenarioResult
 	extensionSecret string
@@ -400,7 +401,7 @@ func (o *Orchestrator) setup(ctx context.Context) error {
 	if err := WritePrivateJSON(datasetPath, o.fixture.Dataset); err != nil {
 		return err
 	}
-	if err := applyNamespacedFile(ctx, "configmap", "agentfleet-dataset", "dataset.json", datasetPath); err != nil {
+	if err := o.deliverDataset(ctx, datasetPath); err != nil {
 		return err
 	}
 	for shard := 0; shard < 4; shard++ {
@@ -467,6 +468,9 @@ func applyNamespacedFileInNamespace(ctx context.Context, namespace, kind, name, 
 }
 
 func (o *Orchestrator) applySimulator(ctx context.Context, scenario string) error {
+	if o.datasetURI == "" {
+		return errors.New("agentfleet: dataset artifact URI is not configured")
+	}
 	template, err := os.ReadFile(filepath.Join("test", "load", "agentfleet", "manifests", "simulator.yaml"))
 	if err != nil {
 		return err
@@ -476,6 +480,7 @@ func (o *Orchestrator) applySimulator(ctx context.Context, scenario string) erro
 		text := strings.NewReplacer(
 			"${RUN_ID}", o.opts.RunID, "${SHARD_INDEX}", fmt.Sprintf("%d", shard),
 			"${SIMULATOR_IMAGE}", o.opts.SimulatorImage, "${SCENARIO}", scenario,
+			"${DATASET_URI}", o.datasetURI, "${DATASET_FETCHER_IMAGE}", datasetFetcherImage,
 		).Replace(string(template))
 		rendered.WriteString(text)
 	}
@@ -1283,7 +1288,7 @@ func (o *Orchestrator) performCleanup(ctx context.Context) CleanupEvidence {
 			evidence.GeneratorsStopped = false
 		}
 	}
-	for _, resource := range []string{"secret/agentfleet-control", "configmap/agentfleet-dataset"} {
+	for _, resource := range []string{"secret/agentfleet-control", "secret/agentfleet-dataset", "configmap/agentfleet-dataset"} {
 		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "delete", resource, "--ignore-not-found").Run(); err != nil {
 			evidence.GeneratorsStopped = false
 		}
@@ -1315,7 +1320,7 @@ func (o *Orchestrator) performCleanup(ctx context.Context) CleanupEvidence {
 	} else if text := strings.TrimSpace(string(residual)); text != "" {
 		evidence.Residuals = append(evidence.Residuals, strings.Split(text, "\n")...)
 	}
-	for _, resource := range []string{"secret/agentfleet-control", "configmap/agentfleet-dataset"} {
+	for _, resource := range []string{"secret/agentfleet-control", "secret/agentfleet-dataset", "configmap/agentfleet-dataset"} {
 		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "get", resource, "-o", "name").Run(); err == nil {
 			evidence.Residuals = append(evidence.Residuals, resource)
 		}

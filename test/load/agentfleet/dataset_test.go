@@ -63,6 +63,15 @@ func TestGenerateFleetExactEnvelopeAndResourceRefs(t *testing.T) {
 	if len(first.Dataset.Agents) != 100 || len(first.Clusters) != 100 || len(first.Instances) != 5000 {
 		t.Fatalf("agents/clusters/instances = %d/%d/%d", len(first.Dataset.Agents), len(first.Clusters), len(first.Instances))
 	}
+	if len(first.Dataset.CapabilityTemplates) != 1 || string(first.Dataset.CapabilityTemplates[0].Schema) != `{"type":"object"}` {
+		t.Fatalf("shared capability templates = %+v", first.Dataset.CapabilityTemplates)
+	}
+	for i, agent := range first.Dataset.Agents {
+		capability := agent.Capabilities[0]
+		if capability.TemplateIndex == nil || *capability.TemplateIndex != 0 || capability.Kind != "" || len(capability.Schema) != 0 || capability.Name != agent.ClusterID+"-cap-000" {
+			t.Fatalf("agent %d capability reference = %+v", i, capability)
+		}
+	}
 	ids := map[string]bool{}
 	uids := map[string]bool{}
 	perCluster := map[string]int{}

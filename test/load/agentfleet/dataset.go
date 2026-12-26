@@ -17,14 +17,15 @@ import (
 
 // Serializable protocol shapes mirror the agent harness's public fixture JSON.
 type CapabilitySpec struct {
-	Kind           string          `json:"kind"`
+	Kind           string          `json:"kind,omitempty"`
 	Group          string          `json:"group,omitempty"`
 	Name           string          `json:"name"`
 	Version        string          `json:"version,omitempty"`
 	Schema         json.RawMessage `json:"schema,omitempty"`
 	UIHints        json.RawMessage `json:"uiHints,omitempty"`
-	ManagementMode string          `json:"managementMode"`
+	ManagementMode string          `json:"managementMode,omitempty"`
 	Action         string          `json:"action,omitempty"`
+	TemplateIndex  *int            `json:"templateIndex,omitempty"`
 }
 
 type ResourceRefSpec struct {
@@ -66,15 +67,16 @@ const (
 )
 
 type Dataset struct {
-	SchemaVersion             string         `json:"schemaVersion"`
-	Profile                   DatasetProfile `json:"profile,omitempty"`
-	RunID                     string         `json:"runId"`
-	ShapeSHA256               string         `json:"shapeSha256"`
-	ShapeSource               string         `json:"shapeSource"`
-	CapturedAt                time.Time      `json:"capturedAt"`
-	CapabilityIntervalSeconds float64        `json:"capabilityIntervalSeconds"`
-	StatusIntervalSeconds     float64        `json:"statusIntervalSeconds"`
-	Agents                    []AgentSpec    `json:"agents"`
+	SchemaVersion             string           `json:"schemaVersion"`
+	Profile                   DatasetProfile   `json:"profile,omitempty"`
+	RunID                     string           `json:"runId"`
+	ShapeSHA256               string           `json:"shapeSha256"`
+	ShapeSource               string           `json:"shapeSource"`
+	CapturedAt                time.Time        `json:"capturedAt"`
+	CapabilityIntervalSeconds float64          `json:"capabilityIntervalSeconds"`
+	StatusIntervalSeconds     float64          `json:"statusIntervalSeconds"`
+	CapabilityTemplates       []CapabilitySpec `json:"capabilityTemplates,omitempty"`
+	Agents                    []AgentSpec      `json:"agents"`
 	rawSHA256                 string
 }
 
@@ -180,20 +182,24 @@ func GenerateFleetForProfile(shape CapturedShape, runID, orgID string, profile D
 		SchemaVersion: "v1", Profile: profile, RunID: runID, ShapeSHA256: shape.SHA256,
 		ShapeSource: shape.Source, CapturedAt: shape.CapturedAt,
 		CapabilityIntervalSeconds: capabilityInterval, StatusIntervalSeconds: statusInterval,
+		CapabilityTemplates: append([]CapabilitySpec(nil), shape.Capabilities...),
 	}}
+	for i := range fixture.Dataset.CapabilityTemplates {
+		if fixture.Dataset.CapabilityTemplates[i].ManagementMode == "" {
+			fixture.Dataset.CapabilityTemplates[i].ManagementMode = "observe-only"
+		}
+		if fixture.Dataset.CapabilityTemplates[i].Action == "" {
+			fixture.Dataset.CapabilityTemplates[i].Action = "upsert"
+		}
+	}
 	for i := 0; i < expectedAgents; i++ {
 		clusterID := fmt.Sprintf("%s-c%03d", runID, i)
 		agent := AgentSpec{TenantID: orgID, ClusterID: clusterID, Addons: append([]AddonSpec(nil), shape.Addons...)}
-		for j, template := range shape.Capabilities {
-			capability := template
-			capability.Name = fmt.Sprintf("%s-cap-%03d", clusterID, j)
-			if capability.ManagementMode == "" {
-				capability.ManagementMode = "observe-only"
-			}
-			if capability.Action == "" {
-				capability.Action = "upsert"
-			}
-			agent.Capabilities = append(agent.Capabilities, capability)
+		for j := range shape.Capabilities {
+			index := j
+			agent.Capabilities = append(agent.Capabilities, CapabilitySpec{
+				Name: fmt.Sprintf("%s-cap-%03d", clusterID, j), TemplateIndex: &index,
+			})
 		}
 		fixture.Clusters = append(fixture.Clusters, types.Cluster{
 			ID: clusterID, OrgID: orgID, Name: clusterID, State: types.ClusterStateActive,

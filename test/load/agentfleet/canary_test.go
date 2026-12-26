@@ -58,7 +58,9 @@ func TestReplayRegistrationTokenRequiresUsedTokenResponse(t *testing.T) {
 			connecthttp.Mount(mux, rpc)
 			server := httptest.NewServer(mux)
 			defer server.Close()
-			opts := CanaryOptions{APIBase: server.URL}
+			// A distinct, unusable REST endpoint proves replay never falls back to
+			// the REST-only host instead of the agent Connect gateway.
+			opts := CanaryOptions{APIBase: "http://127.0.0.1:1", AgentControlPlane: server.URL}
 			err := replayRegistrationToken(context.Background(), server.Client(), opts, "spent-token")
 			if (err != nil) != test.wantErr {
 				t.Fatalf("replayRegistrationToken error = %v, wantErr=%t", err, test.wantErr)

@@ -177,7 +177,7 @@ func (r *shapeReplacingRunner) Run(_ context.Context, name string, args ...strin
 	case strings.Contains(joined, "get namespace"):
 		return "inari-e2e", nil
 	case strings.Contains(joined, "get httproute"):
-		return ExpectedIngress, nil
+		return ExpectedIngress + " " + ExpectedAgentIngress, nil
 	case strings.Contains(joined, "get deployments"):
 		return `{"items":[{"metadata":{"name":"inari-server"},"spec":{"replicas":2}}]}`, nil
 	case strings.Contains(joined, "get nodes"):

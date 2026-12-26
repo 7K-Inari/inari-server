@@ -21,7 +21,7 @@ func (r *recoveryPreflightRunner) Run(_ context.Context, name string, args ...st
 	case strings.Contains(joined, "get namespace"):
 		return "namespace/inari-e2e", nil
 	case strings.Contains(joined, "get httproute"):
-		return ExpectedIngress, nil
+		return ExpectedIngress + " " + ExpectedAgentIngress, nil
 	case strings.Contains(joined, "get deployments"):
 		return `{"items":[{"metadata":{"name":"inari-server"},"spec":{"replicas":2}}]}`, nil
 	case strings.Contains(joined, "get nodes"):

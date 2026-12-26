@@ -78,7 +78,7 @@ func (r *cleanupRunner) Run(_ context.Context, name string, args ...string) (str
 	case name == "kubectl" && strings.Contains(joined, "current-context"):
 		return "disposable-e2e", nil
 	case name == "kubectl" && strings.Contains(joined, "hostnames"):
-		return ExpectedIngress, nil
+		return ExpectedIngress + " " + ExpectedAgentIngress, nil
 	case name == "kubectl" && strings.Contains(joined, "get deployments"):
 		return `{"items":[{"metadata":{"name":"inari-server"},"spec":{"replicas":2}}]}`, nil
 	case name == "kubectl" && strings.Contains(joined, "get nodes"):

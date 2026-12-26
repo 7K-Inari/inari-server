@@ -39,7 +39,8 @@ func TestValidatePreflightFailsOnEveryUnprovenPrerequisite(t *testing.T) {
 }
 
 type fakeRunner struct {
-	commands []string
+	commands  []string
+	omitAgent bool
 }
 
 func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -48,7 +49,10 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		return "disposable-e2e\n", nil
 	}
 	if strings.Contains(strings.Join(args, " "), "hostnames") {
-		return "inari-e2e.7kgroup.org\n", nil
+		if f.omitAgent {
+			return "inari-e2e.7kgroup.org\n", nil
+		}
+		return "inari-e2e.7kgroup.org inari-e2e-gw.7kgroup.org\n", nil
 	}
 	return "inari-e2e\n", nil
 }
@@ -77,5 +81,11 @@ func TestRunPreflightUsesOnlyReadOnlyTargetChecks(t *testing.T) {
 	}
 	if !strings.Contains(joined, "current-context") {
 		t.Fatalf("target identity was not proven: %s", joined)
+	}
+}
+
+func TestRunPreflightRequiresAgentGatewayIngress(t *testing.T) {
+	if err := RunPreflight(context.Background(), validPreflight(), &fakeRunner{omitAgent: true}); err == nil || !strings.Contains(err.Error(), "agent gateway ingress") {
+		t.Fatalf("missing agent gateway ingress passed: %v", err)
 	}
 }

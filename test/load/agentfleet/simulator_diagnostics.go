@@ -53,6 +53,30 @@ func (o *Orchestrator) captureResyncDiagnostics(pending map[string]time.Time, ex
 		"expectedCount":     len(expected),
 		"shards":            map[string]any{},
 	}
+	if o.database == nil {
+		report["databaseError"] = "database unavailable"
+	} else {
+		states := []map[string]any{}
+		for _, clusterID := range pendingIDs {
+			state := map[string]any{"clusterId": clusterID}
+			var checksum string
+			var lastSeen time.Time
+			if err := o.database.Pool.QueryRow(context.Background(), `SELECT capability_checksum, last_seen_at FROM clusters WHERE id = $1`, clusterID).Scan(&checksum, &lastSeen); err != nil {
+				state["error"] = err.Error()
+			} else {
+				state["capabilityChecksum"] = checksum
+				state["lastSeenAt"] = lastSeen
+				var capabilities int
+				if err := o.database.Pool.QueryRow(context.Background(), `SELECT count(*) FROM capabilities WHERE cluster_id = $1`, clusterID).Scan(&capabilities); err != nil {
+					state["error"] = err.Error()
+				} else {
+					state["capabilityRows"] = capabilities
+				}
+			}
+			states = append(states, state)
+		}
+		report["clusterStates"] = states
+	}
 	shards := report["shards"].(map[string]any)
 	for shard := 0; shard < 4; shard++ {
 		key := fmt.Sprintf("shard-%d", shard)

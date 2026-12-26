@@ -1,6 +1,6 @@
 {
-  "version": "v2-sha256-18482b134089f0612eb965df204dd3cf9bb23227faab2d5bf77db3e268d4ec1f",
-  "sha256": "18482b134089f0612eb965df204dd3cf9bb23227faab2d5bf77db3e268d4ec1f",
+  "version": "v2-sha256-c8581e6986a90e041e9e88da47a5a6a45fafbd8f348d4ca73726002e903e2027",
+  "sha256": "c8581e6986a90e041e9e88da47a5a6a45fafbd8f348d4ca73726002e903e2027",
   "model": {
     "schema_version": "1.1",
     "type_definitions": [
@@ -3589,6 +3589,28 @@
                 }
               ]
             },
+            "allow_verification_suites_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_verification_suites_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_zones_zones_manage": {
               "directly_related_user_types": [
                 {
@@ -4326,6 +4348,28 @@
                 }
               ]
             },
+            "deny_verification_suites_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_verification_suites_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "deny_zones_zones_manage": {
               "directly_related_user_types": [
                 {
@@ -4586,6 +4630,12 @@
             "this": {}
           },
           "allow_templates_templates_read": {
+            "this": {}
+          },
+          "allow_verification_suites_manage": {
+            "this": {}
+          },
+          "allow_verification_suites_read": {
             "this": {}
           },
           "allow_zones_zones_manage": {
@@ -5109,6 +5159,12 @@
             "this": {}
           },
           "deny_templates_templates_read": {
+            "this": {}
+          },
+          "deny_verification_suites_manage": {
+            "this": {}
+          },
+          "deny_verification_suites_read": {
             "this": {}
           },
           "deny_zones_zones_manage": {
@@ -5659,6 +5715,34 @@
               "subtract": {
                 "computedUserset": {
                   "relation": "deny_templates_templates_read"
+                }
+              }
+            }
+          },
+          "verification_suites_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_verification_suites_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_verification_suites_manage"
+                }
+              }
+            }
+          },
+          "verification_suites_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_verification_suites_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_verification_suites_read"
                 }
               }
             }

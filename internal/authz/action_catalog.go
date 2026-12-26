@@ -613,6 +613,8 @@ var canonicalActionRegistry = Registry{
 		sensitiveIdentityAction("organization.members.manage", "Manage organization members", "Invite and remove organization and team members", "organization"),
 		sensitiveIdentityAction("organization.teams.manage", "Manage organization teams", "Create, update, and delete organization teams", "organization"),
 		sensitiveIdentityAction("organization.identity.manage", "Manage organization identity", "Administer identity clients and brokered identity providers", "organization"),
+		identityAction("verification.suites.read", "Read verification suites", "List admitted verification suite releases", "organization"),
+		sensitiveIdentityAction("verification.suites.manage", "Manage verification suites", "Preview and import exact verification suite releases", "organization"),
 		sensitiveIdentityAction("organization.admin", "Administer organization", "Perform irreversible organization administration", "organization"),
 		identityAction("iam.self.read", "Read own access", "Read the caller's own bindings and effective access", "organization"),
 		identityAction("iam.read", "Read IAM configuration", "Read organization IAM documents and access", "organization"),

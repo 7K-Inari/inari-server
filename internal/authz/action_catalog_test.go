@@ -14,8 +14,8 @@ func TestCanonicalActionRegistryValidAndDeterministic(t *testing.T) {
 	}
 	actions := registry.Actions()
 	resources := registry.Resources()
-	if len(actions) != 69 {
-		t.Fatalf("action count = %d, want the reviewed 69-action W1 baseline", len(actions))
+	if len(actions) != 71 {
+		t.Fatalf("action count = %d, want the reviewed 71-action W1 baseline", len(actions))
 	}
 	if len(resources) != 19 {
 		t.Fatalf("resource count = %d, want 19", len(resources))
@@ -139,6 +139,8 @@ func TestCanonicalRegistryApprovedDomainCoverage(t *testing.T) {
 		{actionID: "organization.members.manage", resource: "organization", sensitive: true},
 		{actionID: "organization.teams.manage", resource: "organization", sensitive: true},
 		{actionID: "organization.identity.manage", resource: "organization", sensitive: true},
+		{actionID: "verification.suites.read", resource: "organization"},
+		{actionID: "verification.suites.manage", resource: "organization", sensitive: true},
 		{actionID: "notifications.endpoints.read", resource: "notification_endpoint"},
 		{actionID: "notifications.endpoints.manage", resource: "notification_endpoint"},
 		{actionID: "secret_stores.read", resource: "secret_store"},
@@ -154,7 +156,7 @@ func TestCanonicalRegistryApprovedDomainCoverage(t *testing.T) {
 			t.Errorf("approved action %s = %+v, %t", test.actionID, action, ok)
 		}
 	}
-	for _, forbidden := range []string{"catalog.items.manage", "audit.events.ingest", "verification.suites.read", "verification.suites.manage"} {
+	for _, forbidden := range []string{"catalog.items.manage", "audit.events.ingest"} {
 		if _, ok := registry.LookupAction(forbidden); ok {
 			t.Errorf("unapproved action %s must not be registered", forbidden)
 		}

@@ -153,4 +153,5 @@ const (
 	ExpectedNamespace    = "inari-e2e"
 	ExpectedIngress      = "inari-e2e.7kgroup.org"
 	ExpectedAgentIngress = "inari-e2e-gw.7kgroup.org"
+	ExpectedAgentStream  = "http://inari-server.inari-e2e.svc.cluster.local:8080"
 )

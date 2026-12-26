@@ -39,6 +39,7 @@ func TestSimulatorManifestUsesVerifiedArtifactDelivery(t *testing.T) {
 		"runAsNonRoot: true",
 		"automountServiceAccountToken: false",
 		"imagePullSecrets:\n        - name: harbor-docker-pull",
+		"topologySpreadConstraints:\n        - maxSkew: 1\n          topologyKey: kubernetes.io/hostname",
 	} {
 		if !strings.Contains(manifest, required) {
 			t.Fatalf("simulator manifest missing %q", required)

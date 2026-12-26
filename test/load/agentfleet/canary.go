@@ -339,7 +339,7 @@ func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptio
 	defer func() {
 		_ = port.Process.Kill()
 		if !forwardExited {
-			<-forwardWait
+			_ = <-forwardWait
 		}
 	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/shape", portNumber), nil)

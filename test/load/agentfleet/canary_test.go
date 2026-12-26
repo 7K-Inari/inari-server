@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -22,6 +23,16 @@ func (h replayRegistrationHandler) RegisterCluster(context.Context, *agentv1.Reg
 		return nil, h.err
 	}
 	return &agentv1.RegisterClusterResponse{}, nil
+}
+
+func TestCanaryValuesUsesAgentControlPlane(t *testing.T) {
+	rendered := canaryValues(CanaryOptions{AgentControlPlane: "https://agent.example.org", TenantID: "org:test", ESOSecretStore: "vault-internal"}, "run-canary", "cluster:test", "example/agent", "v1@sha256:digest", false)
+	if !strings.Contains(rendered, "controlPlane: https://agent.example.org") {
+		t.Fatalf("agent control plane not rendered: %s", rendered)
+	}
+	if strings.Contains(rendered, "controlPlane: https://inari-e2e.7kgroup.org") {
+		t.Fatalf("REST-only host rendered as agent control plane: %s", rendered)
+	}
 }
 
 func TestReplayRegistrationTokenRequiresUsedTokenResponse(t *testing.T) {

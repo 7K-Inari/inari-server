@@ -25,6 +25,7 @@ import (
 // secrets are supplied separately through files/environment.
 type CanaryOptions struct {
 	APIBase            string
+	AgentControlPlane  string
 	KeycloakURL        string
 	TenantSlug         string
 	TenantID           string
@@ -207,6 +208,10 @@ func decommissionCanaryCluster(ctx context.Context, client *http.Client, opts Ca
 }
 
 func canaryValues(opts CanaryOptions, namespace, clusterID, repository, tag string, observer bool) string {
+	controlPlane := opts.AgentControlPlane
+	if controlPlane == "" {
+		controlPlane = "https://" + ExpectedAgentIngress
+	}
 	extra := ""
 	if observer {
 		extra = `extraEnv:
@@ -241,7 +246,7 @@ oidcSecret:
   remotePath: inari/clusters/%s/oidc-client-secret
 kubectlTunnel:
   enabled: false
-%s`, namespace, repository, tag, namespace, opts.TenantID, "https://"+ExpectedIngress, namespace, opts.ESOSecretStore, clusterID, extra)
+%s`, namespace, repository, tag, namespace, opts.TenantID, controlPlane, namespace, opts.ESOSecretStore, clusterID, extra)
 }
 
 func helmUpgrade(ctx context.Context, chartPath, namespace string, valueFiles ...string) error {

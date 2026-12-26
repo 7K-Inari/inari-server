@@ -143,10 +143,14 @@ func RunPreflight(ctx context.Context, cfg PreflightConfig, runner CommandRunner
 	if !strings.Contains(hosts, ExpectedIngress) {
 		return fmt.Errorf("agentfleet: expected ingress was not present in HTTPRoutes")
 	}
+	if !strings.Contains(hosts, ExpectedAgentIngress) {
+		return fmt.Errorf("agentfleet: expected agent gateway ingress was not present in HTTPRoutes")
+	}
 	return nil
 }
 
 const (
-	ExpectedNamespace = "inari-e2e"
-	ExpectedIngress   = "inari-e2e.7kgroup.org"
+	ExpectedNamespace    = "inari-e2e"
+	ExpectedIngress      = "inari-e2e.7kgroup.org"
+	ExpectedAgentIngress = "inari-e2e-gw.7kgroup.org"
 )

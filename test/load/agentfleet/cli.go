@@ -240,7 +240,8 @@ func liveOptionsFromEnv(runID, orgID string) (LiveOptions, error) {
 		ExternalArtifactBase: os.Getenv("AGENTFLEET_EXTERNAL_ARTIFACT_BASE"), ResetStateCommand: os.Getenv("AGENTFLEET_RESET_STATE_COMMAND"),
 		Canary: CanaryOptions{
 			APIBase: "https://" + ExpectedIngress, KeycloakURL: envDefault("AGENTFLEET_KEYCLOAK_PUBLIC_URL", "https://auth-e2e.7kgroup.org"),
-			TenantSlug: "e2e-org", TenantID: orgID, RunID: runID,
+			AgentControlPlane: envDefault("AGENTFLEET_AGENT_CONTROL_PLANE", "https://"+ExpectedAgentIngress),
+			TenantSlug:        "e2e-org", TenantID: orgID, RunID: runID,
 			ChartPath: os.Getenv("AGENTFLEET_AGENT_CHART_PATH"), AgentRepository: os.Getenv("AGENTFLEET_AGENT_REPOSITORY"), AgentTag: os.Getenv("AGENTFLEET_AGENT_TAG"),
 			ObserverRepository: repository, ObserverTag: tag, ESOSecretStore: os.Getenv("AGENTFLEET_ESO_SECRET_STORE"),
 			PersonaPassword: os.Getenv("E2E_PASSWORD"), ControlTokenFile: os.Getenv("AGENTFLEET_CONTROL_TOKEN_FILE"),

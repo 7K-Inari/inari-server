@@ -256,7 +256,7 @@ oidcSecret:
   remotePath: inari/clusters/%s/oidc-client-secret
 kubectlTunnel:
   enabled: false
-%s`, namespace, repository, tag, namespace, opts.TenantID, controlPlane, namespace, opts.ESOSecretStore, clusterID, extra)
+%s`, namespace, repository, tag, namespace, opts.TenantID, controlPlane, namespace, opts.ESOSecretStore, strings.TrimPrefix(clusterID, "cluster:"), extra)
 }
 
 func helmUpgrade(ctx context.Context, chartPath, namespace string, valueFiles ...string) error {

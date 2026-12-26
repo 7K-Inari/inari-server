@@ -46,8 +46,9 @@ func validClosedEpochEvidence() ClosedEpochEvidence {
 			after = append(after, testCounters(cluster, 20, 200))
 		}
 		evidence.Shards = append(evidence.Shards, ClosedEpochShard{
-			ShardIndex: shard, ActualG0: time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC), ActualG1: time.Date(2026, 12, 25, 18, 0, 2, 0, time.UTC), ActiveSeconds: 2,
-			C0: testSnapshot(before), C1: testSnapshot(after),
+			ShardIndex: shard, RequestedG0: time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC), RequestedG1: time.Date(2026, 12, 25, 19, 0, 0, 0, time.UTC),
+			ActualG0: time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC), ActualG1: time.Date(2026, 12, 25, 18, 0, 2, 0, time.UTC), ActiveSeconds: 2,
+			ClockUncertaintySeconds: 0.001, Finality: true, C0: testSnapshot(before), C1: testSnapshot(after),
 			Evidence: ArtifactReference{URI: "s3://evidence/e2e-s1-load/shard.json", SHA256: strings.Repeat("1", 64), Bytes: 1},
 		})
 	}
@@ -95,6 +96,25 @@ func TestClosedEpochRejectsTamperedSnapshot(t *testing.T) {
 	evidence.Shards[0].C1.SHA256 = strings.Repeat("0", 64)
 	if _, err := LoadClosedEpochEvidence(writeClosedEpoch(t, evidence)); err == nil {
 		t.Fatal("tampered snapshot digest passed")
+	}
+}
+
+func TestClosedEpochRejectsIncompleteBoundariesAndFinality(t *testing.T) {
+	cases := map[string]func(*ClosedEpochEvidence){
+		"missing requested boundary": func(e *ClosedEpochEvidence) { e.Shards[0].RequestedG1 = time.Time{} },
+		"short requested epoch":      func(e *ClosedEpochEvidence) { e.Shards[0].RequestedG1 = e.Shards[0].RequestedG0.Add(time.Minute) },
+		"mismatched shard boundary":  func(e *ClosedEpochEvidence) { e.Shards[1].RequestedG1 = e.Shards[1].RequestedG1.Add(time.Second) },
+		"non-final shard":            func(e *ClosedEpochEvidence) { e.Shards[0].Finality = false },
+		"negative clock uncertainty": func(e *ClosedEpochEvidence) { e.Shards[0].ClockUncertaintySeconds = -1 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			evidence := validClosedEpochEvidence()
+			mutate(&evidence)
+			if _, err := LoadClosedEpochEvidence(writeClosedEpoch(t, evidence)); err == nil {
+				t.Fatal("incomplete closed-epoch evidence passed")
+			}
+		})
 	}
 }
 

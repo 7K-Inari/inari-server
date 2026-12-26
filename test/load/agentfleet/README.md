@@ -105,6 +105,8 @@ Run `cleanup.sh` with the same environment and run ID after an interrupted run. 
 
 ## Evidence
 
+Every baseline and candidate S1 now arms all four simulator shards with a common requested G0 and G1=G0+3600s. At G1 the runner closes production, waits for accepted work to quiesce, validates C0/C1 and final summaries, and writes `raw/<run-id>/S1/closed-epoch.json`. The authenticated package includes requested/actual boundaries, per-shard finality and clock-uncertainty evidence, 25 unique agents per shard, digest-bound raw shard status/summaries, target/source/simulator/template identities, and the exact activeSeconds reconciliation. A missing, early, non-final, or mismatched package fails S1 and blocks events-2x; no counter is inferred. The legacy W1 harness has no such collector, so the current strengthened harness must be used on both controlled runtime sides while their released server/agent identities remain distinct.
+
 Raw shape templates, identity files, SQL/Prometheus snapshots, and k6 logs stay under the access-controlled `AGENTFLEET_ARTIFACT_ROOT/raw`. The only publishable output is the small sanitized `evidence/v1/<run-id>/manifest.json` produced by the runner. Hand that manifest and its external raw-artifact references to the architecture child for canonical publication; this task does not edit `inari-docs` or `inari-tests`.
 
 ## Event-recovery harness (TEST-ONLY; not live approval)

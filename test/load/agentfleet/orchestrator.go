@@ -437,11 +437,26 @@ func applyNamespacedFile(ctx context.Context, kind, name, key, path string) erro
 	return applyNamespacedFileInNamespace(ctx, ExpectedNamespace, kind, name, key, path)
 }
 
+func namespacedFileCreateArgs(namespace, kind, name, key, path string) ([]string, error) {
+	args := []string{"--namespace", namespace, "create", kind}
+	switch kind {
+	case "secret":
+		args = append(args, "generic")
+	case "configmap":
+	default:
+		return nil, fmt.Errorf("agentfleet: unsupported namespaced file kind %q", kind)
+	}
+	return append(args, name, "--from-file="+key+"="+path, "--dry-run=client", "-o", "yaml"), nil
+}
+
 func applyNamespacedFileInNamespace(ctx context.Context, namespace, kind, name, key, path string) error {
-	args := []string{"--namespace", namespace, "create", kind, name, "--from-file=" + key + "=" + path, "--dry-run=client", "-o", "yaml"}
-	raw, err := exec.CommandContext(ctx, "kubectl", args...).Output()
+	args, err := namespacedFileCreateArgs(namespace, kind, name, key, path)
 	if err != nil {
 		return err
+	}
+	raw, err := exec.CommandContext(ctx, "kubectl", args...).Output()
+	if err != nil {
+		return fmt.Errorf("agentfleet: render %s/%s: %w", kind, name, err)
 	}
 	apply := exec.CommandContext(ctx, "kubectl", "apply", "-f", "-")
 	apply.Stdin = bytes.NewReader(raw)

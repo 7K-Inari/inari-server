@@ -64,8 +64,9 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 	defer func() {
 		helmErr := exec.CommandContext(context.Background(), "helm", "uninstall", "agentfleet-canary", "--namespace", namespace).Run()
 		decommissionErr := decommissionCanaryCluster(context.Background(), client, opts, record.ClusterID)
+		oidcErr := deleteCanaryOIDCSecretAccess(context.Background(), opts.RunID)
 		namespaceErr := exec.CommandContext(context.Background(), "kubectl", "delete", "namespace", namespace, "--ignore-not-found").Run()
-		if cleanupErr := errors.Join(helmErr, decommissionErr, namespaceErr); cleanupErr != nil {
+		if cleanupErr := errors.Join(helmErr, decommissionErr, oidcErr, namespaceErr); cleanupErr != nil {
 			raw, summary = CapturedShape{}, ShapeSummary{}
 			err = errors.Join(err, cleanupErr)
 		}
@@ -84,6 +85,9 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	if err := helmUpgrade(ctx, opts.ChartPath, namespace, publicValues, secretValues); err != nil {
+		return CapturedShape{}, ShapeSummary{}, err
+	}
+	if err := ensureCanaryOIDCSecretAccess(ctx, opts.RunID, namespace); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	if err := ensureCanaryPullSecrets(ctx, namespace); err != nil {

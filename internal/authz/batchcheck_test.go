@@ -20,8 +20,9 @@ const (
 )
 
 type batchCheckHTTPFake struct {
-	requests []openfga.BatchCheckRequest
-	mu       sync.Mutex
+	requests        []openfga.BatchCheckRequest
+	statusByRequest map[int]int
+	mu              sync.Mutex
 }
 
 func (f *batchCheckHTTPFake) snapshot() []openfga.BatchCheckRequest {
@@ -33,6 +34,9 @@ func (f *batchCheckHTTPFake) snapshot() []openfga.BatchCheckRequest {
 func newBatchCheckTestChecker(t *testing.T, respond func(int, openfga.BatchCheckRequest) openfga.BatchCheckResponse) (*BoundedBatchChecker, *batchCheckHTTPFake) {
 	t.Helper()
 	fake := &batchCheckHTTPFake{}
+	if respond == nil {
+		respond = defaultBatchCheckResponse
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost || request.URL.Path != "/stores/"+testBatchStoreID+"/batch-check" {
 			t.Errorf("unexpected request %s %s", request.Method, request.URL.Path)
@@ -48,9 +52,11 @@ func newBatchCheckTestChecker(t *testing.T, respond func(int, openfga.BatchCheck
 		fake.mu.Lock()
 		requestIndex := len(fake.requests)
 		fake.requests = append(fake.requests, body)
+		status := fake.statusByRequest[requestIndex]
 		fake.mu.Unlock()
-		if respond == nil {
-			respond = defaultBatchCheckResponse
+		if status != 0 {
+			http.Error(writer, "synthetic BatchCheck HTTP failure", status)
+			return
 		}
 		response := respond(requestIndex, body)
 		writer.Header().Set("Content-Type", "application/json")
@@ -269,6 +275,66 @@ func TestBoundedBatchCheckRejectsInvalidResponses(t *testing.T) {
 				t.Fatalf("invalid response result = %+v, %v", decisions, err)
 			}
 		})
+	}
+}
+
+func TestBoundedBatchCheckHTTPErrorDiscardsPriorChunk(t *testing.T) {
+	checker, fake := newBatchCheckTestChecker(t, nil)
+	fake.statusByRequest = map[int]int{1: http.StatusBadRequest}
+
+	decisions, err := checker.BatchCheck(context.Background(), canonicalBatchCheckRequest(100))
+	if err == nil || decisions != nil {
+		t.Fatalf("failed second chunk result = %+v, %v; want no partial decisions", decisions, err)
+	}
+	if !strings.Contains(err.Error(), "candidates 50-99") {
+		t.Fatalf("second chunk error = %v, want failing candidate range", err)
+	}
+	requests := fake.snapshot()
+	if len(requests) != 2 || len(requests[0].Checks) != 50 || len(requests[1].Checks) != 50 {
+		t.Fatalf("requests = %+v, want one successful and one failed 50-check chunk", requests)
+	}
+}
+
+func TestBoundedBatchCheckConcurrentRequests(t *testing.T) {
+	checker, fake := newBatchCheckTestChecker(t, nil)
+	const callers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			decisions, err := checker.BatchCheck(context.Background(), canonicalBatchCheckRequest(100))
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(decisions) != 100 {
+				errs <- fmt.Errorf("decision count = %d, want 100", len(decisions))
+				return
+			}
+			for index, decision := range decisions {
+				if decision.Resource.ID != fmt.Sprintf("candidate-%03d", index) || decision.Allowed != (index%2 == 0) {
+					errs <- fmt.Errorf("decision %d = %+v", index, decision)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+
+	requests := fake.snapshot()
+	if len(requests) != callers*2 {
+		t.Fatalf("request count = %d, want %d", len(requests), callers*2)
+	}
+	for index, request := range requests {
+		if len(request.Checks) != 50 {
+			t.Errorf("request %d has %d checks, want 50", index, len(request.Checks))
+		}
 	}
 }
 

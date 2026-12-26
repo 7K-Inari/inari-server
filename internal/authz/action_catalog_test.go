@@ -269,6 +269,15 @@ func TestCanonicalSubjectAndResourceValidation(t *testing.T) {
 			t.Errorf("invalid resource %+v resolved to %q", resource, got)
 		}
 	}
+
+	resource.ID = strings.Repeat("a", 512)
+	if _, err := resource.OpenFGAObject(); err != nil {
+		t.Fatalf("512-byte canonical ID was rejected: %v", err)
+	}
+	resource.ID += "a"
+	if _, err := resource.OpenFGAObject(); err == nil {
+		t.Fatal("513-byte canonical ID unexpectedly passed validation")
+	}
 }
 
 func TestPublicationEdgeValidation(t *testing.T) {

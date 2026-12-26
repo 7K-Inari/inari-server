@@ -180,8 +180,8 @@ func TestModelV2CanonicalRelationsAgainstOpenFGA(t *testing.T) {
 				checked++
 			}
 		}
-		if checked != 55 {
-			t.Fatalf("checked %d action/resource pairs, want 55", checked)
+		if checked != 69 {
+			t.Fatalf("checked %d action/resource pairs, want 69", checked)
 		}
 	})
 

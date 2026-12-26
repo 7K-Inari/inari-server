@@ -14,11 +14,11 @@ func TestCanonicalActionRegistryValidAndDeterministic(t *testing.T) {
 	}
 	actions := registry.Actions()
 	resources := registry.Resources()
-	if len(actions) != 55 {
-		t.Fatalf("action count = %d, want the reviewed 55-action W1 baseline", len(actions))
+	if len(actions) != 69 {
+		t.Fatalf("action count = %d, want the reviewed 69-action W1 baseline", len(actions))
 	}
-	if len(resources) != 15 {
-		t.Fatalf("resource count = %d, want 15", len(resources))
+	if len(resources) != 19 {
+		t.Fatalf("resource count = %d, want 19", len(resources))
 	}
 	if !slices.IsSortedFunc(actions, func(left, right ActionSpec) int { return strings.Compare(left.ID, right.ID) }) {
 		t.Fatal("actions are not returned in stable order")
@@ -113,6 +113,56 @@ func TestCanonicalRegistryResourceMetadata(t *testing.T) {
 	create, ok := registry.LookupAction("resource_instances.create")
 	if !ok || !reflect.DeepEqual(create.Resources, []string{"cluster", "resource_instance", "resource_target"}) {
 		t.Fatalf("create applicability = %+v, %t", create, ok)
+	}
+}
+
+func TestCanonicalRegistryApprovedDomainCoverage(t *testing.T) {
+	registry := CanonicalActionRegistry()
+	for _, resourceKind := range []string{"audit_event", "notification_endpoint", "secret_store", "addon"} {
+		resource, ok := registry.LookupResource(resourceKind)
+		if !ok || resource.OpenFGAType != resourceKind || !resource.WholeType || len(resource.Parents) != 1 || resource.Parents[0].Kind != "organization" || resource.Parents[0].Purpose != ParentEdgeStructural {
+			t.Errorf("approved resource %s = %+v, %t", resourceKind, resource, ok)
+		}
+	}
+	addon, _ := registry.LookupResource("addon")
+	if len(addon.Selectors) != 2 || addon.Selectors[0].Field != "clusterId" || addon.Selectors[1].Field != "sourceId" {
+		t.Fatalf("addon selectors = %+v", addon.Selectors)
+	}
+
+	for _, test := range []struct {
+		actionID  string
+		resource  string
+		sensitive bool
+	}{
+		{actionID: "audit.events.read", resource: "audit_event"},
+		{actionID: "audit.events.export", resource: "audit_event", sensitive: true},
+		{actionID: "organization.members.manage", resource: "organization", sensitive: true},
+		{actionID: "organization.teams.manage", resource: "organization", sensitive: true},
+		{actionID: "organization.identity.manage", resource: "organization", sensitive: true},
+		{actionID: "notifications.endpoints.read", resource: "notification_endpoint"},
+		{actionID: "notifications.endpoints.manage", resource: "notification_endpoint"},
+		{actionID: "secret_stores.read", resource: "secret_store"},
+		{actionID: "secret_stores.manage", resource: "secret_store", sensitive: true},
+		{actionID: "clusters.feature_flags.read", resource: "cluster"},
+		{actionID: "clusters.feature_flags.manage", resource: "cluster", sensitive: true},
+		{actionID: "addons.addons.read", resource: "addon"},
+		{actionID: "addons.addons.manage", resource: "addon", sensitive: true},
+		{actionID: "addons.addons.adopt", resource: "cluster", sensitive: true},
+	} {
+		action, ok := registry.LookupAction(test.actionID)
+		if !ok || action.Class != ActionClassIdentity || !reflect.DeepEqual(action.Resources, []string{test.resource}) || action.Sensitive != test.sensitive || action.HighRisk != test.sensitive {
+			t.Errorf("approved action %s = %+v, %t", test.actionID, action, ok)
+		}
+	}
+	for _, forbidden := range []string{"catalog.items.manage", "audit.events.ingest", "verification.suites.read", "verification.suites.manage"} {
+		if _, ok := registry.LookupAction(forbidden); ok {
+			t.Errorf("unapproved action %s must not be registered", forbidden)
+		}
+	}
+	for _, resourceKind := range []string{"member", "team", "identity_client", "identity_provider", "verification_suite"} {
+		if _, ok := registry.LookupResource(resourceKind); ok {
+			t.Errorf("unapproved administration resource %s must not be registered", resourceKind)
+		}
 	}
 }
 

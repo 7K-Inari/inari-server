@@ -1,9 +1,176 @@
 {
-  "version": "v2-sha256-de54a4ca0c8d4b32b416704ef03a8f853b730549859b3e91e8138a72f6223732",
-  "sha256": "de54a4ca0c8d4b32b416704ef03a8f853b730549859b3e91e8138a72f6223732",
+  "version": "v2-sha256-18482b134089f0612eb965df204dd3cf9bb23227faab2d5bf77db3e268d4ec1f",
+  "sha256": "18482b134089f0612eb965df204dd3cf9bb23227faab2d5bf77db3e268d4ec1f",
   "model": {
     "schema_version": "1.1",
     "type_definitions": [
+      {
+        "metadata": {
+          "relations": {
+            "allow_addons_addons_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_addons_addons_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_addons_addons_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_addons_addons_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "addons_addons_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_addons_addons_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_addons_addons_manage"
+                }
+              }
+            }
+          },
+          "addons_addons_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_addons_addons_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_addons_addons_read"
+                }
+              }
+            }
+          },
+          "allow_addons_addons_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_addons_addons_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "allow_addons_addons_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_addons_addons_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_addons_addons_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_addons_addons_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_addons_addons_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_addons_addons_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "parent": {
+            "this": {}
+          }
+        },
+        "type": "addon"
+      },
       {
         "metadata": {
           "relations": {
@@ -170,6 +337,173 @@
           }
         },
         "type": "approval_request"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "allow_audit_events_export": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_audit_events_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_audit_events_export": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_audit_events_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "allow_audit_events_export": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_audit_events_export"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "allow_audit_events_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_audit_events_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "audit_events_export": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_audit_events_export"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_audit_events_export"
+                }
+              }
+            }
+          },
+          "audit_events_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_audit_events_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_audit_events_read"
+                }
+              }
+            }
+          },
+          "deny_audit_events_export": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_audit_events_export"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_audit_events_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_audit_events_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "parent": {
+            "this": {}
+          }
+        },
+        "type": "audit_event"
       },
       {
         "metadata": {
@@ -733,6 +1067,17 @@
       {
         "metadata": {
           "relations": {
+            "allow_addons_addons_adopt": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_clusters_access_grants_confirm": {
               "directly_related_user_types": [
                 {
@@ -799,6 +1144,28 @@
                 }
               ]
             },
+            "allow_clusters_feature_flags_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_clusters_feature_flags_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_clusters_kubectl": {
               "directly_related_user_types": [
                 {
@@ -811,6 +1178,17 @@
               ]
             },
             "allow_resource_instances_create": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_addons_addons_adopt": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -887,6 +1265,28 @@
                 }
               ]
             },
+            "deny_clusters_feature_flags_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_clusters_feature_flags_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "deny_clusters_kubectl": {
               "directly_related_user_types": [
                 {
@@ -919,6 +1319,39 @@
           }
         },
         "relations": {
+          "addons_addons_adopt": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_addons_addons_adopt"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_addons_addons_adopt"
+                }
+              }
+            }
+          },
+          "allow_addons_addons_adopt": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_addons_addons_adopt"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
           "allow_catalog_items_pin": {
             "tupleToUserset": {
               "computedUserset": {
@@ -1054,6 +1487,44 @@
                   "tupleToUserset": {
                     "computedUserset": {
                       "relation": "allow_clusters_clusters_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "allow_clusters_feature_flags_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_clusters_feature_flags_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "allow_clusters_feature_flags_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_clusters_feature_flags_read"
                     },
                     "tupleset": {
                       "relation": "parent"
@@ -1287,6 +1758,34 @@
               }
             }
           },
+          "clusters_feature_flags_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_clusters_feature_flags_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_clusters_feature_flags_manage"
+                }
+              }
+            }
+          },
+          "clusters_feature_flags_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_clusters_feature_flags_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_clusters_feature_flags_read"
+                }
+              }
+            }
+          },
           "clusters_kubectl": {
             "difference": {
               "base": {
@@ -1299,6 +1798,25 @@
                   "relation": "deny_clusters_kubectl"
                 }
               }
+            }
+          },
+          "deny_addons_addons_adopt": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_addons_addons_adopt"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
             }
           },
           "deny_catalog_items_pin": {
@@ -1436,6 +1954,44 @@
                   "tupleToUserset": {
                     "computedUserset": {
                       "relation": "deny_clusters_clusters_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_clusters_feature_flags_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_clusters_feature_flags_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_clusters_feature_flags_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_clusters_feature_flags_read"
                     },
                     "tupleset": {
                       "relation": "parent"
@@ -2151,6 +2707,206 @@
       {
         "metadata": {
           "relations": {
+            "allow_notifications_endpoints_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_notifications_endpoints_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_notifications_endpoints_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_notifications_endpoints_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "allow_notifications_endpoints_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_notifications_endpoints_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "allow_notifications_endpoints_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_notifications_endpoints_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_notifications_endpoints_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_notifications_endpoints_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_notifications_endpoints_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_notifications_endpoints_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "notifications_endpoints_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_notifications_endpoints_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_notifications_endpoints_manage"
+                }
+              }
+            }
+          },
+          "notifications_endpoints_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_notifications_endpoints_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_notifications_endpoints_read"
+                }
+              }
+            }
+          },
+          "parent": {
+            "this": {}
+          }
+        },
+        "type": "notification_endpoint"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "allow_addons_addons_adopt": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_addons_addons_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_addons_addons_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_approvals_policies_manage": {
               "directly_related_user_types": [
                 {
@@ -2174,6 +2930,28 @@
               ]
             },
             "allow_approvals_requests_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_audit_events_export": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_audit_events_read": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -2338,6 +3116,28 @@
                 }
               ]
             },
+            "allow_clusters_feature_flags_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_clusters_feature_flags_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_clusters_kubectl": {
               "directly_related_user_types": [
                 {
@@ -2492,7 +3292,51 @@
                 }
               ]
             },
+            "allow_notifications_endpoints_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_notifications_endpoints_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_organization_admin": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_organization_identity_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_organization_members_manage": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -2515,6 +3359,17 @@
               ]
             },
             "allow_organization_settings_write": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_organization_teams_manage": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -2635,6 +3490,28 @@
                 }
               ]
             },
+            "allow_secret_stores_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_secret_stores_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_templates_resource_policies_apply": {
               "directly_related_user_types": [
                 {
@@ -2734,6 +3611,39 @@
                 }
               ]
             },
+            "deny_addons_addons_adopt": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_addons_addons_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_addons_addons_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "deny_approvals_policies_manage": {
               "directly_related_user_types": [
                 {
@@ -2757,6 +3667,28 @@
               ]
             },
             "deny_approvals_requests_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_audit_events_export": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_audit_events_read": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -2921,6 +3853,28 @@
                 }
               ]
             },
+            "deny_clusters_feature_flags_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_clusters_feature_flags_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "deny_clusters_kubectl": {
               "directly_related_user_types": [
                 {
@@ -3075,7 +4029,51 @@
                 }
               ]
             },
+            "deny_notifications_endpoints_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_notifications_endpoints_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "deny_organization_admin": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_organization_identity_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_organization_members_manage": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -3098,6 +4096,17 @@
               ]
             },
             "deny_organization_settings_write": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_organization_teams_manage": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -3218,6 +4227,28 @@
                 }
               ]
             },
+            "deny_secret_stores_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_secret_stores_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "deny_templates_resource_policies_apply": {
               "directly_related_user_types": [
                 {
@@ -3320,6 +4351,57 @@
           }
         },
         "relations": {
+          "addons_addons_adopt": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_addons_addons_adopt"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_addons_addons_adopt"
+                }
+              }
+            }
+          },
+          "addons_addons_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_addons_addons_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_addons_addons_manage"
+                }
+              }
+            }
+          },
+          "addons_addons_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_addons_addons_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_addons_addons_read"
+                }
+              }
+            }
+          },
+          "allow_addons_addons_adopt": {
+            "this": {}
+          },
+          "allow_addons_addons_manage": {
+            "this": {}
+          },
+          "allow_addons_addons_read": {
+            "this": {}
+          },
           "allow_approvals_policies_manage": {
             "this": {}
           },
@@ -3327,6 +4409,12 @@
             "this": {}
           },
           "allow_approvals_requests_read": {
+            "this": {}
+          },
+          "allow_audit_events_export": {
+            "this": {}
+          },
+          "allow_audit_events_read": {
             "this": {}
           },
           "allow_catalog_items_pin": {
@@ -3371,6 +4459,12 @@
           "allow_clusters_clusters_read": {
             "this": {}
           },
+          "allow_clusters_feature_flags_manage": {
+            "this": {}
+          },
+          "allow_clusters_feature_flags_read": {
+            "this": {}
+          },
           "allow_clusters_kubectl": {
             "this": {}
           },
@@ -3413,13 +4507,28 @@
           "allow_iam_self_read": {
             "this": {}
           },
+          "allow_notifications_endpoints_manage": {
+            "this": {}
+          },
+          "allow_notifications_endpoints_read": {
+            "this": {}
+          },
           "allow_organization_admin": {
+            "this": {}
+          },
+          "allow_organization_identity_manage": {
+            "this": {}
+          },
+          "allow_organization_members_manage": {
             "this": {}
           },
           "allow_organization_read": {
             "this": {}
           },
           "allow_organization_settings_write": {
+            "this": {}
+          },
+          "allow_organization_teams_manage": {
             "this": {}
           },
           "allow_policies_packs_manage": {
@@ -3450,6 +4559,12 @@
             "this": {}
           },
           "allow_resource_targets_use": {
+            "this": {}
+          },
+          "allow_secret_stores_manage": {
+            "this": {}
+          },
+          "allow_secret_stores_read": {
             "this": {}
           },
           "allow_templates_resource_policies_apply": {
@@ -3517,6 +4632,34 @@
               "subtract": {
                 "computedUserset": {
                   "relation": "deny_approvals_requests_read"
+                }
+              }
+            }
+          },
+          "audit_events_export": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_audit_events_export"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_audit_events_export"
+                }
+              }
+            }
+          },
+          "audit_events_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_audit_events_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_audit_events_read"
                 }
               }
             }
@@ -3717,6 +4860,34 @@
               }
             }
           },
+          "clusters_feature_flags_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_clusters_feature_flags_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_clusters_feature_flags_manage"
+                }
+              }
+            }
+          },
+          "clusters_feature_flags_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_clusters_feature_flags_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_clusters_feature_flags_read"
+                }
+              }
+            }
+          },
           "clusters_kubectl": {
             "difference": {
               "base": {
@@ -3745,6 +4916,15 @@
               }
             }
           },
+          "deny_addons_addons_adopt": {
+            "this": {}
+          },
+          "deny_addons_addons_manage": {
+            "this": {}
+          },
+          "deny_addons_addons_read": {
+            "this": {}
+          },
           "deny_approvals_policies_manage": {
             "this": {}
           },
@@ -3752,6 +4932,12 @@
             "this": {}
           },
           "deny_approvals_requests_read": {
+            "this": {}
+          },
+          "deny_audit_events_export": {
+            "this": {}
+          },
+          "deny_audit_events_read": {
             "this": {}
           },
           "deny_catalog_items_pin": {
@@ -3796,6 +4982,12 @@
           "deny_clusters_clusters_read": {
             "this": {}
           },
+          "deny_clusters_feature_flags_manage": {
+            "this": {}
+          },
+          "deny_clusters_feature_flags_read": {
+            "this": {}
+          },
           "deny_clusters_kubectl": {
             "this": {}
           },
@@ -3838,13 +5030,28 @@
           "deny_iam_self_read": {
             "this": {}
           },
+          "deny_notifications_endpoints_manage": {
+            "this": {}
+          },
+          "deny_notifications_endpoints_read": {
+            "this": {}
+          },
           "deny_organization_admin": {
+            "this": {}
+          },
+          "deny_organization_identity_manage": {
+            "this": {}
+          },
+          "deny_organization_members_manage": {
             "this": {}
           },
           "deny_organization_read": {
             "this": {}
           },
           "deny_organization_settings_write": {
+            "this": {}
+          },
+          "deny_organization_teams_manage": {
             "this": {}
           },
           "deny_policies_packs_manage": {
@@ -3875,6 +5082,12 @@
             "this": {}
           },
           "deny_resource_targets_use": {
+            "this": {}
+          },
+          "deny_secret_stores_manage": {
+            "this": {}
+          },
+          "deny_secret_stores_read": {
             "this": {}
           },
           "deny_templates_resource_policies_apply": {
@@ -4072,6 +5285,34 @@
               }
             }
           },
+          "notifications_endpoints_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_notifications_endpoints_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_notifications_endpoints_manage"
+                }
+              }
+            }
+          },
+          "notifications_endpoints_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_notifications_endpoints_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_notifications_endpoints_read"
+                }
+              }
+            }
+          },
           "organization_admin": {
             "difference": {
               "base": {
@@ -4082,6 +5323,34 @@
               "subtract": {
                 "computedUserset": {
                   "relation": "deny_organization_admin"
+                }
+              }
+            }
+          },
+          "organization_identity_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_organization_identity_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_organization_identity_manage"
+                }
+              }
+            }
+          },
+          "organization_members_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_organization_members_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_organization_members_manage"
                 }
               }
             }
@@ -4110,6 +5379,20 @@
               "subtract": {
                 "computedUserset": {
                   "relation": "deny_organization_settings_write"
+                }
+              }
+            }
+          },
+          "organization_teams_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_organization_teams_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_organization_teams_manage"
                 }
               }
             }
@@ -4250,6 +5533,34 @@
               "subtract": {
                 "computedUserset": {
                   "relation": "deny_resource_targets_use"
+                }
+              }
+            }
+          },
+          "secret_stores_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_secret_stores_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_secret_stores_manage"
+                }
+              }
+            }
+          },
+          "secret_stores_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_secret_stores_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_secret_stores_read"
                 }
               }
             }
@@ -5701,6 +7012,173 @@
           }
         },
         "type": "scaffold_run"
+      },
+      {
+        "metadata": {
+          "relations": {
+            "allow_secret_stores_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_secret_stores_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_secret_stores_manage": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_secret_stores_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "parent": {
+              "directly_related_user_types": [
+                {
+                  "type": "organization"
+                }
+              ]
+            }
+          }
+        },
+        "relations": {
+          "allow_secret_stores_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_secret_stores_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "allow_secret_stores_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_secret_stores_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_secret_stores_manage": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_secret_stores_manage"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_secret_stores_read": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_secret_stores_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "parent": {
+            "this": {}
+          },
+          "secret_stores_manage": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_secret_stores_manage"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_secret_stores_manage"
+                }
+              }
+            }
+          },
+          "secret_stores_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_secret_stores_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_secret_stores_read"
+                }
+              }
+            }
+          }
+        },
+        "type": "secret_store"
       },
       {
         "metadata": {

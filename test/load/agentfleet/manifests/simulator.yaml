@@ -25,6 +25,13 @@ spec:
         seccompProfile:
           type: RuntimeDefault
         fsGroup: 65532
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              agentfleet/run-id: ${RUN_ID}
       initContainers:
         - name: dataset-fetch
           image: ${DATASET_FETCHER_IMAGE}

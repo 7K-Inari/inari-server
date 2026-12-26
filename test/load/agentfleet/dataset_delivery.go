@@ -113,6 +113,11 @@ func (o *Orchestrator) deliverDataset(ctx context.Context, datasetPath string) e
 	if err := applyDatasetDeliverySecret(ctx, o.opts.RunID, o.fixture.Dataset.rawSHA256, credentials); err != nil {
 		return err
 	}
+	info, err := os.Stat(datasetPath)
+	if err != nil {
+		return err
+	}
 	o.datasetURI = uri
+	o.artifacts["dataset"] = ArtifactReference{URI: uri, SHA256: o.fixture.Dataset.rawSHA256, Bytes: info.Size()}
 	return nil
 }

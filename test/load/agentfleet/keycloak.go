@@ -102,8 +102,8 @@ func (m *KeycloakManager) tagClient(ctx context.Context, clientID, runID string)
 	if attributes == nil {
 		attributes = map[string]any{}
 	}
-	attributes["agentfleet_run_id"] = []string{runID}
-	attributes["agentfleet_fixture"] = []string{"agentfleet"}
+	attributes["agentfleet_run_id"] = runID
+	attributes["agentfleet_fixture"] = "agentfleet"
 	representation["attributes"] = attributes
 	_, err = m.request(ctx, http.MethodPut, "/clients/"+representation["id"].(string), representation)
 	return err

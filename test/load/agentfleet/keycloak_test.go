@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -47,8 +46,10 @@ func TestKeycloakManagerProvisionsRealShapeTagsAndDeletes(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			attrs, _ := json.Marshal(body["attributes"])
-			tagged = strings.Contains(string(attrs), "e2e-run-load")
+			attributes, _ := body["attributes"].(map[string]any)
+			runTag, runIsString := attributes["agentfleet_run_id"].(string)
+			fixtureTag, fixtureIsString := attributes["agentfleet_fixture"].(string)
+			tagged = runIsString && fixtureIsString && runTag == "e2e-run-load" && fixtureTag == "agentfleet"
 			w.WriteHeader(http.StatusNoContent)
 		case http.MethodDelete:
 			deleted = true

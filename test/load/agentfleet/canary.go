@@ -333,13 +333,17 @@ func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptio
 	if err := port.Start(); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
-	forwardWait := make(chan error, 1)
-	go func() { forwardWait <- port.Wait() }()
+	forwardWait := make(chan struct{})
+	var forwardErr error
+	go func() {
+		forwardErr = port.Wait()
+		close(forwardWait)
+	}()
 	forwardExited := false
 	defer func() {
 		_ = port.Process.Kill()
 		if !forwardExited {
-			_ = <-forwardWait
+			<-forwardWait
 		}
 	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/shape", portNumber), nil)
@@ -376,7 +380,7 @@ func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptio
 			}
 		}
 		select {
-		case forwardErr := <-forwardWait:
+		case <-forwardWait:
 			forwardExited = true
 			return CapturedShape{}, ShapeSummary{}, fmt.Errorf("agentfleet: shape port-forward stopped: %v (%s)", forwardErr, bytes.TrimSpace(portOutput.Bytes()))
 		case <-ctx.Done():

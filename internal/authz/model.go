@@ -16,6 +16,9 @@ import (
 // ModelV1Version pins the reviewed content hash of ModelV1.
 const ModelV1Version = "v1-sha256-557d0654c5f62630c7221ac48ed3ed6089d46b260702ac39d3ab6ce76b952752"
 
+// ModelV2Version pins the reviewed Phase 0 canonical model content.
+const ModelV2Version = "v2-sha256-f3e51dcecf6ff309960c5d224544efb6007caadc9b905e6c96a2d5aad2a713e7"
+
 const modelVersionPrefix = "v1-sha256-"
 
 // ModelExport is the deterministic, inspectable release document.
@@ -40,12 +43,236 @@ func ValidateModelV1Release() error {
 
 // MarshalModelV1Export renders the inspectable versioned JSON model export.
 func MarshalModelV1Export() ([]byte, error) {
-	model := canonicalModel(ModelV1())
+	return marshalModelExport(ModelV1(), ModelV1Version)
+}
+
+// ModelV2 returns the isolated Phase 0 canonical model. It is not selected by
+// the production OpenFGAStore startup path.
+func ModelV2() (client.ClientWriteAuthorizationModelRequest, error) {
+	return generateModelV2(CanonicalActionRegistry())
+}
+
+type modelV2Requirement struct {
+	direct bool
+}
+
+type modelV2Builder struct {
+	registry     Registry
+	resources    map[string]ResourceSpec
+	requirements map[string]map[string]modelV2Requirement
+}
+
+func generateModelV2(registry Registry) (client.ClientWriteAuthorizationModelRequest, error) {
+	if err := registry.Validate(); err != nil {
+		return client.ClientWriteAuthorizationModelRequest{}, fmt.Errorf("authz: generate V2 model: %w", err)
+	}
+	builder := modelV2Builder{
+		registry:     registry,
+		resources:    make(map[string]ResourceSpec),
+		requirements: make(map[string]map[string]modelV2Requirement),
+	}
+	for _, resource := range registry.Resources() {
+		builder.resources[resource.Kind] = resource
+	}
+	for _, action := range registry.Actions() {
+		if action.Class != ActionClassIdentity {
+			continue
+		}
+		for _, resourceKind := range action.Resources {
+			builder.require(resourceKind, action, true)
+		}
+		// Every identity action is directly writable on the organization root so
+		// W3 can compile whole-type grants, even when the organization itself is
+		// not a valid PEP target for that action.
+		builder.require(TypeOrganization, action, true)
+	}
+
+	types := []openfga.TypeDefinition{
+		{Type: "user"},
+		builder.teamDefinition(),
+		builder.platformDefinition(),
+	}
+	seenTypes := map[string]bool{"user": true, TypeTeam: true, TypePlatform: true}
+	for _, resource := range registry.Resources() {
+		if seenTypes[resource.OpenFGAType] {
+			continue
+		}
+		seenTypes[resource.OpenFGAType] = true
+		types = append(types, builder.resourceDefinition(resource.OpenFGAType))
+	}
+	sort.Slice(types, func(i, j int) bool { return types[i].Type < types[j].Type })
+	return client.ClientWriteAuthorizationModelRequest{SchemaVersion: "1.1", TypeDefinitions: types}, nil
+}
+
+func (b modelV2Builder) require(resourceKind string, action ActionSpec, direct bool) {
+	resource := b.resources[resourceKind]
+	requirements := b.requirements[resource.OpenFGAType]
+	if requirements == nil {
+		requirements = make(map[string]modelV2Requirement)
+		b.requirements[resource.OpenFGAType] = requirements
+	}
+	requirement := requirements[action.ID]
+	requirement.direct = requirement.direct || direct
+	requirements[action.ID] = requirement
+	for _, parent := range resource.Parents {
+		// An intermediate parent accepts direct grants only when the action is
+		// explicitly applicable to it; otherwise it is a forwarding carrier.
+		b.require(parent.Kind, action, actionAppliesTo(action, parent.Kind))
+	}
+}
+
+func (b modelV2Builder) resourceDefinition(objectType string) openfga.TypeDefinition {
+	relations := map[string]openfga.Userset{}
+	metadata := map[string]openfga.RelationMetadata{}
+	parents := b.parentTypes(objectType)
+	if len(parents) > 0 {
+		relations[RelationParent] = modelV2Direct()
+		references := make([]openfga.RelationReference, 0, len(parents))
+		for _, parent := range parents {
+			references = append(references, openfga.RelationReference{Type: parent})
+		}
+		metadata[RelationParent] = openfga.RelationMetadata{DirectlyRelatedUserTypes: &references}
+	}
+
+	requirements := b.requirements[objectType]
+	actionIDs := make([]string, 0, len(requirements))
+	for actionID := range requirements {
+		actionIDs = append(actionIDs, actionID)
+	}
+	sort.Strings(actionIDs)
+	identityReferences := []openfga.RelationReference{
+		{Type: TypeTeam, Relation: openfga.PtrString(RelationMember)},
+		{Type: "user"},
+	}
+	for _, actionID := range actionIDs {
+		requirement := requirements[actionID]
+		relation := relationNameForAction(actionID)
+		allowName := "allow_" + relation
+		denyName := "deny_" + relation
+		for _, item := range []struct {
+			name string
+		}{
+			{name: allowName},
+			{name: denyName},
+		} {
+			var userset openfga.Userset
+			switch {
+			case requirement.direct && len(parents) > 0:
+				userset = modelV2Union(modelV2Direct(), modelV2FromParent(item.name))
+			case requirement.direct:
+				userset = modelV2Direct()
+			default:
+				userset = modelV2FromParent(item.name)
+			}
+			relations[item.name] = userset
+			if requirement.direct {
+				references := append([]openfga.RelationReference(nil), identityReferences...)
+				metadata[item.name] = openfga.RelationMetadata{DirectlyRelatedUserTypes: &references}
+			}
+		}
+		relations[relation] = modelV2Difference(modelV2Computed(allowName), modelV2Computed(denyName))
+	}
+	definition := openfga.TypeDefinition{Type: objectType, Relations: &relations}
+	if len(metadata) > 0 {
+		definition.Metadata = &openfga.Metadata{Relations: &metadata}
+	}
+	return definition
+}
+
+func (b modelV2Builder) parentTypes(objectType string) []string {
+	seen := map[string]struct{}{}
+	for _, resource := range b.resources {
+		if resource.OpenFGAType != objectType {
+			continue
+		}
+		for _, parent := range resource.Parents {
+			parentType := b.resources[parent.Kind].OpenFGAType
+			seen[parentType] = struct{}{}
+		}
+	}
+	parents := make([]string, 0, len(seen))
+	for parent := range seen {
+		parents = append(parents, parent)
+	}
+	sort.Strings(parents)
+	return parents
+}
+
+func (b modelV2Builder) teamDefinition() openfga.TypeDefinition {
+	relations := map[string]openfga.Userset{RelationMember: modelV2Direct()}
+	references := []openfga.RelationReference{{Type: "user"}}
+	metadata := map[string]openfga.RelationMetadata{RelationMember: {DirectlyRelatedUserTypes: &references}}
+	return openfga.TypeDefinition{Type: TypeTeam, Relations: &relations, Metadata: &openfga.Metadata{Relations: &metadata}}
+}
+
+func (b modelV2Builder) platformDefinition() openfga.TypeDefinition {
+	relations := map[string]openfga.Userset{
+		RelationSuperuser:  modelV2Direct(),
+		RelationOrgCreator: modelV2Union(modelV2Direct(), modelV2Computed(RelationSuperuser)),
+	}
+	references := []openfga.RelationReference{{Type: "user"}}
+	metadata := map[string]openfga.RelationMetadata{
+		RelationSuperuser:  {DirectlyRelatedUserTypes: &references},
+		RelationOrgCreator: {DirectlyRelatedUserTypes: &references},
+	}
+	return openfga.TypeDefinition{Type: TypePlatform, Relations: &relations, Metadata: &openfga.Metadata{Relations: &metadata}}
+}
+
+func modelV2Direct() openfga.Userset {
+	return openfga.Userset{This: ptr(map[string]any{})}
+}
+
+func modelV2Computed(relation string) openfga.Userset {
+	return openfga.Userset{ComputedUserset: &openfga.ObjectRelation{Relation: openfga.PtrString(relation)}}
+}
+
+func modelV2Union(children ...openfga.Userset) openfga.Userset {
+	return openfga.Userset{Union: &openfga.Usersets{Child: children}}
+}
+
+func modelV2FromParent(relation string) openfga.Userset {
+	return openfga.Userset{TupleToUserset: &openfga.TupleToUserset{
+		Tupleset:        openfga.ObjectRelation{Relation: openfga.PtrString(RelationParent)},
+		ComputedUserset: openfga.ObjectRelation{Relation: openfga.PtrString(relation)},
+	}}
+}
+
+func modelV2Difference(base, subtract openfga.Userset) openfga.Userset {
+	return openfga.Userset{Difference: &openfga.Difference{Base: base, Subtract: subtract}}
+}
+
+// ValidateModelV2Release rejects V2 content that differs from its reviewed pin.
+func ValidateModelV2Release() error {
+	model, err := ModelV2()
+	if err != nil {
+		return err
+	}
+	digest, err := modelContentDigest(model)
+	if err != nil {
+		return err
+	}
+	if ModelV2Version != "v2-sha256-"+digest {
+		return fmt.Errorf("authz: model V2 release drift: pinned %q does not match canonical content %q", ModelV2Version, "v2-sha256-"+digest)
+	}
+	return nil
+}
+
+// MarshalModelV2Export renders the deterministic V2 feasibility artifact.
+func MarshalModelV2Export() ([]byte, error) {
+	model, err := ModelV2()
+	if err != nil {
+		return nil, err
+	}
+	return marshalModelExport(model, ModelV2Version)
+}
+
+func marshalModelExport(model client.ClientWriteAuthorizationModelRequest, version string) ([]byte, error) {
+	model = canonicalModel(model)
 	digest, err := modelContentDigest(model)
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.MarshalIndent(ModelExport{Version: ModelV1Version, SHA256: digest, Model: model}, "", "  ")
+	encoded, err := json.MarshalIndent(ModelExport{Version: version, SHA256: digest, Model: model}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("authz: marshal model export: %w", err)
 	}

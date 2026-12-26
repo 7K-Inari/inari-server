@@ -23,7 +23,7 @@ func validDirectedPair() (DirectedEndpoint, DirectedEndpoint) {
 		SchemaVersion: DirectedEndpointSchema, Purpose: DirectedEndpointPurpose,
 		RunID: "e2e-directed-load", DatasetSHA256: strings.Repeat("a", 64), ShapeSHA256: strings.Repeat("b", 64),
 		TargetSHA: strings.Repeat("c", 40), TargetImageDigest: "sha256:" + strings.Repeat("d", 64),
-		Namespace: ExpectedNamespace, PublicControlPlane: "https://" + ExpectedIngress,
+		Namespace: ExpectedNamespace, PublicControlPlane: "https://" + ExpectedAgentIngress,
 		EndpointID: "server-a", ClusterID: "e2e-directed-load-c000", ShardIndex: 0, ShardCount: 100,
 		Address: "http://127.0.0.1:18301", ControlAddress: "127.0.0.1:18401",
 		TargetRefSHA256: strings.Repeat("e", 64), RawSHA256: strings.Repeat("1", 64), ExpiresAt: now,

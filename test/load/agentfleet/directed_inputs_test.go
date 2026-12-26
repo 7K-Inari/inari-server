@@ -19,7 +19,7 @@ func TestPrepareDirectedRunInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := Identity{TenantID: "org:e2e", ClusterID: full.Clusters[0].ID, ClientID: "client-a", ClientSecret: "secret", TokenURL: "https://auth.example/token", ControlPlane: "https://" + ExpectedIngress}
+	identity := Identity{TenantID: "org:e2e", ClusterID: full.Clusters[0].ID, ClientID: "client-a", ClientSecret: "secret", TokenURL: "https://auth.example/token", ControlPlane: "https://" + ExpectedAgentIngress}
 	bindingA, bindingB := validDirectedBindings()
 	inputs, err := PrepareDirectedRunInputs(t.TempDir(), full, []Identity{identity}, bindingA, bindingB, strings.Repeat("c", 40), "sha256:"+strings.Repeat("d", 64), time.Now().UTC().Add(5*time.Minute))
 	if err != nil {
@@ -55,7 +55,7 @@ func TestPrepareDirectedRunInputsRejectsInvalidIdentityAndBindings(t *testing.T)
 	if _, err := PrepareDirectedRunInputs(t.TempDir(), full, []Identity{identity}, bindingA, bindingB, strings.Repeat("c", 40), "sha256:"+strings.Repeat("d", 64), time.Now().UTC().Add(time.Minute)); err == nil {
 		t.Fatal("non-disposable identity passed")
 	}
-	identity.ControlPlane = "https://" + ExpectedIngress
+	identity.ControlPlane = "https://" + ExpectedAgentIngress
 	bindingB.OwnerInstance = bindingA.OwnerInstance
 	if _, err := PrepareDirectedRunInputs(t.TempDir(), full, []Identity{identity}, bindingA, bindingB, strings.Repeat("c", 40), "sha256:"+strings.Repeat("d", 64), time.Now().UTC().Add(time.Minute)); err == nil {
 		t.Fatal("shared owner identity passed")

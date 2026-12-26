@@ -22,6 +22,56 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+        fsGroup: 65532
+      initContainers:
+        - name: dataset-fetch
+          image: ${DATASET_FETCHER_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              aws s3 cp "${DATASET_URI}" /fixtures/dataset.json
+              --endpoint-url http://garage.garage.svc.cluster.local:3900
+              --only-show-errors &&
+              printf '%s  %s\n' "$AGENTFLEET_DATASET_SHA256" /fixtures/dataset.json |
+              sha256sum -c -
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: agentfleet-dataset
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agentfleet-dataset
+                  key: AWS_SECRET_ACCESS_KEY
+            - name: AWS_DEFAULT_REGION
+              value: garage
+            - name: AGENTFLEET_DATASET_SHA256
+              valueFrom:
+                secretKeyRef:
+                  name: agentfleet-dataset
+                  key: AGENTFLEET_DATASET_SHA256
+            - name: HOME
+              value: /fixtures
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - name: dataset
+              mountPath: /fixtures
       containers:
         - name: agentfleet
           image: ${SIMULATOR_IMAGE}
@@ -65,8 +115,7 @@ spec:
             periodSeconds: 20
           volumeMounts:
             - name: dataset
-              mountPath: /fixtures/dataset.json
-              subPath: dataset.json
+              mountPath: /fixtures
               readOnly: true
             - name: identities
               mountPath: /run/secrets/identities.json
@@ -78,8 +127,7 @@ spec:
               readOnly: true
       volumes:
         - name: dataset
-          configMap:
-            name: agentfleet-dataset
+          emptyDir: {}
         - name: identities
           secret:
             secretName: agentfleet-identities-${SHARD_INDEX}

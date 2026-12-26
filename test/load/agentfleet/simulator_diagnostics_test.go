@@ -25,12 +25,13 @@ func TestCaptureResyncDiagnosticsRetainsPendingAndShardErrors(t *testing.T) {
 		PendingClusterIDs []string       `json:"pendingClusterIds"`
 		PendingCount      int            `json:"pendingCount"`
 		ExpectedCount     int            `json:"expectedCount"`
+		DatabaseError     string         `json:"databaseError"`
 		Shards            map[string]any `json:"shards"`
 	}
 	if err := json.Unmarshal(raw, &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.PendingCount != 2 || report.ExpectedCount != 2 || len(report.Shards) != 4 || len(report.PendingClusterIDs) != 2 || report.PendingClusterIDs[0] != "cluster-a" {
+	if report.DatabaseError == "" || report.PendingCount != 2 || report.ExpectedCount != 2 || len(report.Shards) != 4 || len(report.PendingClusterIDs) != 2 || report.PendingClusterIDs[0] != "cluster-a" {
 		t.Fatalf("diagnostic report = %+v", report)
 	}
 	info, err := os.Stat(path)

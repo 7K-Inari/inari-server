@@ -2,6 +2,8 @@ package agentfleet
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +40,23 @@ func TestCanaryValuesUsesAgentControlPlane(t *testing.T) {
 	}
 	if strings.Contains(rendered, "remotePath: inari/clusters/cluster:") {
 		t.Fatalf("typed cluster ID leaked into Vault path: %s", rendered)
+	}
+}
+
+func TestAllocateCanaryLoopbackPort(t *testing.T) {
+	port, err := allocateCanaryLoopbackPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if port <= 0 {
+		t.Fatalf("allocated port = %d", port)
+	}
+	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("allocated port is not reusable by the forwarder: %v", err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

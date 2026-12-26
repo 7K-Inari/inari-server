@@ -492,7 +492,8 @@ func (o *Orchestrator) applySimulator(ctx context.Context, scenario string) erro
 	for shard := 0; shard < 4; shard++ {
 		name := fmt.Sprintf("%s-shard-%d", o.opts.RunID, shard)
 		if err := exec.CommandContext(ctx, "kubectl", "--namespace", ExpectedNamespace, "rollout", "status", "deployment/"+name, "--timeout=3m").Run(); err != nil {
-			return fmt.Errorf("agentfleet: simulator shard %d did not become ready", shard)
+			directory := o.captureSimulatorDiagnostics(context.Background(), scenario, shard)
+			return fmt.Errorf("agentfleet: simulator shard %d did not become ready (diagnostics: %s)", shard, directory)
 		}
 	}
 	return nil

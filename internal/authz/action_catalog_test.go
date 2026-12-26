@@ -319,6 +319,34 @@ func TestActionRegistryValidationRejectsUnsafeDefinitions(t *testing.T) {
 			want: "collision",
 		},
 		{
+			name: "organization root relation collision",
+			registry: Registry{resources: []ResourceSpec{
+				validResource,
+				{Kind: "catalog_item", OpenFGAType: "catalog_item"},
+				{Kind: "template", OpenFGAType: "template"},
+			}, actions: []ActionSpec{
+				identityAction("catalog.items.read", "Read catalog", "Read catalog", "catalog_item"),
+				identityAction("catalog_items.read", "Read templates", "Read templates", "template"),
+			}},
+			want: "collision",
+		},
+		{
+			name: "generated allow relation collision",
+			registry: Registry{resources: []ResourceSpec{validResource}, actions: []ActionSpec{
+				identityAction("catalog.items.read", "Read catalog", "Read catalog", "organization"),
+				identityAction("allow_catalog.items.read", "Allow catalog read", "Allow catalog read", "organization"),
+			}},
+			want: "collision",
+		},
+		{
+			name: "generated deny relation collision",
+			registry: Registry{resources: []ResourceSpec{validResource}, actions: []ActionSpec{
+				identityAction("catalog.items.read", "Read catalog", "Read catalog", "organization"),
+				identityAction("deny_catalog.items.read", "Deny catalog read", "Deny catalog read", "organization"),
+			}},
+			want: "collision",
+		},
+		{
 			name: "unknown action resource",
 			registry: Registry{resources: []ResourceSpec{validResource}, actions: []ActionSpec{
 				{ID: "catalog.items.read", Class: ActionClassIdentity, Resources: []string{"missing"}},

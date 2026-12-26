@@ -57,7 +57,6 @@ type modelV2Requirement struct {
 }
 
 type modelV2Builder struct {
-	registry     Registry
 	resources    map[string]ResourceSpec
 	requirements map[string]map[string]modelV2Requirement
 }
@@ -67,7 +66,6 @@ func generateModelV2(registry Registry) (client.ClientWriteAuthorizationModelReq
 		return client.ClientWriteAuthorizationModelRequest{}, fmt.Errorf("authz: generate V2 model: %w", err)
 	}
 	builder := modelV2Builder{
-		registry:     registry,
 		resources:    make(map[string]ResourceSpec),
 		requirements: make(map[string]map[string]modelV2Requirement),
 	}

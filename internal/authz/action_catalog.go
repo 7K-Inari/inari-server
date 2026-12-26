@@ -183,6 +183,23 @@ func (r Registry) Validate() error {
 		if len(action.Resources) == 0 {
 			return fmt.Errorf("authz: action %s has no applicable resources", action.ID)
 		}
+		relation := relationNameForAction(action.ID)
+		if action.Class == ActionClassIdentity {
+			if !relationPattern.MatchString(relation) || len("allow_"+relation) > 50 || len("deny_"+relation) > 50 {
+				return fmt.Errorf("authz: action %s generates invalid relation %q", action.ID, relation)
+			}
+			// Model generation exposes every identity action on the organization
+			// root for whole-type grants. Check all three generated names there,
+			// including collisions between one action's allow/deny relation and
+			// another action's effective relation.
+			for _, generated := range []string{relation, "allow_" + relation, "deny_" + relation} {
+				key := TypeOrganization + "\x00" + generated
+				if other, collision := relations[key]; collision && other != action.ID {
+					return fmt.Errorf("authz: relation collision on %s: %s and %s both map to %s", TypeOrganization, other, action.ID, generated)
+				}
+				relations[key] = action.ID
+			}
+		}
 		seenResources := make(map[string]struct{}, len(action.Resources))
 		for _, resourceKind := range action.Resources {
 			resource, ok := resources[resourceKind]
@@ -198,10 +215,6 @@ func (r Registry) Validate() error {
 			}
 			if action.Class != ActionClassIdentity {
 				continue
-			}
-			relation := relationNameForAction(action.ID)
-			if !relationPattern.MatchString(relation) || len("allow_"+relation) > 50 || len("deny_"+relation) > 50 {
-				return fmt.Errorf("authz: action %s generates invalid relation %q", action.ID, relation)
 			}
 			key := resource.OpenFGAType + "\x00" + relation
 			if other, collision := relations[key]; collision && other != action.ID {

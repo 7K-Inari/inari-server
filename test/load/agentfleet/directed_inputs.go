@@ -69,7 +69,7 @@ func PrepareDirectedRunInputs(workdir string, full *FleetFixture, identities []I
 	if err != nil {
 		return nil, err
 	}
-	if identity.ControlPlane != "https://"+ExpectedIngress || identity.ClientSecret == "" || identity.ClientID == "" || identity.TokenURL == "" {
+	if identity.ControlPlane != "https://"+ExpectedAgentIngress || identity.ClientSecret == "" || identity.ClientID == "" || identity.TokenURL == "" {
 		return nil, errors.New("agentfleet: directed identity must retain its public ingress and complete credentials")
 	}
 	if err := ValidateDirectedBindingPair(bindingA, bindingB); err != nil {
@@ -93,7 +93,7 @@ func PrepareDirectedRunInputs(workdir string, full *FleetFixture, identities []I
 		SchemaVersion: DirectedEndpointSchema, Purpose: DirectedEndpointPurpose,
 		RunID: full.Dataset.RunID, DatasetSHA256: datasetSHA, ShapeSHA256: full.Dataset.ShapeSHA256,
 		TargetSHA: targetSHA, TargetImageDigest: targetDigest,
-		Namespace: ExpectedNamespace, PublicControlPlane: "https://" + ExpectedIngress,
+		Namespace: ExpectedNamespace, PublicControlPlane: "https://" + ExpectedAgentIngress,
 		ClusterID: identity.ClusterID, ShardIndex: 0, ShardCount: 100, ExpiresAt: expiresAt,
 	}
 	a := base

@@ -883,7 +883,7 @@ func (o *Orchestrator) clusterIDs() []string {
 
 func (o *Orchestrator) invokeAll(ctx context.Context, clusters []string) ([]float64, error) {
 	invoker := &ExtensionInvoker{
-		Endpoint: "https://" + ExpectedIngress, TokenURL: o.opts.Keycloak.BaseURL + "/realms/" + o.opts.Keycloak.Realm + "/protocol/openid-connect/token",
+		Endpoint: "https://" + ExpectedAgentIngress, TokenURL: o.opts.Keycloak.BaseURL + "/realms/" + o.opts.Keycloak.Realm + "/protocol/openid-connect/token",
 		OrgID: o.opts.OrgID, ClientID: o.fixture.Extension.ClientID, ClientSecret: o.extensionSecret,
 	}
 	if invoker.ClientSecret == "" {

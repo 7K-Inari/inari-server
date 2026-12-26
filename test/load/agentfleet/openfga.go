@@ -54,9 +54,9 @@ func (w *TupleWriter) Write(ctx context.Context, tuples []authz.Tuple, delete bo
 		}
 		body := map[string]any{}
 		if delete {
-			body["deletes"] = entries
+			body["deletes"] = map[string]any{"tuple_keys": entries}
 		} else {
-			body["writes"] = entries
+			body["writes"] = map[string]any{"tuple_keys": entries}
 		}
 		if w.ModelID != "" {
 			body["authorization_model_id"] = w.ModelID

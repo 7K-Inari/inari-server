@@ -87,8 +87,8 @@ func (o *Orchestrator) collectPrometheusEvidence(ctx context.Context, scenario s
 		{name: "server-memory-bytes", query: `sum(container_memory_working_set_bytes{namespace="inari-e2e",container="server"})`},
 		{name: "postgres-cpu-cores", query: `sum(rate(container_cpu_usage_seconds_total{namespace="inari-e2e",container="postgres"}[5m]))`},
 		{name: "postgres-memory-bytes", query: `sum(container_memory_working_set_bytes{namespace="inari-e2e",container="postgres"})`},
-		{name: "openfga-check-p99-seconds", query: `histogram_quantile(0.99, sum(rate(grpc_server_handling_seconds{grpc_method="Check"}[5m])) by (le))`},
-		{name: "openfga-list-p99-seconds", query: `histogram_quantile(0.99, sum(rate(grpc_server_handling_seconds{grpc_method="ListObjects"}[5m])) by (le))`},
+		{name: "openfga-check-p99-seconds", query: `histogram_quantile(0.99, sum(rate(grpc_server_handling_seconds_bucket{grpc_method="Check"}[5m])) by (le))`},
+		{name: "openfga-list-p99-seconds", query: `histogram_quantile(0.99, sum(rate(grpc_server_handling_seconds_bucket{grpc_method="ListObjects"}[5m])) by (le))`},
 	}
 	var errs []error
 	for _, item := range queries {

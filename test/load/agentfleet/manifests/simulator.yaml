@@ -18,6 +18,8 @@ spec:
         agentfleet/run-id: ${RUN_ID}
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: harbor-docker-pull
       securityContext:
         runAsNonRoot: true
         seccompProfile:

@@ -316,7 +316,11 @@ func allocateCanaryLoopbackPort() (int, error) {
 }
 
 func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptions, namespace string) (CapturedShape, ShapeSummary, error) {
-	podBytes, err := exec.CommandContext(ctx, "kubectl", "--namespace", namespace, "get", "pods", "-l", "app.kubernetes.io/name=inari-agent", "-o", "jsonpath={.items[0].metadata.name}").Output()
+	podBytes, err := exec.CommandContext(ctx, "kubectl", "--namespace", namespace, "get", "pods", "-l", "app.kubernetes.io/name=inari-agent", "-o", "json").Output()
+	if err != nil {
+		return CapturedShape{}, ShapeSummary{}, err
+	}
+	podName, err := canaryObserverPodName(podBytes, opts.ObserverRepository+":"+opts.ObserverTag)
 	if err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
@@ -327,7 +331,7 @@ func fetchCanaryShape(ctx context.Context, client *http.Client, opts CanaryOptio
 	portCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var portOutput bytes.Buffer
-	port := exec.CommandContext(portCtx, "kubectl", "--address", "127.0.0.1", "--namespace", namespace, "port-forward", "pod/"+strings.TrimSpace(string(podBytes)), fmt.Sprintf("%d:8080", portNumber))
+	port := exec.CommandContext(portCtx, "kubectl", "--address", "127.0.0.1", "--namespace", namespace, "port-forward", "pod/"+podName, fmt.Sprintf("%d:8080", portNumber))
 	port.Stdout = &portOutput
 	port.Stderr = &portOutput
 	if err := port.Start(); err != nil {

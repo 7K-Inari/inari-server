@@ -503,7 +503,7 @@ func (o *Orchestrator) runScenario(ctx context.Context, scenario Scenario) (resu
 	var api map[string]RouteMetrics
 	switch scenario.ID {
 	case "S1":
-		api, metrics, err = o.runS1(ctx, scenario)
+		api, metrics, err = o.runS1(ctx, scenario, &result)
 	case "S2":
 		api, metrics, err = o.runS2(ctx, scenario)
 	case "S3":
@@ -590,9 +590,13 @@ func (o *Orchestrator) captureScenarioEvidence(ctx context.Context, result *Scen
 	return errors.Join(errs...)
 }
 
-func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string]RouteMetrics, ScenarioMetrics, error) {
+func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario, result *ScenarioResult) (map[string]RouteMetrics, ScenarioMetrics, error) {
 	var metrics ScenarioMetrics
 	var api map[string]RouteMetrics
+	requestedG0, requestedG1, err := o.armS1ClosedEpoch(ctx, scenario)
+	if err != nil {
+		return nil, metrics, err
+	}
 	var wg sync.WaitGroup
 	runCtx, cancel := context.WithCancel(ctx)
 	defer wg.Wait()
@@ -628,6 +632,9 @@ func (o *Orchestrator) runS1(ctx context.Context, scenario Scenario) (map[string
 				if err != nil {
 					return nil, metrics, err
 				}
+			}
+			if err := o.captureS1ClosedEpoch(runCtx, result, requestedG0, requestedG1); err != nil {
+				return nil, metrics, err
 			}
 			metrics = o.simulatorMetrics()
 			if len(o.results) > 0 && o.results[len(o.results)-1].ID == "S5" {

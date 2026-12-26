@@ -65,13 +65,17 @@ type MeasurementStatus struct {
 }
 
 type ClosedEpochShard struct {
-	ShardIndex    int                 `json:"shardIndex"`
-	ActualG0      time.Time           `json:"actualG0"`
-	ActualG1      time.Time           `json:"actualG1"`
-	ActiveSeconds float64             `json:"activeSeconds"`
-	C0            MeasurementSnapshot `json:"c0"`
-	C1            MeasurementSnapshot `json:"c1"`
-	Evidence      ArtifactReference   `json:"evidence"`
+	ShardIndex              int                 `json:"shardIndex"`
+	RequestedG0             time.Time           `json:"requestedG0"`
+	RequestedG1             time.Time           `json:"requestedG1"`
+	ActualG0                time.Time           `json:"actualG0"`
+	ActualG1                time.Time           `json:"actualG1"`
+	ActiveSeconds           float64             `json:"activeSeconds"`
+	ClockUncertaintySeconds float64             `json:"clockUncertaintySeconds"`
+	Finality                bool                `json:"finality"`
+	C0                      MeasurementSnapshot `json:"c0"`
+	C1                      MeasurementSnapshot `json:"c1"`
+	Evidence                ArtifactReference   `json:"evidence"`
 }
 
 type ClosedEpochEvidence struct {
@@ -160,13 +164,28 @@ func LoadClosedEpochEvidence(path string) (*ClosedEpochEvidence, error) {
 		return nil, errors.New("agentfleet: closed-epoch evidence requires all four shards")
 	}
 	seen := map[int]bool{}
+	var requestedG0, requestedG1 time.Time
 	for _, shard := range evidence.Shards {
 		if shard.ShardIndex < 0 || shard.ShardIndex >= 4 || seen[shard.ShardIndex] {
 			return nil, errors.New("agentfleet: closed-epoch shards are not disjoint")
 		}
 		seen[shard.ShardIndex] = true
+		if shard.RequestedG0.IsZero() || shard.RequestedG1.Sub(shard.RequestedG0) != time.Hour {
+			return nil, errors.New("agentfleet: closed-epoch requested G0/G1 must delimit one hour")
+		}
+		if requestedG0.IsZero() {
+			requestedG0, requestedG1 = shard.RequestedG0, shard.RequestedG1
+		} else if !shard.RequestedG0.Equal(requestedG0) || !shard.RequestedG1.Equal(requestedG1) {
+			return nil, errors.New("agentfleet: closed-epoch shards must share requested G0/G1")
+		}
+		if !shard.Finality {
+			return nil, errors.New("agentfleet: closed-epoch shard finality is false")
+		}
 		if shard.ActiveSeconds <= 0 || math.IsNaN(shard.ActiveSeconds) || math.IsInf(shard.ActiveSeconds, 0) || shard.ActualG1.Sub(shard.ActualG0).Seconds() != shard.ActiveSeconds {
 			return nil, errors.New("agentfleet: closed-epoch activeSeconds does not equal G1-G0")
+		}
+		if shard.ClockUncertaintySeconds < 0 || math.IsNaN(shard.ClockUncertaintySeconds) || math.IsInf(shard.ClockUncertaintySeconds, 0) {
+			return nil, errors.New("agentfleet: closed-epoch clock uncertainty is invalid")
 		}
 		if err := validateSnapshot(shard.C0); err != nil {
 			return nil, fmt.Errorf("shard %d C0: %w", shard.ShardIndex, err)

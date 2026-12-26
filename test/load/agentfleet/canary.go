@@ -217,11 +217,15 @@ func decommissionCanaryCluster(ctx context.Context, client *http.Client, opts Ca
 	return nil
 }
 
-func canaryValues(opts CanaryOptions, namespace, clusterID, repository, tag string, observer bool) string {
-	controlPlane := opts.AgentControlPlane
-	if controlPlane == "" {
-		controlPlane = "https://" + ExpectedAgentIngress
+func canaryAgentControlPlane(opts CanaryOptions) string {
+	if opts.AgentControlPlane != "" {
+		return opts.AgentControlPlane
 	}
+	return "https://" + ExpectedAgentIngress
+}
+
+func canaryValues(opts CanaryOptions, namespace, clusterID, repository, tag string, observer bool) string {
+	controlPlane := canaryAgentControlPlane(opts)
 	extra := ""
 	if observer {
 		extra = `extraEnv:
@@ -285,7 +289,7 @@ func awaitCanary(ctx context.Context, namespace string) error {
 }
 
 func replayRegistrationToken(ctx context.Context, client *http.Client, opts CanaryOptions, token string) error {
-	registrar := agentv1connect.NewRegistrationServiceClient(connect.NewClient(connecthttp.NewTransport(client, strings.TrimRight(opts.APIBase, "/"))))
+	registrar := agentv1connect.NewRegistrationServiceClient(connect.NewClient(connecthttp.NewTransport(client, strings.TrimRight(canaryAgentControlPlane(opts), "/"))))
 	_, err := registrar.RegisterCluster(ctx, &agentv1.RegisterClusterRequest{RegistrationToken: token, AgentVersion: "agentfleet-replay-check", ContractVersion: "inari.agent.v1"})
 	if err == nil {
 		return errors.New("agentfleet: one-time registration token replay succeeded")

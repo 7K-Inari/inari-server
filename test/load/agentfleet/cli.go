@@ -210,7 +210,7 @@ func liveOptionsFromEnv(runID, orgID string) (LiveOptions, error) {
 	keycloak := KeycloakConfig{
 		BaseURL: os.Getenv("AGENTFLEET_KEYCLOAK_BASE_URL"), Realm: envDefault("AGENTFLEET_KEYCLOAK_REALM", "inari"),
 		AdminClientID: os.Getenv("AGENTFLEET_KEYCLOAK_ADMIN_CLIENT_ID"), AdminSecret: os.Getenv("AGENTFLEET_KEYCLOAK_ADMIN_SECRET"),
-		ControlPlane: "https://" + ExpectedAgentIngress,
+		ControlPlane: envDefault("AGENTFLEET_AGENT_STREAM_ADDRESS", ExpectedAgentStream),
 	}
 	simulatorImage := os.Getenv("AGENTFLEET_SIMULATOR_IMAGE")
 	repository, tag := splitImage(simulatorImage)

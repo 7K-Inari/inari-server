@@ -27,6 +27,61 @@ func canaryObserverArgs(opts CanaryOptions, namespace string) []string {
 	}
 }
 
+func canaryObserverPodName(raw []byte, expectedImage string) (string, error) {
+	if expectedImage == "" {
+		return "", errors.New("agentfleet: observer image is required")
+	}
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name              string  `json:"name"`
+				DeletionTimestamp *string `json:"deletionTimestamp"`
+			} `json:"metadata"`
+			Spec struct {
+				Containers []struct {
+					Name  string `json:"name"`
+					Image string `json:"image"`
+				} `json:"containers"`
+			} `json:"spec"`
+			Status struct {
+				Phase             string `json:"phase"`
+				ContainerStatuses []struct {
+					Name  string `json:"name"`
+					Ready bool   `json:"ready"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &pods); err != nil {
+		return "", err
+	}
+	var matches []string
+	for _, pod := range pods.Items {
+		if pod.Metadata.Name == "" || pod.Metadata.DeletionTimestamp != nil || pod.Status.Phase != "Running" {
+			continue
+		}
+		imageMatches := false
+		for _, container := range pod.Spec.Containers {
+			if container.Name == "manager" && container.Image == expectedImage {
+				imageMatches = true
+			}
+		}
+		ready := false
+		for _, container := range pod.Status.ContainerStatuses {
+			if container.Name == "manager" && container.Ready {
+				ready = true
+			}
+		}
+		if imageMatches && ready {
+			matches = append(matches, pod.Metadata.Name)
+		}
+	}
+	if len(matches) != 1 {
+		return "", fmt.Errorf("agentfleet: expected one ready observer pod, found %d", len(matches))
+	}
+	return matches[0], nil
+}
+
 func awaitCanaryDeliveryObjects(ctx context.Context, namespace string) error {
 	deadline := time.NewTimer(3 * time.Minute)
 	defer deadline.Stop()

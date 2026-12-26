@@ -24,6 +24,25 @@ func TestCanaryRegistrationLocalityPatchChangesOnlyNamespace(t *testing.T) {
 	}
 }
 
+func TestCanaryObserverPodNameSelectsOnlyExactReadyObserver(t *testing.T) {
+	raw := []byte(`{"items":[
+		{"metadata":{"name":"released-agent"},"spec":{"containers":[{"name":"manager","image":"ghcr.io/example/agent:released"}]},"status":{"phase":"Running","containerStatuses":[{"name":"manager","ready":true}]}},
+		{"metadata":{"name":"observer-terminating","deletionTimestamp":"2026-12-26T08:54:00Z"},"spec":{"containers":[{"name":"manager","image":"harbor.example/observer:locked"}]},"status":{"phase":"Running","containerStatuses":[{"name":"manager","ready":true}]}},
+		{"metadata":{"name":"observer-not-ready"},"spec":{"containers":[{"name":"manager","image":"harbor.example/observer:locked"}]},"status":{"phase":"Running","containerStatuses":[{"name":"manager","ready":false}]}},
+		{"metadata":{"name":"observer-ready"},"spec":{"containers":[{"name":"manager","image":"harbor.example/observer:locked"}]},"status":{"phase":"Running","containerStatuses":[{"name":"manager","ready":true}]}}
+	]}`)
+	got, err := canaryObserverPodName(raw, "harbor.example/observer:locked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "observer-ready" {
+		t.Fatalf("selected pod = %q", got)
+	}
+	if _, err := canaryObserverPodName(raw, "harbor.example/observer:other"); err == nil {
+		t.Fatal("missing exact observer was accepted")
+	}
+}
+
 func TestCanaryObserverArgsAreCompleteAndSecretFree(t *testing.T) {
 	opts := CanaryOptions{
 		AgentControlPlane: "https://" + ExpectedAgentIngress,

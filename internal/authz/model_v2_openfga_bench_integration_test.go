@@ -171,7 +171,7 @@ func modelV2BenchmarkDatasetFor(b *testing.B, organizations int) *modelV2Benchma
 				dataset.counts.denies++
 			}
 		}
-		add(Tuple{User: user, Relation: "allow_" + relationNameForAction("clusters.clusters.kubectl"), Object: clusterObjects[0]})
+		add(Tuple{User: user, Relation: "allow_" + relationNameForAction("clusters.kubectl"), Object: clusterObjects[0]})
 		dataset.counts.sensitiveAllows++
 
 		if organizationIndex == 0 {
@@ -181,7 +181,7 @@ func modelV2BenchmarkDatasetFor(b *testing.B, organizations int) *modelV2Benchma
 			dataset.inheritedObject = itemObjects[400]
 			dataset.deniedObject = itemObjects[0]
 			dataset.defaultObject = itemObjects[400]
-			dataset.sensitiveRelation = relationNameForAction("clusters.clusters.kubectl")
+			dataset.sensitiveRelation = relationNameForAction("clusters.kubectl")
 			dataset.sensitiveObject = clusterObjects[0]
 			for candidateIndex := 0; candidateIndex < MaxBatchCheckCandidates; candidateIndex++ {
 				dataset.candidates = append(dataset.candidates, items[candidateIndex*len(items)/MaxBatchCheckCandidates])

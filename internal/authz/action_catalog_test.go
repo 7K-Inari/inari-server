@@ -47,7 +47,7 @@ func TestCanonicalActionRegistryValidAndDeterministic(t *testing.T) {
 		"iam.apply",
 		"catalog.resource_policies.apply",
 		"templates.resource_policies.apply",
-		"clusters.clusters.kubectl",
+		"clusters.kubectl",
 		"clusters.access_grants.confirm",
 		"clusters.access_grants.manage",
 	} {
@@ -55,6 +55,28 @@ func TestCanonicalActionRegistryValidAndDeterministic(t *testing.T) {
 		if !found || !action.Sensitive || !action.HighRisk {
 			t.Errorf("%s must be sensitive and high-risk: %+v, %t", actionID, action, found)
 		}
+	}
+}
+
+func TestCanonicalClusterActionSpellings(t *testing.T) {
+	registry := CanonicalActionRegistry()
+	for _, actionID := range []string{"clusters.register", "clusters.kubectl"} {
+		if _, ok := registry.LookupAction(actionID); !ok {
+			t.Errorf("parent-canonical action %s is missing", actionID)
+		}
+	}
+	for _, legacy := range []string{"clusters.clusters.register", "clusters.clusters.kubectl"} {
+		if _, ok := registry.LookupAction(legacy); ok {
+			t.Errorf("duplicate/noncanonical cluster action %s must not exist", legacy)
+		}
+	}
+	register, _ := registry.LookupAction("clusters.register")
+	if !reflect.DeepEqual(register.Resources, []string{"organization"}) {
+		t.Fatalf("clusters.register resources = %v", register.Resources)
+	}
+	kubectl, _ := registry.LookupAction("clusters.kubectl")
+	if !kubectl.Sensitive || !kubectl.HighRisk || !reflect.DeepEqual(kubectl.Resources, []string{"cluster"}) {
+		t.Fatalf("clusters.kubectl metadata = %+v", kubectl)
 	}
 }
 

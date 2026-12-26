@@ -1,6 +1,6 @@
 {
-  "version": "v2-sha256-f3e51dcecf6ff309960c5d224544efb6007caadc9b905e6c96a2d5aad2a713e7",
-  "sha256": "f3e51dcecf6ff309960c5d224544efb6007caadc9b905e6c96a2d5aad2a713e7",
+  "version": "v2-sha256-de54a4ca0c8d4b32b416704ef03a8f853b730549859b3e91e8138a72f6223732",
+  "sha256": "de54a4ca0c8d4b32b416704ef03a8f853b730549859b3e91e8138a72f6223732",
   "model": {
     "schema_version": "1.1",
     "type_definitions": [
@@ -788,7 +788,7 @@
                 }
               ]
             },
-            "allow_clusters_clusters_kubectl": {
+            "allow_clusters_clusters_read": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -799,7 +799,7 @@
                 }
               ]
             },
-            "allow_clusters_clusters_read": {
+            "allow_clusters_kubectl": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -876,7 +876,7 @@
                 }
               ]
             },
-            "deny_clusters_clusters_kubectl": {
+            "deny_clusters_clusters_read": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -887,7 +887,7 @@
                 }
               ]
             },
-            "deny_clusters_clusters_read": {
+            "deny_clusters_kubectl": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -1044,25 +1044,6 @@
               ]
             }
           },
-          "allow_clusters_clusters_kubectl": {
-            "union": {
-              "child": [
-                {
-                  "this": {}
-                },
-                {
-                  "tupleToUserset": {
-                    "computedUserset": {
-                      "relation": "allow_clusters_clusters_kubectl"
-                    },
-                    "tupleset": {
-                      "relation": "parent"
-                    }
-                  }
-                }
-              ]
-            }
-          },
           "allow_clusters_clusters_read": {
             "union": {
               "child": [
@@ -1073,6 +1054,25 @@
                   "tupleToUserset": {
                     "computedUserset": {
                       "relation": "allow_clusters_clusters_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "allow_clusters_kubectl": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "allow_clusters_kubectl"
                     },
                     "tupleset": {
                       "relation": "parent"
@@ -1273,20 +1273,6 @@
               }
             }
           },
-          "clusters_clusters_kubectl": {
-            "difference": {
-              "base": {
-                "computedUserset": {
-                  "relation": "allow_clusters_clusters_kubectl"
-                }
-              },
-              "subtract": {
-                "computedUserset": {
-                  "relation": "deny_clusters_clusters_kubectl"
-                }
-              }
-            }
-          },
           "clusters_clusters_read": {
             "difference": {
               "base": {
@@ -1297,6 +1283,20 @@
               "subtract": {
                 "computedUserset": {
                   "relation": "deny_clusters_clusters_read"
+                }
+              }
+            }
+          },
+          "clusters_kubectl": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_clusters_kubectl"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_clusters_kubectl"
                 }
               }
             }
@@ -1426,25 +1426,6 @@
               ]
             }
           },
-          "deny_clusters_clusters_kubectl": {
-            "union": {
-              "child": [
-                {
-                  "this": {}
-                },
-                {
-                  "tupleToUserset": {
-                    "computedUserset": {
-                      "relation": "deny_clusters_clusters_kubectl"
-                    },
-                    "tupleset": {
-                      "relation": "parent"
-                    }
-                  }
-                }
-              ]
-            }
-          },
           "deny_clusters_clusters_read": {
             "union": {
               "child": [
@@ -1455,6 +1436,25 @@
                   "tupleToUserset": {
                     "computedUserset": {
                       "relation": "deny_clusters_clusters_read"
+                    },
+                    "tupleset": {
+                      "relation": "parent"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "deny_clusters_kubectl": {
+            "union": {
+              "child": [
+                {
+                  "this": {}
+                },
+                {
+                  "tupleToUserset": {
+                    "computedUserset": {
+                      "relation": "deny_clusters_kubectl"
                     },
                     "tupleset": {
                       "relation": "parent"
@@ -2327,17 +2327,6 @@
                 }
               ]
             },
-            "allow_clusters_clusters_kubectl": {
-              "directly_related_user_types": [
-                {
-                  "relation": "member",
-                  "type": "team"
-                },
-                {
-                  "type": "user"
-                }
-              ]
-            },
             "allow_clusters_clusters_read": {
               "directly_related_user_types": [
                 {
@@ -2349,7 +2338,18 @@
                 }
               ]
             },
-            "allow_clusters_clusters_register": {
+            "allow_clusters_kubectl": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_clusters_register": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -2910,17 +2910,6 @@
                 }
               ]
             },
-            "deny_clusters_clusters_kubectl": {
-              "directly_related_user_types": [
-                {
-                  "relation": "member",
-                  "type": "team"
-                },
-                {
-                  "type": "user"
-                }
-              ]
-            },
             "deny_clusters_clusters_read": {
               "directly_related_user_types": [
                 {
@@ -2932,7 +2921,18 @@
                 }
               ]
             },
-            "deny_clusters_clusters_register": {
+            "deny_clusters_kubectl": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_clusters_register": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -3368,13 +3368,13 @@
           "allow_clusters_clusters_decommission": {
             "this": {}
           },
-          "allow_clusters_clusters_kubectl": {
-            "this": {}
-          },
           "allow_clusters_clusters_read": {
             "this": {}
           },
-          "allow_clusters_clusters_register": {
+          "allow_clusters_kubectl": {
+            "this": {}
+          },
+          "allow_clusters_register": {
             "this": {}
           },
           "allow_extensions_extensions_invoke": {
@@ -3703,20 +3703,6 @@
               }
             }
           },
-          "clusters_clusters_kubectl": {
-            "difference": {
-              "base": {
-                "computedUserset": {
-                  "relation": "allow_clusters_clusters_kubectl"
-                }
-              },
-              "subtract": {
-                "computedUserset": {
-                  "relation": "deny_clusters_clusters_kubectl"
-                }
-              }
-            }
-          },
           "clusters_clusters_read": {
             "difference": {
               "base": {
@@ -3731,16 +3717,30 @@
               }
             }
           },
-          "clusters_clusters_register": {
+          "clusters_kubectl": {
             "difference": {
               "base": {
                 "computedUserset": {
-                  "relation": "allow_clusters_clusters_register"
+                  "relation": "allow_clusters_kubectl"
                 }
               },
               "subtract": {
                 "computedUserset": {
-                  "relation": "deny_clusters_clusters_register"
+                  "relation": "deny_clusters_kubectl"
+                }
+              }
+            }
+          },
+          "clusters_register": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_clusters_register"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_clusters_register"
                 }
               }
             }
@@ -3793,13 +3793,13 @@
           "deny_clusters_clusters_decommission": {
             "this": {}
           },
-          "deny_clusters_clusters_kubectl": {
-            "this": {}
-          },
           "deny_clusters_clusters_read": {
             "this": {}
           },
-          "deny_clusters_clusters_register": {
+          "deny_clusters_kubectl": {
+            "this": {}
+          },
+          "deny_clusters_register": {
             "this": {}
           },
           "deny_extensions_extensions_invoke": {

@@ -86,6 +86,9 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 	if err := helmUpgrade(ctx, opts.ChartPath, namespace, publicValues, secretValues); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
+	if err := ensureCanaryPullSecrets(ctx, namespace); err != nil {
+		return CapturedShape{}, ShapeSummary{}, err
+	}
 	if err := awaitCanary(ctx, namespace); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
@@ -99,6 +102,9 @@ func RunCanaryAndCapture(ctx context.Context, opts CanaryOptions) (raw CapturedS
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	if err := helmUpgrade(ctx, opts.ChartPath, namespace, publicValues, secretValues); err != nil {
+		return CapturedShape{}, ShapeSummary{}, err
+	}
+	if err := ensureCanaryPullSecrets(ctx, namespace); err != nil {
 		return CapturedShape{}, ShapeSummary{}, err
 	}
 	if err := awaitCanary(ctx, namespace); err != nil {

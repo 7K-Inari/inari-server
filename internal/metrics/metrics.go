@@ -74,6 +74,7 @@ func initializeInstruments() {
 	kubeproxySessions, _ = meter.Int64UpDownCounter("inari.kubeproxy.tunnel_sessions",
 		metric.WithDescription("Live tunnel-agent sessions by event (register, unregister)."))
 	initializeRuntimeInstruments()
+	initializeHTTPInstruments()
 }
 
 func init() {

@@ -23,6 +23,7 @@ import (
 	"github.com/7K-Inari/inari-api/gen/go/inari/extensions/v1/extensionsv1connect"
 	"github.com/7K-Inari/inari-server/internal/agentgateway"
 	"github.com/7K-Inari/inari-server/internal/authn"
+	"github.com/7K-Inari/inari-server/internal/metrics"
 )
 
 // QA: exercises the chi + connecthttp.Mount wiring exactly as run() builds
@@ -58,12 +59,12 @@ func (stubValidator) Validate(_ context.Context, raw string) (*authn.Identity, e
 }
 
 func newQARouter() http.Handler {
-	agentRPC := connect.NewServer()
+	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor())
 	agentv1connect.RegisterRegistrationServiceHandler(agentRPC, stubRegistration{})
-	authedAgentRPC := connect.NewServer(agentgateway.AuthInterceptor(stubValidator{}))
+	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.AuthInterceptor(stubValidator{}))
 	agentv1connect.RegisterEventStreamServiceHandler(authedAgentRPC, agentv1connect.UnimplementedEventStreamServiceHandler{})
 	agentv1connect.RegisterAgentCredentialsServiceHandler(authedAgentRPC, agentv1connect.UnimplementedAgentCredentialsServiceHandler{})
-	extensionRPC := connect.NewServer()
+	extensionRPC := connect.NewServer(metrics.ConnectResultInterceptor())
 	extensionsv1connect.RegisterAgentGatewayHandler(extensionRPC, stubExtensionGateway{})
 
 	rpcMux := http.NewServeMux()
@@ -76,7 +77,53 @@ func newQARouter() http.Handler {
 	router.Handle("/"+agentv1connect.EventStreamServiceName+"/*", rpcMux)
 	router.Handle("/"+agentv1connect.AgentCredentialsServiceName+"/*", rpcMux)
 	router.Handle("/"+extensionsv1connect.AgentGatewayName+"/*", rpcMux)
-	return router
+	return metrics.HTTPMiddleware(router)(router)
+}
+
+func TestQAConnectHTTPMetricsNormalizeRouteAndResult(t *testing.T) {
+	metricsHandler, shutdown, err := metrics.New(metrics.Config{ServiceName: "inari-server", ServiceVersion: "test", ServiceInstanceID: "connect-qa", DeploymentEnvironment: "ci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	srv := httptest.NewServer(newQARouter())
+	defer srv.Close()
+	client := agentv1connect.NewRegistrationServiceClient(
+		connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL, connecthttp.WithReadMaxBytes(0))))
+	if _, err := client.RegisterCluster(context.Background(), &agentv1.RegisterClusterRequest{}); err == nil {
+		t.Fatal("invalid registration unexpectedly succeeded")
+	}
+	if _, err := client.RegisterCluster(context.Background(), &agentv1.RegisterClusterRequest{RegistrationToken: "tok"}); err != nil {
+		t.Fatalf("valid registration: %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodPost,
+		srv.URL+"/"+agentv1connect.RegistrationServiceName+"/NoSuchMethod?token=secret",
+		strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	rec := httptest.NewRecorder()
+	metricsHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`http_route="/inari.agent.v1.RegistrationService/RegisterCluster"`,
+		`result="success"`,
+		`result="quality"`,
+		`result="error"`,
+		`http_route="other"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Connect metrics missing %q\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"NoSuchMethod", "registrationToken", "secret", "c-qa", "raw error"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("Connect metrics leaked %q\n%s", forbidden, body)
+		}
+	}
 }
 
 func TestQARoutingUnaryThroughChi(t *testing.T) {

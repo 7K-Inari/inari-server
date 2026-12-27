@@ -102,6 +102,7 @@ func TestMetricsPrivateListenerComposition(t *testing.T) {
 		"ReadHeaderTimeout:",
 		"metricsShutdown",
 		"metricsServer.Shutdown",
+		"metrics.ConnectResultInterceptor()",
 	} {
 		if !strings.Contains(source, want) {
 			t.Errorf("private metrics composition missing %q", want)

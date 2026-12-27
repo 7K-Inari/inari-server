@@ -1228,9 +1228,9 @@ func run() error {
 	// Agent-facing Connect-RPC services mount on chi directly, outside the
 	// huma bearer middleware: registration is token-authenticated, the event
 	// stream authenticates via its own interceptor (cluster_id claim).
-	agentRPC := connect.NewServer()
+	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor())
 	agentv1connect.RegisterRegistrationServiceHandler(agentRPC, gateway)
-	authedAgentRPC := connect.NewServer(agentgateway.AuthInterceptor(validator))
+	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.AuthInterceptor(validator))
 	agentv1connect.RegisterEventStreamServiceHandler(authedAgentRPC, gateway)
 	if credVault != nil {
 		agentv1connect.RegisterAgentCredentialsServiceHandler(authedAgentRPC,
@@ -1250,7 +1250,7 @@ func run() error {
 	// service invokes imperative actions on tenant clusters, authenticated by
 	// per-extension identity (ADR-0008).
 	if svc := gateway.ExtensionInvokeService(extAuth, 0); svc != nil {
-		extensionRPC := connect.NewServer()
+		extensionRPC := connect.NewServer(metrics.ConnectResultInterceptor())
 		extensionsv1connect.RegisterAgentGatewayHandler(extensionRPC, svc)
 		connecthttp.Mount(rpcMux, extensionRPC, agentGWCfg.MountOptions()...)
 		router.Handle("/"+extensionsv1connect.AgentGatewayName+"/*", rpcMux)

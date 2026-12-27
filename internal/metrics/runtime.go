@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -46,10 +47,10 @@ var (
 	poolAcquiredConnections        metric.Int64Gauge
 	poolIdleConnections            metric.Int64Gauge
 	poolConstructingConnections    metric.Int64Gauge
-	poolAcquireCount               metric.Int64Gauge
-	poolAcquireDuration            metric.Float64Gauge
-	poolEmptyAcquires              metric.Int64Gauge
-	poolCanceledAcquires           metric.Int64Gauge
+	poolAcquireCount               metric.Int64Counter
+	poolAcquireDuration            metric.Float64Counter
+	poolEmptyAcquires              metric.Int64Counter
+	poolCanceledAcquires           metric.Int64Counter
 )
 
 func initializeRuntimeInstruments() {
@@ -87,10 +88,10 @@ func initializeRuntimeInstruments() {
 	poolAcquiredConnections, _ = meter.Int64Gauge("inari.db.pool.acquired_connections")
 	poolIdleConnections, _ = meter.Int64Gauge("inari.db.pool.idle_connections")
 	poolConstructingConnections, _ = meter.Int64Gauge("inari.db.pool.constructing_connections")
-	poolAcquireCount, _ = meter.Int64Gauge("inari.db.pool.acquire_count")
-	poolAcquireDuration, _ = meter.Float64Gauge("inari.db.pool.acquire_duration", metric.WithUnit("s"))
-	poolEmptyAcquires, _ = meter.Int64Gauge("inari.db.pool.empty_acquires")
-	poolCanceledAcquires, _ = meter.Int64Gauge("inari.db.pool.canceled_acquires")
+	poolAcquireCount, _ = meter.Int64Counter("inari.db.pool.acquires")
+	poolAcquireDuration, _ = meter.Float64Counter("inari.db.pool.acquire_duration", metric.WithUnit("s"))
+	poolEmptyAcquires, _ = meter.Int64Counter("inari.db.pool.empty_acquires")
+	poolCanceledAcquires, _ = meter.Int64Counter("inari.db.pool.canceled_acquires")
 }
 
 func operationResult(err error) string {
@@ -200,20 +201,85 @@ func (AuthorizationMetrics) Reconciliation(ctx context.Context, sync string, dur
 	ObserveAuthorizationReconciliation(ctx, sync, duration, err)
 }
 
-// PoolMetrics emits recovery-owned pgxpool.Stat snapshots with bounded component labels.
-type PoolMetrics struct{}
+// PoolMetrics converts recovery-owned cumulative pgxpool.Stat snapshots into
+// monotonic counter deltas while retaining point-in-time connection gauges.
+// One adapter is shared by a process's polling loop.
+type PoolMetrics struct {
+	mu       sync.Mutex
+	previous map[db.Component]poolCumulative
+}
 
-func (PoolMetrics) RecordPoolStats(ctx context.Context, stats db.PoolStats) {
+type poolCumulative struct {
+	acquires int64
+	duration time.Duration
+	empty    int64
+	canceled int64
+}
+
+func nonNegative(value int64) int64 {
+	if value < 0 {
+		return 0
+	}
+	return value
+}
+
+func counterDelta(current, previous int64, havePrevious bool) int64 {
+	current = nonNegative(current)
+	if !havePrevious || current < previous {
+		return current
+	}
+	return current - previous
+}
+
+func durationCounterDelta(current, previous time.Duration, havePrevious bool) time.Duration {
+	if current < 0 {
+		current = 0
+	}
+	if !havePrevious || current < previous {
+		return current
+	}
+	return current - previous
+}
+
+func (m *PoolMetrics) RecordPoolStats(ctx context.Context, stats db.PoolStats) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.previous == nil {
+		m.previous = make(map[db.Component]poolCumulative)
+	}
 	attrs := metric.WithAttributes(attribute.String("component", string(stats.Component)))
 	poolMaxConnections.Record(ctx, int64(stats.MaxConns), attrs)
 	poolTotalConnections.Record(ctx, int64(stats.TotalConns), attrs)
 	poolAcquiredConnections.Record(ctx, int64(stats.AcquiredConns), attrs)
 	poolIdleConnections.Record(ctx, int64(stats.IdleConns), attrs)
 	poolConstructingConnections.Record(ctx, int64(stats.ConstructingConns), attrs)
-	poolAcquireCount.Record(ctx, stats.AcquireCount, attrs)
-	poolAcquireDuration.Record(ctx, stats.AcquireDuration.Seconds(), attrs)
-	poolEmptyAcquires.Record(ctx, stats.EmptyAcquireCount, attrs)
-	poolCanceledAcquires.Record(ctx, stats.CanceledAcquireCount, attrs)
+
+	current := poolCumulative{
+		acquires: nonNegative(stats.AcquireCount),
+		duration: stats.AcquireDuration,
+		empty:    nonNegative(stats.EmptyAcquireCount),
+		canceled: nonNegative(stats.CanceledAcquireCount),
+	}
+	if current.duration < 0 {
+		current.duration = 0
+	}
+	previous, ok := m.previous[stats.Component]
+	if delta := counterDelta(current.acquires, previous.acquires, ok); delta > 0 {
+		poolAcquireCount.Add(ctx, delta, attrs)
+	}
+	if delta := durationCounterDelta(current.duration, previous.duration, ok); delta > 0 {
+		poolAcquireDuration.Add(ctx, delta.Seconds(), attrs)
+	}
+	if delta := counterDelta(current.empty, previous.empty, ok); delta > 0 {
+		poolEmptyAcquires.Add(ctx, delta, attrs)
+	}
+	if delta := counterDelta(current.canceled, previous.canceled, ok); delta > 0 {
+		poolCanceledAcquires.Add(ctx, delta, attrs)
+	}
+	m.previous[stats.Component] = current
 }
 
 func ObserveAuthorizationReconciliation(ctx context.Context, sync string, duration time.Duration, err error) {

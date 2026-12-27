@@ -3,13 +3,17 @@ package metrics
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
@@ -39,7 +43,8 @@ func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
 	ObserveAuthorizationRebuild(ctx, "rebuild", time.Millisecond, nil)
 	ObserveAuthorizationReconciliation(ctx, "role", time.Millisecond, nil)
 	ObserveAuthorizationReconciliation(ctx, "team", time.Millisecond, errors.New("retry"))
-	PoolMetrics{}.RecordPoolStats(ctx, db.PoolStats{
+	pool := &PoolMetrics{}
+	pool.RecordPoolStats(ctx, db.PoolStats{
 		Component: db.ComponentServer, MaxConns: 20, TotalConns: 10,
 		AcquiredConns: 4, IdleConns: 6, ConstructingConns: 1,
 		AcquireCount: 12, AcquireDuration: 3 * time.Millisecond,
@@ -63,10 +68,10 @@ func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
 		"inari_authz_reconciliation_last_success_timestamp_seconds",
 		"inari_db_pool_max_connections",
 		"inari_db_pool_acquired_connections",
-		"inari_db_pool_acquire_count",
-		"inari_db_pool_acquire_duration_seconds",
-		"inari_db_pool_empty_acquires",
-		"inari_db_pool_canceled_acquires",
+		"inari_db_pool_acquires_total",
+		"inari_db_pool_acquire_duration_seconds_total",
+		"inari_db_pool_empty_acquires_total",
+		"inari_db_pool_canceled_acquires_total",
 		"component=\"server\"",
 	} {
 		if !strings.Contains(body, want) {
@@ -77,5 +82,82 @@ func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("metrics output contains forbidden identifier/legacy text %q", forbidden)
 		}
+	}
+}
+
+func scrapePoolCounter(t *testing.T, h http.Handler, name string) float64 {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(rec.Body.String()))
+	if err != nil {
+		t.Fatalf("parse scrape: %v", err)
+	}
+	family := families[name]
+	if family == nil {
+		t.Fatalf("metric family %s is missing", name)
+	}
+	if family.GetType().String() != "COUNTER" {
+		t.Fatalf("%s type = %s, want COUNTER", name, family.GetType())
+	}
+	if len(family.Metric) != 1 || family.Metric[0].Counter == nil {
+		t.Fatalf("%s does not have one counter sample: %+v", name, family.Metric)
+	}
+	return family.Metric[0].GetCounter().GetValue()
+}
+
+func TestPoolMetricsCountersUseDeltasAndResets(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	pool := &PoolMetrics{}
+	ctx := context.Background()
+	snapshot := func(acquires int64, duration time.Duration, empty, canceled int64) {
+		pool.RecordPoolStats(ctx, db.PoolStats{
+			Component: db.ComponentServer, AcquireCount: acquires, AcquireDuration: duration,
+			EmptyAcquireCount: empty, CanceledAcquireCount: canceled,
+		})
+	}
+	assertCounters := func(acquires int64, duration float64, empty, canceled int64) {
+		t.Helper()
+		for name, want := range map[string]float64{
+			"inari_db_pool_acquires_total":                 float64(acquires),
+			"inari_db_pool_acquire_duration_seconds_total": duration,
+			"inari_db_pool_empty_acquires_total":           float64(empty),
+			"inari_db_pool_canceled_acquires_total":        float64(canceled),
+		} {
+			if got := scrapePoolCounter(t, h, name); got != want {
+				t.Errorf("%s = %v, want %v", name, got, want)
+			}
+		}
+	}
+
+	snapshot(10, 2*time.Second, 3, 1)
+	assertCounters(10, 2, 3, 1)
+	snapshot(15, 2500*time.Millisecond, 5, 1)
+	assertCounters(15, 2.5, 5, 1)
+	snapshot(15, 2500*time.Millisecond, 5, 1)
+	assertCounters(15, 2.5, 5, 1)
+	// A decreasing pgx snapshot is a source reset: add the new cumulative
+	// value once rather than decrementing or discarding it.
+	snapshot(4, 750*time.Millisecond, 1, 0)
+	assertCounters(19, 3.25, 6, 1)
+}
+
+func TestPoolMetricsConcurrentSnapshotsDoNotDoubleCount(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	pool := &PoolMetrics{}
+	snapshot := db.PoolStats{Component: db.ComponentServer, AcquireCount: 10, AcquireDuration: 2 * time.Second, EmptyAcquireCount: 3, CanceledAcquireCount: 1}
+	pool.RecordPoolStats(context.Background(), snapshot)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pool.RecordPoolStats(context.Background(), snapshot)
+		}()
+	}
+	wg.Wait()
+	if got := scrapePoolCounter(t, h, "inari_db_pool_acquires_total"); got != 10 {
+		t.Fatalf("concurrent identical snapshots acquires = %v, want 10", got)
 	}
 }

@@ -462,7 +462,7 @@ func run() error {
 		return err
 	}
 	runtime.Go(func(ctx context.Context) {
-		runPoolMetrics(ctx, database, 15*time.Second, metrics.PoolMetrics{})
+		runPoolMetrics(ctx, database, 15*time.Second, &metrics.PoolMetrics{})
 	})
 
 	// Multi-replica safety (ADR-0011): DB-backed leader leases gate the

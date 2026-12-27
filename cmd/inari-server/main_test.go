@@ -68,6 +68,33 @@ func TestProductionRealmSecurityComposition(t *testing.T) {
 	}
 }
 
+func TestAgentDomainObservationComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := os.ReadFile("../../internal/agentgateway/stream.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{
+		"agentMetrics := metrics.AgentGatewayMetrics{}",
+		"WithMetrics(agentMetrics)",
+		"agentgateway.ObservationInterceptor(agentMetrics)",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("agent observation composition missing %q", want)
+		}
+	}
+	if strings.Count(source, "agentgateway.ObservationInterceptor(agentMetrics)") < 2 {
+		t.Error("registration and authenticated agent Connect servers must both observe attempts")
+	}
+	if !strings.Contains(string(stream), "markStreamEstablished(ctx)") {
+		t.Error("stream establishment is not marked after the handshake response")
+	}
+}
+
 func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {

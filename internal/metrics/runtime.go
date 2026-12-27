@@ -31,6 +31,10 @@ var (
 	agentCommandEvents             metric.Int64Counter
 	agentCommandDuration           metric.Float64Histogram
 	agentCommandBatchSize          metric.Int64Histogram
+	agentRegistrationDuration      metric.Float64Histogram
+	agentRegistrationEvents        metric.Int64Counter
+	agentStreamEstablishDuration   metric.Float64Histogram
+	agentStreamEstablishEvents     metric.Int64Counter
 	capabilityOperations           metric.Int64Counter
 	capabilityItems                metric.Int64Counter
 	capabilityStatements           metric.Int64Counter
@@ -72,6 +76,10 @@ func initializeRuntimeInstruments() {
 	agentCommandEvents, _ = meter.Int64Counter("inari.agent.command.events")
 	agentCommandDuration, _ = meter.Float64Histogram("inari.agent.command.duration", metric.WithUnit("s"))
 	agentCommandBatchSize, _ = meter.Int64Histogram("inari.agent.command.delivered_batch.size")
+	agentRegistrationDuration, _ = meter.Float64Histogram("inari.agent.registration.duration", metric.WithUnit("s"))
+	agentRegistrationEvents, _ = meter.Int64Counter("inari.agent.registration.events")
+	agentStreamEstablishDuration, _ = meter.Float64Histogram("inari.agent.stream.establish.duration", metric.WithUnit("s"))
+	agentStreamEstablishEvents, _ = meter.Int64Counter("inari.agent.stream.establish.events")
 	capabilityOperations, _ = meter.Int64Counter("inari.capability.operations")
 	capabilityItems, _ = meter.Int64Counter("inari.capability.items")
 	capabilityStatements, _ = meter.Int64Counter("inari.capability.store_statements")
@@ -158,6 +166,24 @@ func (AgentGatewayMetrics) CommandDuration(ctx context.Context, operation, resul
 }
 func (AgentGatewayMetrics) CommandBatch(ctx context.Context, size int) {
 	agentCommandBatchSize.Record(ctx, int64(size))
+}
+
+func (AgentGatewayMetrics) Registration(ctx context.Context, operation string, duration time.Duration, err error) {
+	result, reason := normalizeAgentOutcome(err)
+	attrs := metric.WithAttributes(
+		attribute.String("operation", operation),
+		attribute.String("result", result),
+		attribute.String("reason", reason),
+	)
+	agentRegistrationEvents.Add(ctx, 1, attrs)
+	agentRegistrationDuration.Record(ctx, duration.Seconds(), attrs)
+}
+
+func (AgentGatewayMetrics) StreamEstablish(ctx context.Context, duration time.Duration, err error) {
+	result, reason := normalizeAgentOutcome(err)
+	attrs := metric.WithAttributes(attribute.String("result", result), attribute.String("reason", reason))
+	agentStreamEstablishEvents.Add(ctx, 1, attrs)
+	agentStreamEstablishDuration.Record(ctx, duration.Seconds(), attrs)
 }
 
 // CapabilityMetrics adapts bounded chunk/finalize measurements.

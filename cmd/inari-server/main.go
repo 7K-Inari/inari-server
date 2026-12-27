@@ -680,8 +680,9 @@ func run() error {
 		PingInterval:            cfg.AgentPingInterval,
 		StreamMaxRecvBytes:      cfg.AgentStreamMaxRecvBytes,
 	}
+	agentMetrics := metrics.AgentGatewayMetrics{}
 	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).
-		WithMetrics(metrics.AgentGatewayMetrics{}).
+		WithMetrics(agentMetrics).
 		WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).
 		WithBaselineRepoLookup(baselineRepoLookupAdapter{store: inventory.NewStore(), db: database})
 
@@ -1228,9 +1229,9 @@ func run() error {
 	// Agent-facing Connect-RPC services mount on chi directly, outside the
 	// huma bearer middleware: registration is token-authenticated, the event
 	// stream authenticates via its own interceptor (cluster_id claim).
-	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor())
+	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(agentMetrics))
 	agentv1connect.RegisterRegistrationServiceHandler(agentRPC, gateway)
-	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.AuthInterceptor(validator))
+	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(agentMetrics), agentgateway.AuthInterceptor(validator))
 	agentv1connect.RegisterEventStreamServiceHandler(authedAgentRPC, gateway)
 	if credVault != nil {
 		agentv1connect.RegisterAgentCredentialsServiceHandler(authedAgentRPC,

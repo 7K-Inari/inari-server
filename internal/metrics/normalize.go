@@ -1,9 +1,12 @@
 package metrics
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 
+	"connectrpc.com/connect/v2"
 	agentv1connect "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1/agentv1connect"
 	"github.com/7K-Inari/inari-api/gen/go/inari/extensions/v1/extensionsv1connect"
 )
@@ -21,6 +24,40 @@ func NormalizeMethod(method string) string {
 		return method
 	}
 	return MethodOther
+}
+
+func normalizeAgentOutcome(err error) (result, reason string) {
+	if err == nil {
+		return "success", "none"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "error", "canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "error", "deadline_exceeded"
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeInvalidArgument, connect.CodeOutOfRange:
+		return "error", "invalid"
+	case connect.CodeUnauthenticated:
+		return "error", "unauthenticated"
+	case connect.CodePermissionDenied:
+		return "error", "permission_denied"
+	case connect.CodeNotFound:
+		return "error", "not_found"
+	case connect.CodeAlreadyExists, connect.CodeAborted, connect.CodeFailedPrecondition:
+		return "error", "conflict"
+	case connect.CodeDeadlineExceeded:
+		return "error", "deadline_exceeded"
+	case connect.CodeUnavailable, connect.CodeResourceExhausted:
+		return "error", "unavailable"
+	case connect.CodeCanceled:
+		return "error", "canceled"
+	case connect.CodeInternal, connect.CodeDataLoss:
+		return "error", "internal"
+	default:
+		return "error", "other"
+	}
 }
 
 var connectProcedures = map[string]string{

@@ -59,9 +59,9 @@ func (stubValidator) Validate(_ context.Context, raw string) (*authn.Identity, e
 }
 
 func newQARouter() http.Handler {
-	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor())
+	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(nil))
 	agentv1connect.RegisterRegistrationServiceHandler(agentRPC, stubRegistration{})
-	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.AuthInterceptor(stubValidator{}))
+	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(nil), agentgateway.AuthInterceptor(stubValidator{}))
 	agentv1connect.RegisterEventStreamServiceHandler(authedAgentRPC, agentv1connect.UnimplementedEventStreamServiceHandler{})
 	agentv1connect.RegisterAgentCredentialsServiceHandler(authedAgentRPC, agentv1connect.UnimplementedAgentCredentialsServiceHandler{})
 	extensionRPC := connect.NewServer(metrics.ConnectResultInterceptor())

@@ -101,6 +101,34 @@ func TestNormalizeHTTPOutcomeBoundaries(t *testing.T) {
 	}
 }
 
+func TestNormalizeAgentOutcomeAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		result string
+		reason string
+	}{
+		{name: "success", result: "success", reason: "none"},
+		{name: "invalid", err: connect.NewError(connect.CodeInvalidArgument, "raw"), result: "error", reason: "invalid"},
+		{name: "unauthenticated", err: connect.NewError(connect.CodeUnauthenticated, "raw"), result: "error", reason: "unauthenticated"},
+		{name: "permission", err: connect.NewError(connect.CodePermissionDenied, "raw"), result: "error", reason: "permission_denied"},
+		{name: "not found", err: connect.NewError(connect.CodeNotFound, "raw"), result: "error", reason: "not_found"},
+		{name: "conflict", err: connect.NewError(connect.CodeFailedPrecondition, "raw"), result: "error", reason: "conflict"},
+		{name: "deadline", err: context.DeadlineExceeded, result: "error", reason: "deadline_exceeded"},
+		{name: "unavailable", err: connect.NewError(connect.CodeUnavailable, "raw"), result: "error", reason: "unavailable"},
+		{name: "canceled", err: context.Canceled, result: "error", reason: "canceled"},
+		{name: "internal", err: connect.NewError(connect.CodeInternal, "raw"), result: "error", reason: "internal"},
+		{name: "other", err: errors.New("raw"), result: "error", reason: "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, reason := normalizeAgentOutcome(tc.err)
+			if result != tc.result || reason != tc.reason {
+				t.Errorf("outcome = %s/%s, want %s/%s", result, reason, tc.result, tc.reason)
+			}
+		})
+	}
+}
+
 func FuzzNormalizeMethodAndRoute(f *testing.F) {
 	for _, seed := range []string{"GET", "TRACE", "BREW", "/api/v1/tenants/acme?token=secret", "org=acme", ""} {
 		f.Add(seed)

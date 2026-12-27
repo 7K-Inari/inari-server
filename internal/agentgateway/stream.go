@@ -520,6 +520,9 @@ func (s *session) run(ctx context.Context, c streamConn) error {
 				if err := c.Send(&agentv1.ConnectResponse{Event: ev}); err != nil {
 					return err
 				}
+				if ev.Payload != nil && ev.Payload.MessageIs(&agentv1.HandshakeResponse{}) {
+					markStreamEstablished(ctx)
+				}
 			}
 		case <-pingTick.C:
 			s.pingSeq++

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/prometheus/common/expfmt"
@@ -105,6 +106,42 @@ func scrapePoolCounter(t *testing.T, h http.Handler, name string) float64 {
 		t.Fatalf("%s does not have one counter sample: %+v", name, family.Metric)
 	}
 	return family.Metric[0].GetCounter().GetValue()
+}
+
+func TestAgentDomainMetricContract(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	var adapter any = AgentGatewayMetrics{}
+	domain, ok := adapter.(interface {
+		Registration(context.Context, string, time.Duration, error)
+		StreamEstablish(context.Context, time.Duration, error)
+	})
+	if !ok {
+		t.Fatal("AgentGatewayMetrics lacks registration/stream observation methods")
+	}
+	domain.Registration(context.Background(), "register", 500*time.Millisecond, nil)
+	domain.Registration(context.Background(), "redeem", time.Second, connect.NewError(connect.CodeInvalidArgument, "raw credential ref"))
+	domain.StreamEstablish(context.Background(), 2*time.Second, nil)
+	domain.StreamEstablish(context.Background(), 3*time.Second, connect.NewError(connect.CodeUnavailable, "raw cluster id"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		"inari_agent_registration_duration_seconds_bucket",
+		"inari_agent_registration_events_total",
+		"inari_agent_stream_establish_duration_seconds_bucket",
+		"inari_agent_stream_establish_events_total",
+		`operation="register"`, `operation="redeem"`, `reason="invalid"`,
+		`reason="unavailable"`, `result="success"`, `result="error"`, `le="0.5"`, `le="600"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("agent domain scrape missing %q\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"raw credential ref", "raw cluster id", "cluster=", "org=", "token=", "credential_ref="} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("agent domain scrape leaked %q", forbidden)
+		}
+	}
 }
 
 func TestPoolMetricsCountersUseDeltasAndResets(t *testing.T) {

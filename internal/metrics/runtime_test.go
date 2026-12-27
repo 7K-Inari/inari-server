@@ -13,7 +13,7 @@ import (
 )
 
 func TestRuntimeMetricFamiliesUseBoundedLabels(t *testing.T) {
-	h := testMetricsHandler
+	h := newTestMetricsHandler(t)
 	ctx := context.Background()
 
 	outbox := OutboxMetrics{}

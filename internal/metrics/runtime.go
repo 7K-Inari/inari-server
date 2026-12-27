@@ -12,49 +12,86 @@ import (
 )
 
 var (
+	outboxDeliveryOutcomes         metric.Int64Counter
+	outboxDeliveryDuration         metric.Float64Histogram
+	outboxBacklog                  metric.Int64Gauge
+	outboxOldestAge                metric.Float64Gauge
+	outboxDeadLetters              metric.Int64Gauge
+	outboxRetries                  metric.Int64Counter
+	outboxListenerEvents           metric.Int64Counter
+	outboxReplayEvents             metric.Int64Counter
+	outboxRetentionEvents          metric.Int64Counter
+	agentSessionEvents             metric.Int64Counter
+	agentSessionsActive            metric.Int64UpDownCounter
+	agentRenewalOperations         metric.Int64Counter
+	agentRenewalSessions           metric.Int64Counter
+	agentRenewalDuration           metric.Float64Histogram
+	agentListenerEvents            metric.Int64Counter
+	agentCommandEvents             metric.Int64Counter
+	agentCommandDuration           metric.Float64Histogram
+	agentCommandBatchSize          metric.Int64Histogram
+	capabilityOperations           metric.Int64Counter
+	capabilityItems                metric.Int64Counter
+	capabilityStatements           metric.Int64Counter
+	capabilityDuration             metric.Float64Histogram
+	statusReports                  metric.Int64Counter
+	authzRebuildOperations         metric.Int64Counter
+	authzRebuildDuration           metric.Float64Histogram
+	authzRebuildLastSuccess        metric.Float64Gauge
+	authzReconciliationOperations  metric.Int64Counter
+	authzReconciliationDuration    metric.Float64Histogram
+	authzReconciliationLastSuccess metric.Float64Gauge
+	poolMaxConnections             metric.Int64Gauge
+	poolTotalConnections           metric.Int64Gauge
+	poolAcquiredConnections        metric.Int64Gauge
+	poolIdleConnections            metric.Int64Gauge
+	poolConstructingConnections    metric.Int64Gauge
+	poolAcquireCount               metric.Int64Gauge
+	poolAcquireDuration            metric.Float64Gauge
+	poolEmptyAcquires              metric.Int64Gauge
+	poolCanceledAcquires           metric.Int64Gauge
+)
+
+func initializeRuntimeInstruments() {
 	outboxDeliveryOutcomes, _ = meter.Int64Counter("inari.outbox.delivery.outcomes")
 	outboxDeliveryDuration, _ = meter.Float64Histogram("inari.outbox.delivery.duration", metric.WithUnit("s"))
-	outboxBacklog, _          = meter.Int64Gauge("inari.outbox.delivery.backlog")
-	outboxOldestAge, _        = meter.Float64Gauge("inari.outbox.delivery.oldest_age", metric.WithUnit("s"))
-	outboxDeadLetters, _      = meter.Int64Gauge("inari.outbox.delivery.dead_letters")
-	outboxRetries, _          = meter.Int64Counter("inari.outbox.delivery.retries")
-	outboxListenerEvents, _   = meter.Int64Counter("inari.outbox.listener.events")
-	outboxReplayEvents, _     = meter.Int64Counter("inari.outbox.replay.events")
-	outboxRetentionEvents, _  = meter.Int64Counter("inari.outbox.retention.events")
-
-	agentSessionEvents, _     = meter.Int64Counter("inari.agent.session.events")
-	agentSessionsActive, _    = meter.Int64UpDownCounter("inari.agent.sessions.active")
+	outboxBacklog, _ = meter.Int64Gauge("inari.outbox.delivery.backlog")
+	outboxOldestAge, _ = meter.Float64Gauge("inari.outbox.delivery.oldest_age", metric.WithUnit("s"))
+	outboxDeadLetters, _ = meter.Int64Gauge("inari.outbox.delivery.dead_letters")
+	outboxRetries, _ = meter.Int64Counter("inari.outbox.delivery.retries")
+	outboxListenerEvents, _ = meter.Int64Counter("inari.outbox.listener.events")
+	outboxReplayEvents, _ = meter.Int64Counter("inari.outbox.replay.events")
+	outboxRetentionEvents, _ = meter.Int64Counter("inari.outbox.retention.events")
+	agentSessionEvents, _ = meter.Int64Counter("inari.agent.session.events")
+	agentSessionsActive, _ = meter.Int64UpDownCounter("inari.agent.sessions.active")
 	agentRenewalOperations, _ = meter.Int64Counter("inari.agent.session.renewal.operations")
-	agentRenewalSessions, _   = meter.Int64Counter("inari.agent.session.renewal.sessions")
-	agentRenewalDuration, _   = meter.Float64Histogram("inari.agent.session.renewal.duration", metric.WithUnit("s"))
-	agentListenerEvents, _    = meter.Int64Counter("inari.agent.listener.events")
-	agentCommandEvents, _     = meter.Int64Counter("inari.agent.command.events")
-	agentCommandDuration, _   = meter.Float64Histogram("inari.agent.command.duration", metric.WithUnit("s"))
-	agentCommandBatchSize, _  = meter.Int64Histogram("inari.agent.command.delivered_batch.size")
-
+	agentRenewalSessions, _ = meter.Int64Counter("inari.agent.session.renewal.sessions")
+	agentRenewalDuration, _ = meter.Float64Histogram("inari.agent.session.renewal.duration", metric.WithUnit("s"))
+	agentListenerEvents, _ = meter.Int64Counter("inari.agent.listener.events")
+	agentCommandEvents, _ = meter.Int64Counter("inari.agent.command.events")
+	agentCommandDuration, _ = meter.Float64Histogram("inari.agent.command.duration", metric.WithUnit("s"))
+	agentCommandBatchSize, _ = meter.Int64Histogram("inari.agent.command.delivered_batch.size")
 	capabilityOperations, _ = meter.Int64Counter("inari.capability.operations")
-	capabilityItems, _      = meter.Int64Counter("inari.capability.items")
+	capabilityItems, _ = meter.Int64Counter("inari.capability.items")
 	capabilityStatements, _ = meter.Int64Counter("inari.capability.store_statements")
-	capabilityDuration, _   = meter.Float64Histogram("inari.capability.operation.duration", metric.WithUnit("s"))
-	statusReports, _        = meter.Int64Counter("inari.status.reports")
-
-	authzRebuildOperations, _         = meter.Int64Counter("inari.authz.rebuild.operations")
-	authzRebuildDuration, _           = meter.Float64Histogram("inari.authz.rebuild.duration", metric.WithUnit("s"))
-	authzRebuildLastSuccess, _        = meter.Float64Gauge("inari.authz.rebuild.last_success_timestamp", metric.WithUnit("s"))
-	authzReconciliationOperations, _  = meter.Int64Counter("inari.authz.reconciliation.operations")
-	authzReconciliationDuration, _    = meter.Float64Histogram("inari.authz.reconciliation.duration", metric.WithUnit("s"))
+	capabilityDuration, _ = meter.Float64Histogram("inari.capability.operation.duration", metric.WithUnit("s"))
+	statusReports, _ = meter.Int64Counter("inari.status.reports")
+	authzRebuildOperations, _ = meter.Int64Counter("inari.authz.rebuild.operations")
+	authzRebuildDuration, _ = meter.Float64Histogram("inari.authz.rebuild.duration", metric.WithUnit("s"))
+	authzRebuildLastSuccess, _ = meter.Float64Gauge("inari.authz.rebuild.last_success_timestamp", metric.WithUnit("s"))
+	authzReconciliationOperations, _ = meter.Int64Counter("inari.authz.reconciliation.operations")
+	authzReconciliationDuration, _ = meter.Float64Histogram("inari.authz.reconciliation.duration", metric.WithUnit("s"))
 	authzReconciliationLastSuccess, _ = meter.Float64Gauge("inari.authz.reconciliation.last_success_timestamp", metric.WithUnit("s"))
-
-	poolMaxConnections, _          = meter.Int64Gauge("inari.db.pool.max_connections")
-	poolTotalConnections, _        = meter.Int64Gauge("inari.db.pool.total_connections")
-	poolAcquiredConnections, _     = meter.Int64Gauge("inari.db.pool.acquired_connections")
-	poolIdleConnections, _         = meter.Int64Gauge("inari.db.pool.idle_connections")
+	poolMaxConnections, _ = meter.Int64Gauge("inari.db.pool.max_connections")
+	poolTotalConnections, _ = meter.Int64Gauge("inari.db.pool.total_connections")
+	poolAcquiredConnections, _ = meter.Int64Gauge("inari.db.pool.acquired_connections")
+	poolIdleConnections, _ = meter.Int64Gauge("inari.db.pool.idle_connections")
 	poolConstructingConnections, _ = meter.Int64Gauge("inari.db.pool.constructing_connections")
-	poolAcquireCount, _            = meter.Int64Gauge("inari.db.pool.acquire_count")
-	poolAcquireDuration, _         = meter.Float64Gauge("inari.db.pool.acquire_duration", metric.WithUnit("s"))
-	poolEmptyAcquires, _           = meter.Int64Gauge("inari.db.pool.empty_acquires")
-	poolCanceledAcquires, _        = meter.Int64Gauge("inari.db.pool.canceled_acquires")
-)
+	poolAcquireCount, _ = meter.Int64Gauge("inari.db.pool.acquire_count")
+	poolAcquireDuration, _ = meter.Float64Gauge("inari.db.pool.acquire_duration", metric.WithUnit("s"))
+	poolEmptyAcquires, _ = meter.Int64Gauge("inari.db.pool.empty_acquires")
+	poolCanceledAcquires, _ = meter.Int64Gauge("inari.db.pool.canceled_acquires")
+}
 
 func operationResult(err error) string {
 	if err != nil {

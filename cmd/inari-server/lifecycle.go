@@ -69,7 +69,8 @@ type gatewayLifecycle interface {
 
 func waitForServerAndShutdown(
 	ctx context.Context,
-	srv *http.Server,
+	srv, metricsServer *http.Server,
+	metricsShutdown func(context.Context) error,
 	gateway gatewayLifecycle,
 	runtime *runtimeSupervisor,
 	errCh <-chan error,
@@ -80,12 +81,13 @@ func waitForServerAndShutdown(
 	case serveErr = <-errCh:
 	case <-ctx.Done():
 	}
-	return errors.Join(serveErr, shutdownWithLifecycle(context.Background(), srv, gateway, runtime, timeout, delay))
+	return errors.Join(serveErr, shutdownWithLifecycle(context.Background(), srv, metricsServer, metricsShutdown, gateway, runtime, timeout, delay))
 }
 
 func shutdownWithLifecycle(
 	ctx context.Context,
-	srv *http.Server,
+	srv, metricsServer *http.Server,
+	metricsShutdown func(context.Context) error,
 	gateway gatewayLifecycle,
 	runtime *runtimeSupervisor,
 	timeout, delay time.Duration,
@@ -106,6 +108,16 @@ func shutdownWithLifecycle(
 	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		errs = append(errs, err)
+	}
+	if metricsServer != nil {
+		if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if metricsShutdown != nil {
+		if err := metricsShutdown(shutdownCtx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

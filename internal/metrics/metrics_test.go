@@ -4,29 +4,77 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-var testMetricsHandler http.Handler
-
-func TestMain(m *testing.M) {
+func newTestMetricsHandler(t *testing.T) http.Handler {
+	t.Helper()
 	h, shutdown, err := New()
 	if err != nil {
-		panic(err)
+		t.Fatal(err)
 	}
-	testMetricsHandler = h
-	code := m.Run()
-	if err := shutdown(context.Background()); err != nil {
-		panic(err)
+	t.Cleanup(func() {
+		if err := shutdown(context.Background()); err != nil {
+			t.Errorf("metrics shutdown: %v", err)
+		}
+	})
+	return h
+}
+
+func TestHandlerResourceIdentityAndCanonicalBuckets(t *testing.T) {
+	t.Setenv("OTEL_SERVICE_NAME", "inari-server")
+	t.Setenv("OTEL_SERVICE_VERSION", "1.2.3")
+	t.Setenv("INARI_AGENT_INSTANCE_ID", "pod-uid-123")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "e2e")
+	h := newTestMetricsHandler(t)
+	ObserveFGACheck(context.Background(), 5*time.Millisecond, ResultAllowed, false)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`service_name="inari-server"`,
+		`service_version="1.2.3"`,
+		`service_instance_id="pod-uid-123"`,
+		`deployment_environment_name="e2e"`,
+		`le="0.005"`, `le="0.01"`, `le="0.025"`, `le="0.05"`, `le="0.1"`,
+		`le="0.25"`, `le="0.5"`, `le="1"`, `le="2"`, `le="5"`, `le="10"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics output missing %q", want)
+		}
 	}
-	os.Exit(code)
+	for _, forbidden := range []string{"k8s_pod_name", "org=", "cluster=", "tenant="} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("metrics output contains forbidden resource/identity label %q", forbidden)
+		}
+	}
+}
+
+func TestHandlerServesOnlyGETMetrics(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{method: "GET", path: "/metrics", want: 200},
+		{method: "GET", path: "/", want: 404},
+		{method: "GET", path: "/api/v1/tenants/acme", want: 404},
+		{method: "POST", path: "/metrics", want: 405},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != tc.want {
+			t.Errorf("%s %s status = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
 }
 
 func TestHandlerExposesInstruments(t *testing.T) {
-	h := testMetricsHandler
+	h := newTestMetricsHandler(t)
 	ctx := context.Background()
 
 	RecordCacheOp(ctx, CachePEP, "memory", OpGet, ResultHit)

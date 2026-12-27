@@ -82,6 +82,36 @@ func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
 	}
 }
 
+func TestMetricsPrivateListenerComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := os.ReadFile("lifecycle.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Join(strings.Fields(string(raw)+string(lifecycle)), " ")
+	for _, want := range []string{
+		"ServiceName: \"inari-server\"",
+		"ServiceVersion: cfg.ServerVersion",
+		"ServiceInstanceID: instanceID",
+		"DeploymentEnvironment: cfg.DeploymentEnvironment",
+		"OTLPEnabled: cfg.OTLPMetricsEnabled",
+		"Addr: cfg.MetricsAddr",
+		"ReadHeaderTimeout:",
+		"metricsShutdown",
+		"metricsServer.Shutdown",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("private metrics composition missing %q", want)
+		}
+	}
+	if strings.Contains(string(raw), `router.Handle("/metrics", metricsHandler)`) {
+		t.Error("application router still exposes the private metrics handler")
+	}
+}
+
 func TestGatewayLifecycleComposition(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {
@@ -99,7 +129,7 @@ func TestGatewayLifecycleComposition(t *testing.T) {
 		"CommandPollInterval: cfg.AgentCommandPollInterval",
 		"ListenerReconnectMax: cfg.AgentListenerReconnectMax",
 		"gateway.Run(runtime.Context())",
-		"waitForServerAndShutdown(ctx, srv, gateway, runtime, errCh",
+		"waitForServerAndShutdown(ctx, srv, metricsServer, metricsShutdown, gateway, runtime, errCh",
 		"runtime.Stop()",
 		"gateway.Shutdown(",
 	} {

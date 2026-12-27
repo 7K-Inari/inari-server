@@ -40,7 +40,7 @@ func TestShutdownWithLifecycleStopsAdmissionAndWaits(t *testing.T) {
 	}) {
 		t.Fatal("runtime rejected initial worker")
 	}
-	if err := shutdownWithLifecycle(context.Background(), ts.Config, gateway, runtime, time.Second, 5*time.Millisecond); err != nil {
+	if err := shutdownWithLifecycle(context.Background(), ts.Config, nil, nil, gateway, runtime, time.Second, 5*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -59,6 +59,39 @@ func TestShutdownWithLifecycleStopsAdmissionAndWaits(t *testing.T) {
 	}
 }
 
+func TestShutdownWithLifecycleClosesMetricsAndFlushesProvider(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	metricsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	gateway := &recordingGatewayLifecycle{}
+	runtime := newRuntimeSupervisor(context.Background())
+	providerErr := errors.New("provider flush failed")
+	providerCalled := false
+	shutdown := func(context.Context) error {
+		providerCalled = true
+		return providerErr
+	}
+	err := shutdownWithLifecycle(context.Background(), app.Config, metricsServer.Config, shutdown, gateway, runtime, time.Second, 0)
+	if !errors.Is(err, providerErr) {
+		t.Fatalf("shutdown error = %v, want provider error", err)
+	}
+	if !providerCalled {
+		t.Fatal("metrics provider was not flushed")
+	}
+	for name, client := range map[string]*http.Client{"application": app.Client(), "metrics": metricsServer.Client()} {
+		url := app.URL
+		if name == "metrics" {
+			url = metricsServer.URL
+		}
+		if _, err := client.Get(url); err == nil {
+			t.Errorf("%s HTTP server still accepts requests", name)
+		}
+	}
+}
+
 func TestWaitForServerAndShutdownJoinsListenError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -69,7 +102,7 @@ func TestWaitForServerAndShutdownJoinsListenError(t *testing.T) {
 	errCh := make(chan error, 1)
 	errCh <- serveErr
 
-	err := waitForServerAndShutdown(context.Background(), ts.Config, gateway, runtime, errCh, time.Second, 0)
+	err := waitForServerAndShutdown(context.Background(), ts.Config, nil, nil, gateway, runtime, errCh, time.Second, 0)
 	if !errors.Is(err, serveErr) {
 		t.Fatalf("shutdown error = %v, want listener error", err)
 	}
@@ -92,7 +125,7 @@ func TestShutdownWithLifecycleJoinsErrorsAndBoundsWait(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	err := shutdownWithLifecycle(ctx, ts.Config, gateway, runtime, 20*time.Millisecond, 0)
+	err := shutdownWithLifecycle(ctx, ts.Config, nil, nil, gateway, runtime, 20*time.Millisecond, 0)
 	if !errors.Is(err, gatewayErr) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown error = %v, want gateway and deadline errors", err)
 	}

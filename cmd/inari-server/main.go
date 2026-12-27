@@ -442,11 +442,25 @@ func run() error {
 	}
 	defer func() { _ = cacheBackend.Close(context.Background()) }()
 
-	metricsHandler, metricsShutdown, err := metrics.New()
+	instanceID := cfg.AgentInstanceID
+	if instanceID == "" {
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "inari-server"
+		}
+		instanceID = host + "/" + uuid.NewString()
+	}
+	metricsHandler, metricsShutdown, err := metrics.New(metrics.Config{
+		ServiceName:           "inari-server",
+		ServiceVersion:        cfg.ServerVersion,
+		ServiceInstanceID:     instanceID,
+		DeploymentEnvironment: cfg.DeploymentEnvironment,
+		OTLPEnabled:           cfg.OTLPMetricsEnabled,
+		Logger:                log,
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = metricsShutdown(context.Background()) }()
 	runtime.Go(func(ctx context.Context) {
 		runPoolMetrics(ctx, database, 15*time.Second, metrics.PoolMetrics{})
 	})
@@ -647,14 +661,6 @@ func run() error {
 	}
 	caps := capabilities.NewService(database, capsStore, auditStore).
 		WithMetrics(metrics.CapabilityMetrics{})
-	instanceID := cfg.AgentInstanceID
-	if instanceID == "" {
-		host, _ := os.Hostname()
-		if host == "" {
-			host = "inari-server"
-		}
-		instanceID = host + "/" + uuid.NewString()
-	}
 	agentGWCfg := agentgateway.Config{
 		OIDCIssuerURL:           cfg.OIDCIssuerURL,
 		ESOSecretStore:          cfg.ESOSecretStore,
@@ -1150,9 +1156,8 @@ func run() error {
 
 	router, api := httpserver.NewRouter(log, validator,
 		httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate))
-	// /metrics is a plain chi route (like /healthz): outside huma, so the
-	// published OpenAPI surface is unchanged (export parity preserved).
-	router.Handle("/metrics", metricsHandler)
+	// Metrics are served only by the dedicated private listener below. The
+	// application router never registers /metrics, and its OpenAPI surface is unchanged.
 	// REST route registration is shared with cmd/export-openapi via
 	// restsurface.Register so the published OpenAPI spec can never drift
 	// from the served surface. Handlers are constructed inside Register.
@@ -1273,16 +1278,27 @@ func run() error {
 		// connections at the timeout. Timeouts belong at the LB/proxy layer.
 		Protocols: protocols,
 	}
+	metricsServer := &http.Server{
+		Addr:              cfg.MetricsAddr,
+		Handler:           metricsHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	gateway.Run(runtime.Context())
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		log.Info("listening", "addr", cfg.HTTPAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
+	go func() {
+		log.Info("metrics listening", "addr", cfg.MetricsAddr)
+		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
 
-	return waitForServerAndShutdown(ctx, srv, gateway, runtime, errCh, cfg.ShutdownTimeout, shutdownDrainDelay)
+	return waitForServerAndShutdown(ctx, srv, metricsServer, metricsShutdown, gateway, runtime, errCh, cfg.ShutdownTimeout, shutdownDrainDelay)
 }
 
 // shutdownDrainDelay lets endpoint controllers observe the Terminating pod and

@@ -108,6 +108,28 @@ func scrapePoolCounter(t *testing.T, h http.Handler, name string) float64 {
 	return family.Metric[0].GetCounter().GetValue()
 }
 
+func TestOldDBPoolMetricNamesAreNotEmitted(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	pool := &PoolMetrics{}
+	pool.RecordPoolStats(context.Background(), db.PoolStats{
+		Component: db.ComponentServer, AcquireCount: 1, AcquireDuration: time.Second,
+		EmptyAcquireCount: 1, CanceledAcquireCount: 1,
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, old := range []string{
+		"inari_db_pool_acquire_count",
+		"inari_db_pool_acquire_duration_seconds",
+		"inari_db_pool_empty_acquires",
+		"inari_db_pool_canceled_acquires",
+	} {
+		if strings.Contains(body, "# HELP "+old+" ") {
+			t.Errorf("old DB-pool metric family %s was emitted as a compatibility alias", old)
+		}
+	}
+}
+
 func TestAgentDomainMetricContract(t *testing.T) {
 	h := newTestMetricsHandler(t)
 	var adapter any = AgentGatewayMetrics{}

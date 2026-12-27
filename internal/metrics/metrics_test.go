@@ -7,6 +7,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 func newTestMetricsHandler(t *testing.T) http.Handler {
@@ -50,6 +54,55 @@ func TestHandlerResourceIdentityAndCanonicalBuckets(t *testing.T) {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("metrics output contains forbidden resource/identity label %q", forbidden)
 		}
+	}
+}
+
+func TestHandlerResourceIdentityOnEveryCustomSeriesQA(t *testing.T) {
+	t.Setenv("OTEL_SERVICE_NAME", "inari-server")
+	t.Setenv("OTEL_SERVICE_VERSION", "1.2.3")
+	t.Setenv("INARI_AGENT_INSTANCE_ID", "pod-uid-123")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "e2e")
+	h := newTestMetricsHandler(t)
+	ctx := context.Background()
+	RecordCacheOp(ctx, CachePEP, "memory", OpGet, ResultHit)
+	AgentGatewayMetrics{}.Registration(ctx, "register", time.Millisecond, nil)
+	(&PoolMetrics{}).RecordPoolStats(ctx, db.PoolStats{Component: db.ComponentServer, AcquireCount: 1})
+	httpRequestDuration.Record(ctx, time.Millisecond.Seconds())
+	httpActiveRequests.Add(ctx, 1)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(rec.Body.String()))
+	if err != nil {
+		t.Fatalf("parse scrape: %v", err)
+	}
+	expected := map[string]string{
+		"service_name":                "inari-server",
+		"service_version":             "1.2.3",
+		"service_instance_id":         "pod-uid-123",
+		"deployment_environment_name": "e2e",
+	}
+	checked := 0
+	for name, family := range families {
+		if !strings.HasPrefix(name, "inari_") && !strings.HasPrefix(name, "http_server_") {
+			continue
+		}
+		for _, sample := range family.Metric {
+			labels := make(map[string]string, len(sample.Label))
+			for _, label := range sample.Label {
+				labels[label.GetName()] = label.GetValue()
+			}
+			for key, want := range expected {
+				if got := labels[key]; got != want {
+					t.Errorf("%s sample labels %s=%q, want %q (all labels: %v)", name, key, got, want, labels)
+				}
+			}
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no custom metric samples checked")
 	}
 }
 

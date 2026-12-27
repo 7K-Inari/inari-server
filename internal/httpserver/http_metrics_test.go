@@ -160,6 +160,32 @@ func TestHTTPMetricsNormalizesMethodsStatusesAndPaths(t *testing.T) {
 	}
 }
 
+func TestHTTPMetricsClientCancellationCompletesBothInstrumentsQA(t *testing.T) {
+	metricsHandler, shutdown, err := metrics.New(metrics.Config{ServiceName: "inari-server", ServiceVersion: "test", ServiceInstanceID: "canceled", DeploymentEnvironment: "ci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	router, _ := NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, stubReady{})
+	ctx, cancel := context.WithCancel(context.Background())
+	router.Get("/api/v1/tenants/{org}", func(w http.ResponseWriter, _ *http.Request) {
+		cancel()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tenants/acme", nil).WithContext(ctx))
+
+	body := scrapeMetrics(t, metricsHandler)
+	if !hasMetricSeries(body, "http_server_request_duration_seconds_count", `http_request_method="GET"`, `http_route="/api/v1/tenants/{org}"`, `result="client_canceled"`, `error_type="canceled"`) {
+		t.Errorf("canceled request did not record exactly the bounded cancellation outcome\n%s", body)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "http_server_active_requests{") && !strings.HasSuffix(line, "} 0") {
+			t.Errorf("active request remained after cancellation: %s", line)
+		}
+	}
+}
+
 func TestHTTPMetricsPanicAndSaturation(t *testing.T) {
 	metricsHandler, shutdown, err := metrics.New(metrics.Config{ServiceName: "inari-server", ServiceVersion: "test", ServiceInstanceID: "panic", DeploymentEnvironment: "ci"})
 	if err != nil {

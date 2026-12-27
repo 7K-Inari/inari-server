@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -117,16 +118,31 @@ func TestObservationInterceptorStreamOutcomes(t *testing.T) {
 	})
 }
 
+type signalingGatewayMetrics struct {
+	recordingGatewayMetrics
+	established chan struct{}
+	once        sync.Once
+}
+
+func (m *signalingGatewayMetrics) StreamEstablish(ctx context.Context, duration time.Duration, err error) {
+	m.recordingGatewayMetrics.StreamEstablish(ctx, duration, err)
+	m.once.Do(func() { close(m.established) })
+}
+
 type handshakeResponseStream struct {
 	request *agentv1.ConnectRequest
 	reads   int
 	sendErr error
+	block   <-chan struct{}
 }
 
 func (s *handshakeResponseStream) Receive() (*agentv1.ConnectRequest, error) {
 	s.reads++
 	if s.reads == 1 {
 		return s.request, nil
+	}
+	if s.block != nil {
+		<-s.block
 	}
 	return nil, io.EOF
 }
@@ -175,5 +191,56 @@ func TestStreamEstablishmentEndsAtHandshakeResponse(t *testing.T) {
 				t.Errorf("failed handshake observation error = %v, want %v", metrics.streams[0].err, tc.sendErr)
 			}
 		})
+	}
+}
+
+func TestStreamEstablishmentObservedBeforeLongLivedRPCEndsQA(t *testing.T) {
+	metrics := &signalingGatewayMetrics{established: make(chan struct{})}
+	handshake := &agentv1.HandshakeRequest{ContractVersion: "inari.agent.v1"}
+	payload, err := anypb.New(handshake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := make(chan struct{})
+	stream := &handshakeResponseStream{
+		request: &agentv1.ConnectRequest{Event: &agentv1.Event{Type: "inari.agent.handshake.v1", Payload: payload}},
+		block:   block,
+	}
+	gateway := &Gateway{
+		cfg:   Config{PingInterval: time.Hour, CommandPollInterval: time.Hour, CommandRetryAfter: time.Hour},
+		queue: &fakeQueue{}, metrics: metrics,
+	}
+	session := gateway.newSession(&types.Cluster{ID: "cluster:test", OrgID: "org:test"})
+	done := make(chan error, 1)
+	go func() {
+		done <- invokeObservation(metrics, agentv1connect.EventStreamServiceConnectProcedure, func(ctx context.Context) error {
+			return session.run(ctx, stream)
+		})
+	}()
+
+	select {
+	case <-metrics.established:
+	case <-time.After(time.Second):
+		t.Fatal("stream establishment was not observed while the RPC remained open")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("RPC ended before the test released it: %v", err)
+	default:
+	}
+	if len(metrics.streams) != 1 || metrics.streams[0].err != nil {
+		t.Fatalf("established observations before RPC completion = %+v, want one success", metrics.streams)
+	}
+	close(block)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run after establishment: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("RPC did not finish after releasing the receive path")
+	}
+	if len(metrics.streams) != 1 {
+		t.Fatalf("stream observations after RPC completion = %d, want exactly one", len(metrics.streams))
 	}
 }

@@ -83,6 +83,50 @@ func TestOTLPExportFailureDoesNotBlockApplicationRequests(t *testing.T) {
 	}
 }
 
+func TestOTLPClosedReceiverFailsOpenAndShutdownIsBoundedQA(t *testing.T) {
+	receiver := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	endpoint := receiver.URL
+	receiver.Close()
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "10")
+	h, shutdown, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		RecordCacheOp(r.Context(), CachePEP, "memory", OpGet, ResultHit)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	done := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tenants/acme", nil))
+		done <- rec.Code
+	}()
+	select {
+	case status := <-done:
+		if status != http.StatusNoContent {
+			t.Fatalf("application status = %d, want 204", status)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("application request blocked on a closed OTLP receiver")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Prometheus status with closed OTLP receiver = %d, want 200", rec.Code)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_ = shutdown(ctx)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("shutdown with closed OTLP receiver took %s, want bounded completion", elapsed)
+	}
+}
+
 func TestInvalidOTLPConfigurationFailsOpenWithPrometheus(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "://invalid-endpoint")
 	h, shutdown, err := New()

@@ -351,7 +351,7 @@ func (r ResourceRef) OpenFGAObject() (string, error) {
 	if err := validateOrganizationID(string(r.OrgID)); err != nil {
 		return "", err
 	}
-	resource, ok := CanonicalActionRegistry().LookupResource(r.Kind)
+	resource, ok := canonicalActionRegistry.LookupResource(r.Kind)
 	if !ok {
 		return "", fmt.Errorf("authz: unknown resource kind %q", r.Kind)
 	}
@@ -381,7 +381,7 @@ func (e PublicationEdge) Validate() error {
 	if e.Resource.OrgID != e.Parent.OrgID {
 		return fmt.Errorf("authz: publication crosses organizations %q and %q", e.Resource.OrgID, e.Parent.OrgID)
 	}
-	resource, _ := CanonicalActionRegistry().LookupResource(e.Resource.Kind)
+	resource, _ := canonicalActionRegistry.LookupResource(e.Resource.Kind)
 	allowed := false
 	for _, parent := range resource.Parents {
 		if parent.Kind == e.Parent.Kind && parent.Purpose == ParentEdgePublication {

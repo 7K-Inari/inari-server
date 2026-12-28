@@ -140,7 +140,7 @@ func validateBatchCheckRequest(request BatchCheckRequest) (string, string, []str
 	if request.Subject.OrgID != request.OrgID {
 		return "", "", nil, fmt.Errorf("authz: BatchCheck subject organization %q does not match request %q", request.Subject.OrgID, request.OrgID)
 	}
-	relation, err := CanonicalActionRegistry().IdentityRelation(string(request.Action), request.ResourceKind)
+	relation, err := canonicalActionRegistry.IdentityRelation(string(request.Action), request.ResourceKind)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("authz: invalid BatchCheck action: %w", err)
 	}

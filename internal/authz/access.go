@@ -64,7 +64,7 @@ func canonicalSemanticCheckTuple(request CheckRequest) (semanticCheckTuple, erro
 	if err != nil {
 		return semanticCheckTuple{}, err
 	}
-	relation, err := CanonicalActionRegistry().IdentityRelation(string(request.Action), request.Resource.Kind)
+	relation, err := canonicalActionRegistry.IdentityRelation(string(request.Action), request.Resource.Kind)
 	if err != nil {
 		return semanticCheckTuple{}, fmt.Errorf("authz: invalid Check action: %w", err)
 	}

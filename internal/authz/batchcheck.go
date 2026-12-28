@@ -62,6 +62,9 @@ func (b *BoundedBatchChecker) BatchCheck(ctx context.Context, request BatchCheck
 	if err != nil {
 		return nil, fmt.Errorf("authz: resolve BatchCheck store: %w", err)
 	}
+	if err := requireModelV2(store); err != nil {
+		return nil, err
+	}
 	if store.client == nil {
 		return nil, fmt.Errorf("authz: BatchCheck OpenFGA client is not configured")
 	}

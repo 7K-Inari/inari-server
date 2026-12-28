@@ -31,7 +31,7 @@ func (f *batchCheckHTTPFake) snapshot() []openfga.BatchCheckRequest {
 	return append([]openfga.BatchCheckRequest(nil), f.requests...)
 }
 
-func newBatchCheckTestChecker(t *testing.T, respond func(int, openfga.BatchCheckRequest) openfga.BatchCheckResponse) (*BoundedBatchChecker, *batchCheckHTTPFake) {
+func newBatchCheckTestChecker(t *testing.T, respond func(int, openfga.BatchCheckRequest) openfga.BatchCheckResponse, releases ...string) (*BoundedBatchChecker, *batchCheckHTTPFake) {
 	t.Helper()
 	fake := &batchCheckHTTPFake{}
 	if respond == nil {
@@ -73,7 +73,11 @@ func newBatchCheckTestChecker(t *testing.T, respond func(int, openfga.BatchCheck
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &OpenFGAStore{client: sdk, modelID: testBatchModelID, modelVersion: ModelV2Version}
+	release := ModelV2Version
+	if len(releases) > 0 {
+		release = releases[0]
+	}
+	store := &OpenFGAStore{client: sdk, modelID: testBatchModelID, modelVersion: release}
 	resolver, err := NewOrganizationStoreResolver(store)
 	if err != nil {
 		t.Fatal(err)
@@ -342,7 +346,7 @@ func TestBoundedBatchCheckRequiresConfiguredClientAndModel(t *testing.T) {
 	if _, err := NewBoundedBatchChecker(nil); err == nil {
 		t.Fatal("nil resolver must be rejected")
 	}
-	resolver, err := NewOrganizationStoreResolver(&OpenFGAStore{})
+	resolver, err := NewOrganizationStoreResolver(&OpenFGAStore{modelVersion: ModelV2Version})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,5 +357,20 @@ func TestBoundedBatchCheckRequiresConfiguredClientAndModel(t *testing.T) {
 	decisions, err := checker.BatchCheck(context.Background(), canonicalBatchCheckRequest(1))
 	if err == nil || decisions != nil || !strings.Contains(err.Error(), "client") {
 		t.Fatalf("unconfigured client result = %+v, %v", decisions, err)
+	}
+}
+
+func TestBoundedBatchCheckRequiresPositiveV2Release(t *testing.T) {
+	for _, release := range []string{"", ModelV1Version, "v2-sha256-unknown", "unknown"} {
+		t.Run(fmt.Sprintf("release-%q", release), func(t *testing.T) {
+			checker, fake := newBatchCheckTestChecker(t, nil, release)
+			decisions, err := checker.BatchCheck(context.Background(), canonicalBatchCheckRequest(1))
+			if err == nil || decisions != nil || !strings.Contains(err.Error(), "pinned ModelV2") {
+				t.Fatalf("BatchCheck = %+v, %v; want pinned ModelV2 error", decisions, err)
+			}
+			if requests := fake.snapshot(); len(requests) != 0 {
+				t.Fatalf("invalid release made %d BatchCheck calls", len(requests))
+			}
+		})
 	}
 }

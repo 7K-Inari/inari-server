@@ -387,6 +387,37 @@ func TestStoreSeedDefaultsMissingResolverRollsBack(t *testing.T) {
 	}
 }
 
+func TestStoreResourcePolicySharesClusterAcrossStatements(t *testing.T) {
+	fixture := newIAMStoreFixture(t)
+	orgID := fixture.orgs[0]
+	policy := customBundle(orgID).ResourcePolicies[0]
+	policy.Statements[0].Resources = []string{"irn:inari:catalog:org-a:catalog_item/item-a"}
+	policy.Statements = append(policy.Statements, ResourcePolicyStatement{
+		Sid: "PublishSecond", Effect: EffectAllow, Action: "catalog.items.publish",
+		Resources: []string{"irn:inari:catalog:org-a:catalog_item/item-b"}, ClusterIDs: []string{"cluster-a"},
+	})
+	result, err := fixture.store.ApplyBundle(context.Background(), Bundle{ResourcePolicies: []ResourcePolicy{policy}}, ApplyOptions{ExpectedRevision: 0, Resolver: &fakeResolver{}})
+	if err != nil || result.Revision != 1 {
+		t.Fatalf("ApplyBundle with a shared cluster scope = %+v, %v", result, err)
+	}
+	var clusters int
+	if err := fixture.database.Pool.QueryRow(context.Background(), `SELECT count(*) FROM iam_resource_policy_version_clusters WHERE org_id=$1`, orgID).Scan(&clusters); err != nil {
+		t.Fatal(err)
+	}
+	if clusters != 1 {
+		t.Fatalf("normalized cluster scopes = %d, want one version-level cluster", clusters)
+	}
+	stored, err := fixture.store.GetResourcePolicy(context.Background(), orgID, policy.Name)
+	if err != nil || len(stored.Policy.Statements) != 2 {
+		t.Fatalf("stored ResourcePolicy = %+v, %v", stored, err)
+	}
+	for _, statement := range stored.Policy.Statements {
+		if len(statement.ClusterIDs) != 1 || statement.ClusterIDs[0] != "cluster-a" {
+			t.Fatalf("statement lost its cluster scope: %+v", statement)
+		}
+	}
+}
+
 func TestStoreApplyPlatformResourcePolicyOwnership(t *testing.T) {
 	fixture := newIAMStoreFixture(t)
 	orgID := fixture.orgs[0]
@@ -471,6 +502,33 @@ func TestStoreRollbackOnTransactionCancellation(t *testing.T) {
 		t.Fatal("canceled apply succeeded")
 	}
 	fixture.requireRevision(t, orgID, 0)
+}
+
+func TestStoreOrganizationDeletionRequiresDeletingStateAndCascadesHistory(t *testing.T) {
+	fixture := newIAMStoreFixture(t)
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	if _, err := fixture.store.ApplyBundle(ctx, customBundle(orgID), ApplyOptions{ExpectedRevision: 0, Resolver: &fakeResolver{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `DELETE FROM organizations WHERE id=$1`, orgID); err == nil {
+		t.Fatal("active organization with IAM history was deleted")
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `UPDATE organizations SET status='deleting' WHERE id=$1`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `DELETE FROM organizations WHERE id=$1`, orgID); err != nil {
+		t.Fatalf("deleting organization could not cascade IAM history: %v", err)
+	}
+	var organizations, versions int
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM organizations WHERE id=$1),
+		(SELECT count(*) FROM iam_policy_versions WHERE org_id=$1)`, orgID).Scan(&organizations, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if organizations != 0 || versions != 0 {
+		t.Fatalf("organization deletion left %d organizations and %d Policy versions", organizations, versions)
+	}
 }
 
 func TestStoreUsesComposableTransaction(t *testing.T) {

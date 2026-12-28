@@ -1343,10 +1343,26 @@ CREATE TABLE cluster_access_grants (
 );
 
 -- +goose StatementBegin
+CREATE FUNCTION reject_active_iam_organization_deletion() RETURNS trigger AS $$
+BEGIN
+    IF OLD.status NOT IN ('deleting','deleted') AND EXISTS (
+        SELECT 1 FROM iam_policy_sets WHERE org_id = OLD.id
+    ) THEN
+        RAISE EXCEPTION 'active organization % has IAM desired state', OLD.id;
+    END IF;
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE FUNCTION reject_iam_version_mutation() RETURNS trigger AS $$
 BEGIN
-    IF TG_OP = 'DELETE' AND EXISTS (
-        SELECT 1 FROM organizations WHERE id = OLD.org_id AND status IN ('deleting','deleted')
+    -- Cascading organization deletion removes the parent before child triggers
+    -- run. The parent trigger above rejects active deletion; a missing parent
+    -- here is therefore the approved cascade, as is an explicitly deleting row.
+    IF TG_OP = 'DELETE' AND NOT EXISTS (
+        SELECT 1 FROM organizations WHERE id = OLD.org_id AND status NOT IN ('deleting','deleted')
     ) THEN
         RETURN OLD;
     END IF;
@@ -1368,6 +1384,8 @@ END;
 $$ LANGUAGE plpgsql;
 -- +goose StatementEnd
 
+CREATE TRIGGER organizations_reject_active_iam_deletion BEFORE DELETE ON organizations
+    FOR EACH ROW EXECUTE FUNCTION reject_active_iam_organization_deletion();
 CREATE TRIGGER iam_policies_protect_default BEFORE DELETE ON iam_policies
     FOR EACH ROW EXECUTE FUNCTION protect_iam_default_document();
 CREATE TRIGGER iam_policy_versions_immutable BEFORE UPDATE OR DELETE ON iam_policy_versions

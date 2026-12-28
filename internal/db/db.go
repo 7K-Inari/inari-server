@@ -214,14 +214,15 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"command_status:pending,delivered,acked,nacked," +
 		"instance_state:pending,deploying,running,upgrading,degraded,failed,deleting," +
 		"management_mode:adopt,observe-only,ignore",
-	functions: "notify_agent_command_change(),notify_agent_session_change(),notify_outbox_insert(),protect_iam_default_document(),reject_audit_mutation(),reject_iam_version_mutation()",
+	functions: "notify_agent_command_change(),notify_agent_session_change(),notify_outbox_insert(),protect_iam_default_document(),reject_active_iam_organization_deletion(),reject_audit_mutation(),reject_iam_version_mutation()",
 	triggers: "agent_commands.agent_commands_notify,agent_sessions.agent_sessions_notify,audit_events.audit_events_no_update," +
 		"iam_policies.iam_policies_protect_default,iam_policy_versions.iam_policy_versions_immutable," +
 		"iam_resource_policies.iam_resource_policies_protect_default,iam_resource_policy_version_clusters.iam_resource_policy_version_clusters_immutable," +
 		"iam_resource_policy_versions.iam_resource_policy_versions_immutable,iam_role_binding_version_teams.iam_role_binding_version_teams_immutable," +
 		"iam_role_binding_version_users.iam_role_binding_version_users_immutable,iam_role_binding_versions.iam_role_binding_versions_immutable," +
 		"iam_role_bindings.iam_role_bindings_protect_default,iam_role_version_policy_refs.iam_role_version_policy_refs_immutable," +
-		"iam_role_versions.iam_role_versions_immutable,iam_roles.iam_roles_protect_default,outbox.outbox_notify",
+		"iam_role_versions.iam_role_versions_immutable,iam_roles.iam_roles_protect_default," +
+		"organizations.organizations_reject_active_iam_deletion,outbox.outbox_notify",
 }
 
 func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, error) {

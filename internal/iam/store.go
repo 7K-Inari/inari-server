@@ -362,7 +362,7 @@ func validateResolution(orgID string, resources []string, selector *ResourceSele
 	organization, _ := organizationToken(orgID)
 	for _, resource := range resolution.Resources {
 		irn, err := ParseIRN(resource.IRN)
-		if err != nil || irn.WholeType || resource.ResourceType != irn.ResourceType || resource.ResourceID != irn.ResourceID || resource.Organization != organization || irn.ResourceType != kind {
+		if err != nil || irn.WholeType || irn.Organization != organization || resource.ResourceType != irn.ResourceType || resource.ResourceID != irn.ResourceID || resource.Organization != organization || irn.ResourceType != kind {
 			return invalid("resolver returned a non-canonical, cross-org, or wrong-kind resource")
 		}
 		if _, duplicate := seen[irn.String()]; duplicate {
@@ -638,26 +638,33 @@ func upsertResourcePolicy(ctx context.Context, q db.Querier, policy ResourcePoli
 	if err != nil {
 		return mapWriteError(err)
 	}
+	clusterIDs := []string{}
+	seenClusters := map[string]struct{}{}
 	for _, statement := range policy.Statements {
 		for _, clusterID := range statement.ClusterIDs {
-			var exists bool
-			if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clusters WHERE org_id=$1 AND id=$2)`, policy.OrgID, clusterID).Scan(&exists); err != nil {
-				return err
+			if _, duplicate := seenClusters[clusterID]; duplicate {
+				continue
 			}
-			if !exists {
-				return fmt.Errorf("%w: cluster %s", ErrInvalidReference, clusterID)
-			}
+			seenClusters[clusterID] = struct{}{}
+			clusterIDs = append(clusterIDs, clusterID)
+		}
+	}
+	for _, clusterID := range clusterIDs {
+		var exists bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clusters WHERE org_id=$1 AND id=$2)`, policy.OrgID, clusterID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("%w: cluster %s", ErrInvalidReference, clusterID)
 		}
 	}
 	if _, err := q.Exec(ctx, `INSERT INTO iam_resource_policy_versions(org_id,resource_policy_id,version,document,content_hash,resolution_hash,source_generations,actor,source)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, policy.OrgID, id, version, document, hash, resolution.hash, generations, options.Actor, options.Source); err != nil {
 		return mapWriteError(err)
 	}
-	for _, statement := range policy.Statements {
-		for _, clusterID := range statement.ClusterIDs {
-			if _, err := q.Exec(ctx, `INSERT INTO iam_resource_policy_version_clusters(org_id,resource_policy_id,resource_policy_version,cluster_id) VALUES ($1,$2,$3,$4)`, policy.OrgID, id, version, clusterID); err != nil {
-				return mapWriteError(err)
-			}
+	for _, clusterID := range clusterIDs {
+		if _, err := q.Exec(ctx, `INSERT INTO iam_resource_policy_version_clusters(org_id,resource_policy_id,resource_policy_version,cluster_id) VALUES ($1,$2,$3,$4)`, policy.OrgID, id, version, clusterID); err != nil {
+			return mapWriteError(err)
 		}
 	}
 	if version > 1 {

@@ -14,6 +14,7 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 
 	"github.com/7K-Inari/inari-server/internal/authn"
+	"github.com/7K-Inari/inari-server/internal/metrics"
 )
 
 // ReadinessChecker reports whether a dependency is ready.
@@ -24,6 +25,7 @@ type ReadinessChecker interface {
 func NewRouter(log *slog.Logger, v authn.Validator, ready ReadinessChecker) (chi.Router, huma.API) {
 	r := chi.NewRouter()
 	r.Use(chimw.RequestID)
+	r.Use(metrics.HTTPMiddleware(r))
 	r.Use(chimw.Recoverer)
 	r.Use(requestLogger(log))
 

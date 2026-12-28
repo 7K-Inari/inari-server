@@ -89,8 +89,73 @@ func TestExtensionContractInvalidSupportSetFails(t *testing.T) {
 	}
 }
 
+func configStringField(t *testing.T, c *Config, name string) string {
+	t.Helper()
+	field := reflect.ValueOf(c).Elem().FieldByName(name)
+	if !field.IsValid() {
+		t.Fatalf("Config.%s is not defined", name)
+	}
+	return field.String()
+}
+
+func TestMetricsListenerConfigDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("INARI_HTTP_ADDR", "")
+	t.Setenv("INARI_METRICS_ADDR", "")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configStringField(t, c, "MetricsAddr"); got != ":9090" {
+		t.Errorf("MetricsAddr = %q, want :9090", got)
+	}
+	if got := configStringField(t, c, "DeploymentEnvironment"); got != "development" {
+		t.Errorf("DeploymentEnvironment = %q, want development", got)
+	}
+	enabled := reflect.ValueOf(c).Elem().FieldByName("OTLPMetricsEnabled")
+	if !enabled.IsValid() {
+		t.Fatal("Config.OTLPMetricsEnabled is not defined")
+	}
+	if enabled.Bool() {
+		t.Error("OTLP metrics export enabled without an endpoint")
+	}
+
+	t.Setenv("INARI_METRICS_ADDR", ":9191")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "staging")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://127.0.0.1:4318")
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configStringField(t, c, "MetricsAddr"); got != ":9191" {
+		t.Errorf("MetricsAddr override = %q, want :9191", got)
+	}
+	if got := configStringField(t, c, "DeploymentEnvironment"); got != "staging" {
+		t.Errorf("DeploymentEnvironment override = %q, want staging", got)
+	}
+	if !reflect.ValueOf(c).Elem().FieldByName("OTLPMetricsEnabled").Bool() {
+		t.Error("metrics-specific OTLP endpoint did not enable export")
+	}
+}
+
+func TestMetricsListenerConfigRejectsCollisionAndInvalidEnvironment(t *testing.T) {
+	t.Setenv("INARI_HTTP_ADDR", ":8080")
+	t.Setenv("INARI_METRICS_ADDR", ":8080")
+	if _, err := Load(); err == nil {
+		t.Error("Load accepted identical application and metrics listeners")
+	}
+	t.Setenv("INARI_METRICS_ADDR", ":9090")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "qa")
+	if _, err := Load(); err == nil {
+		t.Error("Load accepted a noncanonical deployment environment")
+	}
+}
+
 func TestLoadEnvOverride(t *testing.T) {
 	t.Setenv("INARI_HTTP_ADDR", ":9090")
+	t.Setenv("INARI_METRICS_ADDR", ":9191")
 	t.Setenv("INARI_OUTBOX_POLL_INTERVAL", "5s")
 	t.Setenv("INARI_PLATFORM_ADMIN_GROUP", "root-admins")
 	t.Setenv("INARI_PLATFORM_GROUP_SYNC_INTERVAL", "10s")

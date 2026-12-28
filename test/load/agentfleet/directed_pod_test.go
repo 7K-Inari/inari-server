@@ -29,7 +29,7 @@ func (f *fakePodRunner) Run(_ context.Context, name string, args ...string) (str
 func fakePodJSON(uid string) string {
 	return fmt.Sprintf(`{
 		"metadata":{"name":"server-pod-a","uid":%q,"ownerReferences":[{"kind":"ReplicaSet","name":"inari-server-rs"}]},
-		"spec":{"containers":[{"name":"server","env":[{"name":"INARI_AGENT_INSTANCE_ID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}}],"ports":[{"name":"http","containerPort":8080}]}]},
+		"spec":{"containers":[{"name":"server","env":[{"name":"INARI_AGENT_INSTANCE_ID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}}],"ports":[{"name":"http","containerPort":8080},{"name":"metrics","containerPort":9090}]}]},
 		"containerStatuses":[{"name":"server","ready":true,"containerID":"containerd://server-container","imageID":"ghcr.io/7k-inari/inari-server@sha256:%s"}]
 	}`, uid, strings.Repeat("d", 64))
 }
@@ -41,13 +41,21 @@ func validFakePodRunner() *fakePodRunner {
 	}
 }
 
+func TestResolveDirectedPodRequiresNamedMetricsPort(t *testing.T) {
+	runner := validFakePodRunner()
+	runner.podJSON = strings.Replace(runner.podJSON, `"name":"metrics"`, `"name":"other"`, 1)
+	if _, err := resolveDirectedPod(context.Background(), runner, "e2e-directed-load", "server-a", "server-pod-a", "sha256:"+strings.Repeat("d", 64)); err == nil {
+		t.Fatal("pod without a named private metrics port passed directed evidence setup")
+	}
+}
+
 func TestResolveDirectedPodBindsIdentityAndDigest(t *testing.T) {
 	runner := validFakePodRunner()
 	binding, err := resolveDirectedPod(context.Background(), runner, "e2e-directed-load", "server-a", "server-pod-a", "sha256:"+strings.Repeat("d", 64))
 	if err != nil {
 		t.Fatalf("valid pod binding rejected: %v", err)
 	}
-	if binding.PodUID != "pod-uid-a" || binding.OwnerInstance != "pod-uid-a" || binding.ContainerID != "containerd://server-container" || binding.HTTPPort != 8080 {
+	if binding.PodUID != "pod-uid-a" || binding.OwnerInstance != "pod-uid-a" || binding.ContainerID != "containerd://server-container" || binding.HTTPPort != 8080 || binding.MetricsPort != 9090 {
 		t.Fatalf("invalid binding %+v", binding)
 	}
 	if binding.TargetRefSHA256 != DirectedTargetRefSHA256("e2e-directed-load", ExpectedNamespace, "server-pod-a", "pod-uid-a") {

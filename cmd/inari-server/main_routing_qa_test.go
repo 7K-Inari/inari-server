@@ -23,6 +23,9 @@ import (
 	"github.com/7K-Inari/inari-api/gen/go/inari/extensions/v1/extensionsv1connect"
 	"github.com/7K-Inari/inari-server/internal/agentgateway"
 	"github.com/7K-Inari/inari-server/internal/authn"
+	"github.com/7K-Inari/inari-server/internal/metrics"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 // QA: exercises the chi + connecthttp.Mount wiring exactly as run() builds
@@ -57,13 +60,17 @@ func (stubValidator) Validate(_ context.Context, raw string) (*authn.Identity, e
 	return &authn.Identity{ClusterID: "c-qa"}, nil
 }
 
-func newQARouter() http.Handler {
-	agentRPC := connect.NewServer()
+func newQARouter(observers ...agentgateway.Metrics) http.Handler {
+	var observer agentgateway.Metrics
+	if len(observers) > 0 {
+		observer = observers[0]
+	}
+	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(observer))
 	agentv1connect.RegisterRegistrationServiceHandler(agentRPC, stubRegistration{})
-	authedAgentRPC := connect.NewServer(agentgateway.AuthInterceptor(stubValidator{}))
+	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(observer), agentgateway.AuthInterceptor(stubValidator{}))
 	agentv1connect.RegisterEventStreamServiceHandler(authedAgentRPC, agentv1connect.UnimplementedEventStreamServiceHandler{})
 	agentv1connect.RegisterAgentCredentialsServiceHandler(authedAgentRPC, agentv1connect.UnimplementedAgentCredentialsServiceHandler{})
-	extensionRPC := connect.NewServer()
+	extensionRPC := connect.NewServer(metrics.ConnectResultInterceptor())
 	extensionsv1connect.RegisterAgentGatewayHandler(extensionRPC, stubExtensionGateway{})
 
 	rpcMux := http.NewServeMux()
@@ -76,7 +83,150 @@ func newQARouter() http.Handler {
 	router.Handle("/"+agentv1connect.EventStreamServiceName+"/*", rpcMux)
 	router.Handle("/"+agentv1connect.AgentCredentialsServiceName+"/*", rpcMux)
 	router.Handle("/"+extensionsv1connect.AgentGatewayName+"/*", rpcMux)
-	return router
+	return metrics.HTTPMiddleware(router)(router)
+}
+
+func qaObservationCount(t *testing.T, body, familyName string, wantLabels map[string]string) float64 {
+	t.Helper()
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("parse scrape: %v", err)
+	}
+	family := families[familyName]
+	if family == nil {
+		t.Fatalf("metric family %s is missing\n%s", familyName, body)
+	}
+	for _, sample := range family.Metric {
+		labels := make(map[string]string, len(sample.Label))
+		for _, label := range sample.Label {
+			labels[label.GetName()] = label.GetValue()
+		}
+		matched := true
+		for key, want := range wantLabels {
+			if labels[key] != want {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		switch {
+		case sample.Counter != nil:
+			return sample.Counter.GetValue()
+		case sample.Histogram != nil:
+			return float64(sample.Histogram.GetSampleCount())
+		default:
+			t.Fatalf("%s is not a counter or histogram", familyName)
+		}
+	}
+	t.Fatalf("metric family %s has no sample with labels %v\n%s", familyName, wantLabels, body)
+	return 0
+}
+
+func TestQAConnectHTTPMetricsNormalizeRouteAndResult(t *testing.T) {
+	metricsHandler, shutdown, err := metrics.New(metrics.Config{ServiceName: "inari-server", ServiceVersion: "test", ServiceInstanceID: "connect-qa", DeploymentEnvironment: "ci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	srv := httptest.NewServer(newQARouter())
+	defer srv.Close()
+	client := agentv1connect.NewRegistrationServiceClient(
+		connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL, connecthttp.WithReadMaxBytes(0))))
+	if _, err := client.RegisterCluster(context.Background(), &agentv1.RegisterClusterRequest{}); err == nil {
+		t.Fatal("invalid registration unexpectedly succeeded")
+	}
+	if _, err := client.RegisterCluster(context.Background(), &agentv1.RegisterClusterRequest{RegistrationToken: "tok"}); err != nil {
+		t.Fatalf("valid registration: %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodPost,
+		srv.URL+"/"+agentv1connect.RegistrationServiceName+"/NoSuchMethod?token=secret",
+		strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	rec := httptest.NewRecorder()
+	metricsHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`http_route="/inari.agent.v1.RegistrationService/RegisterCluster"`,
+		`result="success"`,
+		`result="quality"`,
+		`result="error"`,
+		`http_route="other"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Connect metrics missing %q\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"NoSuchMethod", "registrationToken", "secret", "c-qa", "raw error"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("Connect metrics leaked %q\n%s", forbidden, body)
+		}
+	}
+}
+
+func TestQAAgentDomainMetricsThroughMountedRPC(t *testing.T) {
+	metricsHandler, shutdown, err := metrics.New(metrics.Config{ServiceName: "inari-server", ServiceVersion: "test", ServiceInstanceID: "domain-qa", DeploymentEnvironment: "ci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	srv := httptest.NewUnstartedServer(h2c.NewHandler(newQARouter(metrics.AgentGatewayMetrics{}), &http2.Server{}))
+	srv.Start()
+	defer srv.Close()
+
+	registration := agentv1connect.NewRegistrationServiceClient(
+		connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL, connecthttp.WithReadMaxBytes(0))))
+	if _, err := registration.RegisterCluster(context.Background(), &agentv1.RegisterClusterRequest{}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("invalid registration error = %v, want invalid argument", err)
+	}
+	if _, err := registration.RegisterCluster(context.Background(), &agentv1.RegisterClusterRequest{RegistrationToken: "tok"}); err != nil {
+		t.Fatalf("valid registration: %v", err)
+	}
+
+	h2client := &http.Client{Transport: &http2.Transport{
+		AllowHTTP: true,
+		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+	}}
+	streams := agentv1connect.NewEventStreamServiceClient(
+		connect.NewClient(connecthttp.NewTransport(h2client, srv.URL, connecthttp.WithReadMaxBytes(0))))
+	stream, err := streams.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	_ = stream.Send(&agentv1.ConnectRequest{})
+	_, err = stream.Receive()
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("stream authentication error = %v, want unauthenticated", err)
+	}
+	_ = stream.Close()
+
+	rec := httptest.NewRecorder()
+	metricsHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rec.Body.String()
+	for _, tc := range []struct {
+		family string
+		labels map[string]string
+	}{
+		{family: "inari_agent_registration_events_total", labels: map[string]string{"service_name": "inari-server", "operation": "register", "result": "success", "reason": "none"}},
+		{family: "inari_agent_registration_duration_seconds", labels: map[string]string{"service_name": "inari-server", "operation": "register", "result": "success", "reason": "none"}},
+		{family: "inari_agent_registration_events_total", labels: map[string]string{"service_name": "inari-server", "operation": "register", "result": "error", "reason": "invalid"}},
+		{family: "inari_agent_registration_duration_seconds", labels: map[string]string{"service_name": "inari-server", "operation": "register", "result": "error", "reason": "invalid"}},
+		{family: "inari_agent_stream_establish_events_total", labels: map[string]string{"service_name": "inari-server", "result": "error", "reason": "unauthenticated"}},
+		{family: "inari_agent_stream_establish_duration_seconds", labels: map[string]string{"service_name": "inari-server", "result": "error", "reason": "unauthenticated"}},
+	} {
+		if got := qaObservationCount(t, body, tc.family, tc.labels); got != 1 {
+			t.Errorf("%s with labels %v has observation count %v, want exactly one\n%s", tc.family, tc.labels, got, body)
+		}
+	}
 }
 
 func TestQARoutingUnaryThroughChi(t *testing.T) {

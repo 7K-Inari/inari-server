@@ -111,6 +111,43 @@ Every baseline and candidate S1 now arms all four simulator shards with a common
 
 Raw shape templates, identity files, SQL/Prometheus snapshots, and k6 logs stay under the access-controlled `AGENTFLEET_ARTIFACT_ROOT/raw`. The only publishable output is the small sanitized `evidence/v1/<run-id>/manifest.json` produced by the runner. Hand that manifest and its external raw-artifact references to the architecture child for canonical publication; this task does not edit `inari-docs` or `inari-tests`.
 
+### W3 canonical service evidence
+
+S2 collects the registered command availability and total-roundtrip p95/p99
+queries. S2–S4 collect gateway ingestion availability and fleet-resync
+queries, while relevant 100/200-agent scenarios retain global-session,
+outbox, ownership-histogram, and authorization evidence. Every raw PromQL
+expression and response is retained; optional `serviceMetricEvidence` summaries
+preserve all operation/handler samples without changing `ScenarioMetrics`,
+`scenarios.json`, or `EvaluateScenario`. Quantiles use `_bucket` series grouped
+by `le` and their declared operation/handler labels. Command and ingestion
+artifacts are separate and all service queries select
+`service_name="inari-server"`.
+
+`query-global-agent-sessions-max` is compared with a direct
+`SELECT count(*) ... WHERE expires_at > now()` at collection time. This checks
+actual 100-agent, diagnostic-200, expiry, and replacement state rather than
+assuming a healthy constant. `inari_agent_sessions_local` is never used for the
+comparison and global pod values are combined with `max`, never `sum`.
+
+Directed two-pod runs additionally resolve the named `metrics` container port
+and own loopback-only forwards `127.0.0.1:18501` and `127.0.0.1:18502`; the
+existing 18301/18302 application and 18401/18402 control addresses are
+unchanged. Both private scrapes retain resource identity, canonical
+types/buckets, and forbidden-label validation. The evidence compares both
+global values with the current DB count, checks that stale local state drains,
+and records ownership histogram counts. It remains optional in old manifests
+and never promotes `DirectedClaimScope` or `OwnershipGateSatisfied`.
+
+Isolated event recovery collects max outbox-last-success staleness by handler
+as optional sanitized evidence. `outboxFreshnessStatus` is `EXECUTED` only when
+that query succeeds; otherwise it is `NOT_RUN`. Missing freshness never changes
+the existing all-delivered/drain verdict. Authorization revocation continues to
+reuse `query-authz-reconciliation-staleness` and the external runbook; it is
+**NOT RUN** without the separately authorized live procedure. Offline mock,
+httptest, render, and test-DB checks are not live 100/200, HA, DR, or revocation
+evidence.
+
 ## Event-recovery harness (TEST-ONLY; not live approval)
 
 The `event-recovery` disruption case composes a same-package `cmd/inari-server` integration-test victim, an ordinary server survivor, a dedicated migrated PostgreSQL database and an existing OpenFGA store. The helper exists only in `_test.go` and is selected only by `INARI_TEST_EVENT_RECOVERY_HELPER=event-recovery-before-outcome-v1`; production sources and the ordinary binary do not contain that control. No production fault flag, database trigger, chart or public image is introduced.

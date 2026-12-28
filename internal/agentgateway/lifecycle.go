@@ -29,7 +29,11 @@ func (g *Gateway) Run(ctx context.Context) {
 		}
 		runCtx, cancel := context.WithCancel(context.Background())
 		g.runCancel = cancel
-		g.runWG.Add(2)
+		loops := 2
+		if g.metrics != nil {
+			loops++
+		}
+		g.runWG.Add(loops)
 		go func() {
 			defer g.runWG.Done()
 			g.commandNotifyLoop(runCtx, g.listenerReady)
@@ -38,6 +42,12 @@ func (g *Gateway) Run(ctx context.Context) {
 			defer g.runWG.Done()
 			g.renewalLoop(runCtx)
 		}()
+		if g.metrics != nil {
+			go func() {
+				defer g.runWG.Done()
+				g.sessionMetricsLoop(runCtx)
+			}()
+		}
 		go func() {
 			select {
 			case <-ctx.Done():

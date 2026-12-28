@@ -68,6 +68,33 @@ func TestProductionRealmSecurityComposition(t *testing.T) {
 	}
 }
 
+func TestAgentDomainObservationComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := os.ReadFile("../../internal/agentgateway/stream.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, want := range []string{
+		"agentMetrics := metrics.NewAgentGatewayMetrics(sessionMetrics)",
+		"WithMetrics(agentMetrics)",
+		"agentgateway.ObservationInterceptor(agentMetrics)",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("agent observation composition missing %q", want)
+		}
+	}
+	if strings.Count(source, "agentgateway.ObservationInterceptor(agentMetrics)") < 2 {
+		t.Error("registration and authenticated agent Connect servers must both observe attempts")
+	}
+	if !strings.Contains(string(stream), "markStreamEstablished(ctx)") {
+		t.Error("stream establishment is not marked after the handshake response")
+	}
+}
+
 func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
 	raw, err := os.ReadFile("main.go")
 	if err != nil {
@@ -79,6 +106,40 @@ func TestOutboxHandlerCompositionUsesCanonicalBuilder(t *testing.T) {
 	}
 	if strings.Contains(source, "[]audit.NamedHandler{") {
 		t.Fatal("main still owns a separate handler literal")
+	}
+}
+
+func TestMetricsPrivateListenerComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := os.ReadFile("lifecycle.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Join(strings.Fields(string(raw)+string(lifecycle)), " ")
+	for _, want := range []string{
+		"ServiceName: \"inari-server\"",
+		"ServiceVersion: cfg.ServerVersion",
+		"ServiceInstanceID: instanceID",
+		"DeploymentEnvironment: cfg.DeploymentEnvironment",
+		"OTLPEnabled: cfg.OTLPMetricsEnabled",
+		"AgentSessions: sessionMetrics",
+		"RuntimeMetricsEnabled: true",
+		"sessionMetrics := &metrics.AgentSessionMetricsState{}",
+		"Addr: cfg.MetricsAddr",
+		"ReadHeaderTimeout:",
+		"metricsShutdown",
+		"metricsServer.Shutdown",
+		"metrics.ConnectResultInterceptor()",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("private metrics composition missing %q", want)
+		}
+	}
+	if strings.Contains(string(raw), `router.Handle("/metrics", metricsHandler)`) {
+		t.Error("application router still exposes the private metrics handler")
 	}
 }
 
@@ -99,7 +160,7 @@ func TestGatewayLifecycleComposition(t *testing.T) {
 		"CommandPollInterval: cfg.AgentCommandPollInterval",
 		"ListenerReconnectMax: cfg.AgentListenerReconnectMax",
 		"gateway.Run(runtime.Context())",
-		"waitForServerAndShutdown(ctx, srv, gateway, runtime, errCh",
+		"waitForServerAndShutdown(ctx, srv, metricsServer, metricsShutdown, gateway, runtime, errCh",
 		"runtime.Stop()",
 		"gateway.Shutdown(",
 	} {

@@ -62,6 +62,21 @@ func TestEvaluateEventRecoveryValidEvidencePasses(t *testing.T) {
 	}
 }
 
+func TestEventRecoveryFreshnessEvidenceDoesNotChangeVerdict(t *testing.T) {
+	input := validEventRecoveryInput()
+	input.OutboxFreshnessStatus = "NOT_RUN"
+	report := EvaluateEventRecovery(input)
+	if report.Status != "PASS" || report.OutboxFreshnessStatus != "NOT_RUN" || len(report.OutboxLastSuccessStaleness) != 0 {
+		t.Fatalf("NOT_RUN freshness changed recovery evidence: %+v", report)
+	}
+	input.OutboxFreshnessStatus = "EXECUTED"
+	input.OutboxLastSuccessStaleness = []ServiceMetricSample{{Labels: map[string]string{"handler": "notifications"}, Value: 2.5}}
+	report = EvaluateEventRecovery(input)
+	if report.Status != "PASS" || report.OutboxFreshnessStatus != "EXECUTED" || len(report.OutboxLastSuccessStaleness) != 1 || report.OutboxLastSuccessStaleness[0].Value != 2.5 {
+		t.Fatalf("EXECUTED freshness changed recovery evidence: %+v", report)
+	}
+}
+
 func TestEvaluateEventRecoveryNegativeControls(t *testing.T) {
 	tests := []struct {
 		name    string

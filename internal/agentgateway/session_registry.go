@@ -14,11 +14,15 @@ import (
 // generation. Eviction is idempotent so notification, renewal, and shutdown
 // paths may race without double-closing or double-cancelling.
 type sessionHandle struct {
-	id       string
-	cancel   context.CancelFunc
-	done     chan struct{}
-	dispatch chan struct{}
-	once     sync.Once
+	id             string
+	clusterID      string
+	cancel         context.CancelFunc
+	done           chan struct{}
+	dispatch       chan struct{}
+	leaseMu        sync.RWMutex
+	expiresAt      time.Time
+	fencingStarted time.Time
+	once           sync.Once
 }
 
 func (g *Gateway) admissionLock(clusterID string) *sync.Mutex {
@@ -32,17 +36,46 @@ func (g *Gateway) registerSession(clusterID string, cancel context.CancelFunc) *
 	return g.registerSessionWithID(clusterID, uuid.NewString(), cancel)
 }
 
+func newSessionHandle(clusterID, sessionID string, cancel context.CancelFunc) *sessionHandle {
+	return &sessionHandle{id: sessionID, clusterID: clusterID, cancel: cancel, done: make(chan struct{}), dispatch: make(chan struct{}, 1)}
+}
+
+func (h *sessionHandle) setLeaseExpiry(expiresAt time.Time) {
+	if expiresAt.IsZero() {
+		return
+	}
+	h.leaseMu.Lock()
+	h.expiresAt = expiresAt
+	h.leaseMu.Unlock()
+}
+
+func (h *sessionHandle) leaseExpiry() time.Time {
+	h.leaseMu.RLock()
+	defer h.leaseMu.RUnlock()
+	return h.expiresAt
+}
+
 func (g *Gateway) registerSessionWithID(clusterID, sessionID string, cancel context.CancelFunc) *sessionHandle {
-	h := &sessionHandle{id: sessionID, cancel: cancel, done: make(chan struct{}), dispatch: make(chan struct{}, 1)}
+	return g.registerSessionHandle(clusterID, newSessionHandle(clusterID, sessionID, cancel), time.Time{})
+}
+
+func (g *Gateway) registerAdmittedSession(clusterID string, lease *agentSession, cancel context.CancelFunc) *sessionHandle {
+	h := newSessionHandle(clusterID, lease.SessionID, cancel)
+	h.expiresAt = lease.ExpiresAt
+	return g.registerSessionHandle(clusterID, h, lease.CreatedAt)
+}
+
+func (g *Gateway) registerSessionHandle(clusterID string, h *sessionHandle, replacementStarted time.Time) *sessionHandle {
 	g.sessionsMu.Lock()
 	defer g.sessionsMu.Unlock()
 	if g.sessions == nil {
 		g.sessions = map[string]*sessionHandle{}
 	}
 	if old := g.sessions[clusterID]; old != nil {
-		g.evictSession(old, "replaced")
+		g.evictSessionFrom(old, "replaced", replacementStarted)
 	}
 	g.sessions[clusterID] = h
+	g.localSessions(context.Background(), len(g.sessions))
 	return h
 }
 
@@ -73,11 +106,13 @@ func (g *Gateway) admitSession(ctx context.Context, clusterID string, cancel con
 	if !g.admissionAllowed() {
 		return nil, errors.New("agentgateway: gateway is draining")
 	}
+	acquireStarted := time.Now()
 	s, err := g.sessionStore.Acquire(ctx, clusterID, g.cfg.InstanceID, g.cfg.SessionTTL)
 	if err != nil {
+		g.ownershipConvergence(context.WithoutCancel(ctx), nonNegativeDurationSince(acquireStarted), err)
 		return nil, err
 	}
-	h := g.registerSessionWithID(clusterID, s.SessionID, cancel)
+	h := g.registerAdmittedSession(clusterID, s, cancel)
 	g.sessionEvent(ctx, "acquire", "acquired")
 	return h, nil
 }
@@ -89,12 +124,22 @@ func (g *Gateway) localSession(clusterID string) *sessionHandle {
 }
 
 func (g *Gateway) evictSession(h *sessionHandle, reason string) {
+	g.evictSessionFrom(h, reason, time.Time{})
+}
+
+func (g *Gateway) evictSessionFrom(h *sessionHandle, reason string, started time.Time) {
 	if h == nil {
 		return
 	}
 	h.once.Do(func() {
+		if !started.IsZero() {
+			h.fencingStarted = started
+		}
 		close(h.done)
 		h.cancel()
+		if !h.fencingStarted.IsZero() {
+			g.ownershipConvergence(context.Background(), nonNegativeDurationSince(h.fencingStarted), nil)
+		}
 		g.sessionEvent(context.Background(), "evict", reason)
 	})
 }
@@ -121,6 +166,7 @@ func (g *Gateway) unregisterSession(clusterID string, h *sessionHandle) {
 	defer g.sessionsMu.Unlock()
 	if g.sessions[clusterID] == h {
 		delete(g.sessions, clusterID)
+		g.localSessions(context.Background(), len(g.sessions))
 	}
 }
 
@@ -153,9 +199,11 @@ func (g *Gateway) renewSessions(ctx context.Context) {
 	g.sessionsMu.Lock()
 	handles := make([]*sessionHandle, 0, len(g.sessions))
 	ids := make([]string, 0, len(g.sessions))
+	handlesByID := make(map[string]*sessionHandle, len(g.sessions))
 	for _, h := range g.sessions {
 		handles = append(handles, h)
 		ids = append(ids, h.id)
+		handlesByID[h.id] = h
 	}
 	g.sessionsMu.Unlock()
 	if len(ids) == 0 || g.sessionStore == nil {
@@ -171,14 +219,40 @@ func (g *Gateway) renewSessions(ctx context.Context) {
 	live := make(map[string]struct{}, len(renewed))
 	for _, s := range renewed {
 		live[s.SessionID] = struct{}{}
-	}
-	lost := 0
-	for _, h := range handles {
-		if _, ok := live[h.id]; !ok {
-			lost++
-			g.evictSession(h, "lost_generation")
+		if h := handlesByID[s.SessionID]; h != nil {
+			h.setLeaseExpiry(s.ExpiresAt)
 		}
 	}
+	lostHandles := make([]*sessionHandle, 0, len(handles))
+	lostClusterIDs := make([]string, 0, len(handles))
+	for _, h := range handles {
+		if _, ok := live[h.id]; !ok {
+			lostHandles = append(lostHandles, h)
+			lostClusterIDs = append(lostClusterIDs, h.clusterID)
+		}
+	}
+	current := map[string]agentSession{}
+	lookupFailed := false
+	if len(lostClusterIDs) > 0 {
+		var lookupErr error
+		current, lookupErr = g.sessionStore.CurrentBatch(ctx, lostClusterIDs)
+		if lookupErr != nil {
+			lookupFailed = true
+			slog.Warn("agentgateway: reconcile lost session generations", "error", lookupErr)
+		}
+	}
+	for _, h := range lostHandles {
+		var started time.Time
+		if !lookupFailed {
+			if row, ok := current[h.clusterID]; ok {
+				started = fencingStart(h, &row)
+			} else {
+				started = fencingStart(h, nil)
+			}
+		}
+		g.evictSessionFrom(h, "lost_generation", started)
+	}
+	lost := len(lostHandles)
 	if g.metrics != nil {
 		g.metrics.SessionRenewal(ctx, len(renewed), lost, time.Since(started), nil)
 	}

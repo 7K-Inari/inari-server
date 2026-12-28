@@ -85,6 +85,13 @@ func (g *Gateway) AuthorizeCluster(ctx context.Context, clusterID string) (*type
 	}
 }
 
+var errGatewaySyncTerminated = errors.New("gateway sync ended before terminal chunk")
+
+type gatewaySyncTracker struct {
+	kind    string
+	started time.Time
+}
+
 type session struct {
 	gw          *Gateway
 	cluster     *types.Cluster
@@ -93,6 +100,7 @@ type session struct {
 	resyncSent  bool
 	pingSeq     int64
 	lastBeat    time.Time
+	syncTracker *gatewaySyncTracker
 	// syncKeep accumulates the membership keys of an in-flight framed full
 	// sync (nil when no sync is in flight); syncUpserted counts chunk
 	// upserts for the aggregate audit record. Deletes are deferred to the
@@ -112,6 +120,22 @@ func (g *Gateway) newSession(c *types.Cluster) *session {
 
 func (g *Gateway) newSessionWithHandle(c *types.Cluster, h *sessionHandle) *session {
 	return &session{gw: g, cluster: c, handle: h, lastBeat: time.Now()}
+}
+
+func (s *session) startGatewaySync(syncKind string) {
+	if s.syncTracker != nil {
+		return
+	}
+	s.syncTracker = &gatewaySyncTracker{kind: syncKind, started: time.Now()}
+}
+
+func (s *session) finishGatewaySync(ctx context.Context, err error) {
+	tracker := s.syncTracker
+	if tracker == nil {
+		return
+	}
+	s.syncTracker = nil
+	s.gw.gatewaySync(context.WithoutCancel(ctx), tracker.kind, nonNegativeDurationSince(tracker.started), err)
 }
 
 // handleCapabilityUpdate ingests one capability-update event. Full syncs are
@@ -157,8 +181,10 @@ func (s *session) handleCapabilityUpdate(ctx context.Context, upd *agentv1.Capab
 		return nil
 	}
 
+	s.startGatewaySync("full")
 	upserted, err := s.gw.caps.IngestChunk(ctx, s.cluster.OrgID, s.cluster.ID, items)
 	if err != nil {
+		s.finishGatewaySync(ctx, err)
 		return fmt.Errorf("ingest capability chunk: %w", err)
 	}
 	if s.syncKeep == nil {
@@ -178,6 +204,7 @@ func (s *session) handleCapabilityUpdate(ctx context.Context, upd *agentv1.Capab
 		})
 	}
 	if _, err := s.gw.caps.FinalizeSync(ctx, s.cluster.OrgID, s.cluster.ID, keep, upd.StateChecksum, s.syncUpserted); err != nil {
+		s.finishGatewaySync(ctx, err)
 		return fmt.Errorf("finalize capability sync: %w", err)
 	}
 	s.syncKeep = nil
@@ -185,6 +212,7 @@ func (s *session) handleCapabilityUpdate(ctx context.Context, upd *agentv1.Capab
 	if upd.StateChecksum != "" {
 		s.cluster.CapabilityChecksum = upd.StateChecksum
 	}
+	s.finishGatewaySync(ctx, nil)
 	return nil
 }
 
@@ -280,8 +308,15 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 			slog.Warn("agentgateway: bad command ack payload", "cluster", s.cluster.ID, "error", err)
 			return out, nil
 		}
+		eventType := agentv1.EventTypeFromString(ev.Type)
+		nacked := eventType == agentv1.EventType_EVENT_TYPE_COMMAND_NACK || ack.Result == agentv1.CommandResult_COMMAND_RESULT_FAILED
+		if !nacked && ack.Result != agentv1.CommandResult_COMMAND_RESULT_APPLIED {
+			// ACCEPTED is nonterminal; unspecified/unknown results are malformed.
+			// Only an applied ACK or explicit NACK may retire the durable command.
+			return out, nil
+		}
 		status := types.CommandStatusAcked
-		if agentv1.EventTypeFromString(ev.Type) == agentv1.EventType_EVENT_TYPE_COMMAND_NACK || ack.Result == agentv1.CommandResult_COMMAND_RESULT_FAILED {
+		if nacked {
 			status = types.CommandStatusNacked
 		}
 		// The agent echoes the payload's CommandId (bare logical ID), while
@@ -289,16 +324,22 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 		// Feature C addon bridges "register-argocd-appset:<id>" /
 		// "register-argocd-app-manifest:<id>"). Resolve the queued command
 		// ID before completing so acks actually retire.
+		ackStarted := time.Now()
 		cmdID := ack.CommandId
 		resolved, err := s.gw.queue.ResolveForAck(ctx, s.cluster.ID, cmdID)
 		if err == nil {
 			cmdID = resolved.ID
 		} else if !errors.Is(err, pgx.ErrNoRows) {
+			s.gw.commandACKProcessingError(ctx, resolved, ackStarted, time.Now())
 			return nil, fmt.Errorf("resolve command ACK: %w", err)
 		}
-		if err := s.gw.queue.Complete(ctx, s.cluster.ID, cmdID, status, ack.Message); err != nil {
-			return nil, fmt.Errorf("complete command: %w", err)
+		applied, completeErr := s.gw.queue.Complete(ctx, s.cluster.ID, cmdID, status, ack.Message)
+		completed := time.Now()
+		if completeErr != nil {
+			s.gw.commandACKProcessingError(ctx, resolved, ackStarted, completed)
+			return nil, fmt.Errorf("complete command: %w", completeErr)
 		}
+		s.gw.commandTerminal(ctx, s.cluster.ID, cmdID, resolved, status, applied, ackStarted, completed)
 		if resolved != nil && !resolved.CreatedAt.IsZero() {
 			s.gw.commandDuration(ctx, "ack", string(status), time.Since(resolved.CreatedAt))
 		}
@@ -328,9 +369,14 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 		// Retire any queued resync requests (ops-triggered reconcile, M7.W4):
 		// the agent answered with a resync response, not a CommandAck.
 		if s.gw.queue != nil {
-			if err := s.gw.queue.CompletePendingByType(ctx, s.cluster.ID,
-				agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_RESYNC_REQUEST), "resync completed"); err != nil {
+			completedIDs, err := s.gw.queue.CompletePendingByType(ctx, s.cluster.ID,
+				agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_RESYNC_REQUEST), "resync completed")
+			if err != nil {
 				slog.Warn("agentgateway: retire resync commands", "cluster", s.cluster.ID, "error", err)
+			} else {
+				for _, commandID := range completedIDs {
+					s.gw.commandTimingDone(s.cluster.ID, commandID)
+				}
 			}
 		}
 		s.resyncSent = false
@@ -447,11 +493,16 @@ func (s *session) dispatchDue(ctx context.Context, c streamConn) (returnErr erro
 			Payload:    &any,
 			Time:       timestamppb.Now(),
 		}
-		if err := c.Send(&agentv1.ConnectResponse{Event: ev}); err != nil {
+		sendStarted := time.Now()
+		firstSend := s.gw.commandSendStarted(s.cluster.ID, cmd.ID)
+		sendErr := c.Send(&agentv1.ConnectResponse{Event: ev})
+		sendEnded := time.Now()
+		s.gw.commandSendFinished(ctx, s.cluster.ID, &cmd, firstSend, sendStarted, sendEnded, sendErr)
+		if sendErr != nil {
 			if batchErr := markSent(); batchErr != nil {
-				return errors.Join(err, batchErr)
+				return errors.Join(sendErr, batchErr)
 			}
-			return err
+			return sendErr
 		}
 		sent = append(sent, cmd.ID)
 	}
@@ -471,6 +522,7 @@ type recvResult struct {
 func (s *session) run(ctx context.Context, c streamConn) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer func() { s.finishGatewaySync(ctx, errGatewaySyncTerminated) }()
 
 	recvCh := make(chan recvResult, 1)
 	go func() {
@@ -519,6 +571,18 @@ func (s *session) run(ctx context.Context, c streamConn) error {
 			for _, ev := range out {
 				if err := c.Send(&agentv1.ConnectResponse{Event: ev}); err != nil {
 					return err
+				}
+				if ev.Payload != nil && ev.Payload.MessageIs(&agentv1.HandshakeResponse{}) {
+					markStreamEstablished(ctx)
+					syncKind := "full"
+					var response agentv1.HandshakeResponse
+					if err := ev.Payload.UnmarshalTo(&response); err == nil && response.ResyncRequired {
+						syncKind = "resync"
+					}
+					s.startGatewaySync(syncKind)
+				}
+				if ev.Type == agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_RESYNC_REQUEST) {
+					s.startGatewaySync("resync")
 				}
 			}
 		case <-pingTick.C:

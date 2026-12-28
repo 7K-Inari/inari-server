@@ -80,7 +80,7 @@ func (p *ProcessEventRecoveryExecutor) executeEventRecovery(ctx context.Context,
 	}
 	evidence := EvidenceStore{ArtifactRoot: opts.ArtifactRoot, RunID: opts.RunID, ExternalBase: opts.ExternalArtifactBase}
 	execution.ExternalArtifacts = map[string]ArtifactReference{}
-	rawInput := EventRecoveryInput{RunID: opts.RunID}
+	rawInput := EventRecoveryInput{RunID: opts.RunID, OutboxFreshnessStatus: "NOT_RUN"}
 	var capture *ChangeCapture
 	var victim *recoveryServerProcess
 	var survivor *recoveryServerProcess
@@ -276,6 +276,14 @@ func (p *ProcessEventRecoveryExecutor) executeEventRecovery(ctx context.Context,
 	rawInput.Transitions = capture.Transitions
 	if rawInput.ClaimExpiredRunDelta, err = p.Metrics.ClaimExpiredDelta(ctx); err != nil {
 		return execution, err
+	}
+	if collector, ok := p.Metrics.(interface {
+		LastSuccessStaleness(context.Context) ([]ServiceMetricSample, error)
+	}); ok {
+		if samples, freshnessErr := collector.LastSuccessStaleness(ctx); freshnessErr == nil {
+			rawInput.OutboxLastSuccessStaleness = samples
+			rawInput.OutboxFreshnessStatus = "EXECUTED"
+		}
 	}
 	for _, id := range allIDs {
 		event, err := readProcessRecoveryEvent(ctx, database, fga, orgID, rawInput.TargetEventID, id)

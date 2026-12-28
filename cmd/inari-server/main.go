@@ -442,13 +442,30 @@ func run() error {
 	}
 	defer func() { _ = cacheBackend.Close(context.Background()) }()
 
-	metricsHandler, metricsShutdown, err := metrics.New()
+	instanceID := cfg.AgentInstanceID
+	if instanceID == "" {
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "inari-server"
+		}
+		instanceID = host + "/" + uuid.NewString()
+	}
+	sessionMetrics := &metrics.AgentSessionMetricsState{}
+	metricsHandler, metricsShutdown, err := metrics.New(metrics.Config{
+		ServiceName:           "inari-server",
+		ServiceVersion:        cfg.ServerVersion,
+		ServiceInstanceID:     instanceID,
+		DeploymentEnvironment: cfg.DeploymentEnvironment,
+		OTLPEnabled:           cfg.OTLPMetricsEnabled,
+		AgentSessions:         sessionMetrics,
+		RuntimeMetricsEnabled: true,
+		Logger:                log,
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = metricsShutdown(context.Background()) }()
 	runtime.Go(func(ctx context.Context) {
-		runPoolMetrics(ctx, database, 15*time.Second, metrics.PoolMetrics{})
+		runPoolMetrics(ctx, database, 15*time.Second, &metrics.PoolMetrics{})
 	})
 
 	// Multi-replica safety (ADR-0011): DB-backed leader leases gate the
@@ -647,14 +664,6 @@ func run() error {
 	}
 	caps := capabilities.NewService(database, capsStore, auditStore).
 		WithMetrics(metrics.CapabilityMetrics{})
-	instanceID := cfg.AgentInstanceID
-	if instanceID == "" {
-		host, _ := os.Hostname()
-		if host == "" {
-			host = "inari-server"
-		}
-		instanceID = host + "/" + uuid.NewString()
-	}
 	agentGWCfg := agentgateway.Config{
 		OIDCIssuerURL:           cfg.OIDCIssuerURL,
 		ESOSecretStore:          cfg.ESOSecretStore,
@@ -674,8 +683,9 @@ func run() error {
 		PingInterval:            cfg.AgentPingInterval,
 		StreamMaxRecvBytes:      cfg.AgentStreamMaxRecvBytes,
 	}
+	agentMetrics := metrics.NewAgentGatewayMetrics(sessionMetrics)
 	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).
-		WithMetrics(metrics.AgentGatewayMetrics{}).
+		WithMetrics(agentMetrics).
 		WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).
 		WithBaselineRepoLookup(baselineRepoLookupAdapter{store: inventory.NewStore(), db: database})
 
@@ -1150,9 +1160,8 @@ func run() error {
 
 	router, api := httpserver.NewRouter(log, validator,
 		httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate))
-	// /metrics is a plain chi route (like /healthz): outside huma, so the
-	// published OpenAPI surface is unchanged (export parity preserved).
-	router.Handle("/metrics", metricsHandler)
+	// Metrics are served only by the dedicated private listener below. The
+	// application router never registers /metrics, and its OpenAPI surface is unchanged.
 	// REST route registration is shared with cmd/export-openapi via
 	// restsurface.Register so the published OpenAPI spec can never drift
 	// from the served surface. Handlers are constructed inside Register.
@@ -1223,9 +1232,9 @@ func run() error {
 	// Agent-facing Connect-RPC services mount on chi directly, outside the
 	// huma bearer middleware: registration is token-authenticated, the event
 	// stream authenticates via its own interceptor (cluster_id claim).
-	agentRPC := connect.NewServer()
+	agentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(agentMetrics))
 	agentv1connect.RegisterRegistrationServiceHandler(agentRPC, gateway)
-	authedAgentRPC := connect.NewServer(agentgateway.AuthInterceptor(validator))
+	authedAgentRPC := connect.NewServer(metrics.ConnectResultInterceptor(), agentgateway.ObservationInterceptor(agentMetrics), agentgateway.AuthInterceptor(validator))
 	agentv1connect.RegisterEventStreamServiceHandler(authedAgentRPC, gateway)
 	if credVault != nil {
 		agentv1connect.RegisterAgentCredentialsServiceHandler(authedAgentRPC,
@@ -1245,7 +1254,7 @@ func run() error {
 	// service invokes imperative actions on tenant clusters, authenticated by
 	// per-extension identity (ADR-0008).
 	if svc := gateway.ExtensionInvokeService(extAuth, 0); svc != nil {
-		extensionRPC := connect.NewServer()
+		extensionRPC := connect.NewServer(metrics.ConnectResultInterceptor())
 		extensionsv1connect.RegisterAgentGatewayHandler(extensionRPC, svc)
 		connecthttp.Mount(rpcMux, extensionRPC, agentGWCfg.MountOptions()...)
 		router.Handle("/"+extensionsv1connect.AgentGatewayName+"/*", rpcMux)
@@ -1273,16 +1282,27 @@ func run() error {
 		// connections at the timeout. Timeouts belong at the LB/proxy layer.
 		Protocols: protocols,
 	}
+	metricsServer := &http.Server{
+		Addr:              cfg.MetricsAddr,
+		Handler:           metricsHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	gateway.Run(runtime.Context())
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		log.Info("listening", "addr", cfg.HTTPAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
+	go func() {
+		log.Info("metrics listening", "addr", cfg.MetricsAddr)
+		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
 
-	return waitForServerAndShutdown(ctx, srv, gateway, runtime, errCh, cfg.ShutdownTimeout, shutdownDrainDelay)
+	return waitForServerAndShutdown(ctx, srv, metricsServer, metricsShutdown, gateway, runtime, errCh, cfg.ShutdownTimeout, shutdownDrainDelay)
 }
 
 // shutdownDrainDelay lets endpoint controllers observe the Terminating pod and

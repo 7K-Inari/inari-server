@@ -38,7 +38,11 @@ type Config struct {
 	SessionTTL           time.Duration
 	SessionRenewInterval time.Duration
 	SessionRenewJitter   time.Duration
-	ListenerReconnectMax time.Duration
+	// SessionMetricsInterval/Timeout bound the single per-pod DB snapshot
+	// poll. They are internal configuration/test seams, not deployment knobs.
+	SessionMetricsInterval time.Duration
+	SessionMetricsTimeout  time.Duration
+	ListenerReconnectMax   time.Duration
 	// OIDCIssuerURL is advertised to agents at registration.
 	OIDCIssuerURL string
 	// CurrentAgentVersion is the control plane's supported agent version
@@ -100,6 +104,12 @@ func (c *Config) withDefaults() Config {
 	if out.SessionRenewJitter < 0 {
 		out.SessionRenewJitter = 0
 	}
+	if out.SessionMetricsInterval <= 0 {
+		out.SessionMetricsInterval = 15 * time.Second
+	}
+	if out.SessionMetricsTimeout <= 0 {
+		out.SessionMetricsTimeout = 5 * time.Second
+	}
 	if out.ListenerReconnectMax <= 0 {
 		out.ListenerReconnectMax = 5 * time.Second
 	}
@@ -127,8 +137,8 @@ type commandQueue interface {
 	Enqueue(ctx context.Context, cmd *types.AgentCommand) error
 	Due(ctx context.Context, clusterID string, limit int) ([]types.AgentCommand, error)
 	MarkDeliveredBatch(ctx context.Context, clusterID string, ids []string) error
-	Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) error
-	CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) error
+	Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) (bool, error)
+	CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) ([]string, error)
 	GetForCluster(ctx context.Context, clusterID, id string) (*types.AgentCommand, error)
 	ResolveForAck(ctx context.Context, clusterID, bareID string) (*types.AgentCommand, error)
 }
@@ -181,13 +191,15 @@ type Gateway struct {
 	flags FlagEvaluator
 	// sessions fences duplicate agent streams: at most one live session per
 	// cluster identity (last-writer-wins eviction, see session_registry.go).
-	sessionsMu     sync.Mutex
-	sessions       map[string]*sessionHandle
-	admissionLocks sync.Map
-	sessionStore   sessionStore
-	metrics        Metrics
-	ackMu          sync.Mutex
-	ackWaiters     map[commandWaiterKey]map[chan struct{}]struct{}
+	sessionsMu       sync.Mutex
+	sessions         map[string]*sessionHandle
+	admissionLocks   sync.Map
+	sessionStore     sessionStore
+	metrics          Metrics
+	commandMetricsMu sync.Mutex
+	commandTimings   map[commandTimingKey]*commandTiming
+	ackMu            sync.Mutex
+	ackWaiters       map[commandWaiterKey]map[chan struct{}]struct{}
 
 	lifecycleMu   sync.RWMutex
 	accepting     bool

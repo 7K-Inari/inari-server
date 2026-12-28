@@ -119,7 +119,7 @@ func (g *Gateway) handleSessionNotification(ctx context.Context, payload string)
 		return
 	}
 	if current == nil || current.SessionID != local.id {
-		g.evictSession(local, "fenced")
+		g.evictSessionFrom(local, "fenced", fencingStart(local, current))
 	}
 }
 

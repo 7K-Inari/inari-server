@@ -93,3 +93,24 @@ node --test test/load/provisioning-outbox.test.mjs
 reason** — it creates real tenant orgs (janitor-reaped after the retention
 window, but still churn). The read-only scenarios are harmless at small
 shape.
+
+## W3 server telemetry evidence (additive)
+
+The server now privately exposes the canonical DB-backed
+`inari_agent_sessions_active`, diagnostic-only `inari_agent_sessions_local`,
+`inari_agent_command_roundtrip_duration_seconds`,
+`inari_agent_sync_duration_seconds`,
+`inari_agent_session_ownership_convergence_duration_seconds`, and
+`inari_outbox_delivery_last_success_timestamp_seconds` families, plus the
+standard Go/process collectors. The k6 scenarios and their existing thresholds
+are unchanged. Agent-control command and gateway-ingestion evidence remains
+separate; global session state is aggregated with `max`, never by summing pods
+or using the local diagnostic. Quantile consumers aggregate histogram buckets,
+not pod-level percentiles.
+
+Offline unit/render checks are reported as **EXECUTED** only when their commands
+actually run. Live 100/200-agent, directed two-pod, event-recovery, HA, and
+revocation procedures remain **NOT RUN — prerequisite/authorized environment
+unavailable** unless their existing guarded inputs and approvals are supplied.
+No monitoring backend is installed and no release/HA/DR verdict is inferred
+from these measurements.

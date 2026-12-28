@@ -37,10 +37,13 @@ var DefaultIdentityScopes = []ServiceScopes{
 }
 
 type Config struct {
-	HTTPAddr    string
-	LogLevel    string
-	LogFormat   string
-	DatabaseURL string
+	HTTPAddr              string
+	MetricsAddr           string
+	DeploymentEnvironment string
+	OTLPMetricsEnabled    bool
+	LogLevel              string
+	LogFormat             string
+	DatabaseURL           string
 	// Recovery-owned pool/budget value objects are consumed, not reimplemented.
 	DatabasePool                       db.PoolConfig
 	DatabaseBudget                     db.DatabaseBudget
@@ -465,6 +468,9 @@ func LoadForComponent(component db.Component) (*Config, error) {
 	}
 	c := &Config{
 		HTTPAddr:                           env("INARI_HTTP_ADDR", ":8080"),
+		MetricsAddr:                        env("INARI_METRICS_ADDR", ":9090"),
+		DeploymentEnvironment:              env("INARI_DEPLOYMENT_ENVIRONMENT", env("INARI_DEPLOYMENT_PROFILE", "development")),
+		OTLPMetricsEnabled:                 os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "",
 		LogLevel:                           env("INARI_LOG_LEVEL", "info"),
 		LogFormat:                          env("INARI_LOG_FORMAT", "json"),
 		DatabaseURL:                        env("INARI_DATABASE_URL", "postgres://inari:inari@localhost:5432/inari?sslmode=disable"),
@@ -708,6 +714,17 @@ func LoadForComponent(component db.Component) (*Config, error) {
 	}
 	if c.ServerVersion == "" {
 		return nil, fmt.Errorf("config: INARI_SERVER_VERSION must not be empty")
+	}
+	if strings.TrimSpace(c.MetricsAddr) == "" {
+		return nil, fmt.Errorf("config: INARI_METRICS_ADDR must not be empty")
+	}
+	if c.MetricsAddr == c.HTTPAddr {
+		return nil, fmt.Errorf("config: INARI_METRICS_ADDR must differ from INARI_HTTP_ADDR")
+	}
+	switch c.DeploymentEnvironment {
+	case "ci", "e2e", "development", "staging", "production":
+	default:
+		return nil, fmt.Errorf("config: INARI_DEPLOYMENT_ENVIRONMENT must be ci, e2e, development, staging, or production, got %q", c.DeploymentEnvironment)
 	}
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("config: INARI_DATABASE_URL must not be empty")

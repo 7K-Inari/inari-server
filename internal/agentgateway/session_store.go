@@ -14,12 +14,15 @@ type agentSession struct {
 	ClusterID     string
 	SessionID     string
 	OwnerInstance string
+	CreatedAt     time.Time
 	ExpiresAt     time.Time
 }
 
 type sessionStore interface {
 	Acquire(ctx context.Context, clusterID, ownerInstance string, ttl time.Duration) (*agentSession, error)
 	Current(ctx context.Context, clusterID string) (*agentSession, error)
+	CurrentBatch(ctx context.Context, clusterIDs []string) (map[string]agentSession, error)
+	CountLive(ctx context.Context) (int64, error)
 	HasLive(ctx context.Context, clusterID string) (bool, error)
 	RenewOwned(ctx context.Context, ownerInstance string, sessionIDs []string, ttl time.Duration) ([]agentSession, error)
 	Release(ctx context.Context, clusterID, sessionID, ownerInstance string) error
@@ -34,7 +37,7 @@ func newPostgresSessionStore(d *db.DB) *postgresSessionStore {
 
 func scanAgentSession(row pgx.Row) (*agentSession, error) {
 	var s agentSession
-	if err := row.Scan(&s.ClusterID, &s.SessionID, &s.OwnerInstance, &s.ExpiresAt); err != nil {
+	if err := row.Scan(&s.ClusterID, &s.SessionID, &s.OwnerInstance, &s.CreatedAt, &s.ExpiresAt); err != nil {
 		return nil, err
 	}
 	return &s, nil
@@ -50,14 +53,41 @@ func (s *postgresSessionStore) Acquire(ctx context.Context, clusterID, ownerInst
 			created_at = now(),
 			renewed_at = now(),
 			expires_at = now() + $4::interval
-		RETURNING cluster_id, session_id, owner_instance, expires_at`
+		RETURNING cluster_id, session_id, owner_instance, created_at, expires_at`
 	return scanAgentSession(s.db.Pool.QueryRow(ctx, q, clusterID, uuid.NewString(), ownerInstance, ttl.String()))
 }
 
 func (s *postgresSessionStore) Current(ctx context.Context, clusterID string) (*agentSession, error) {
-	const q = `SELECT cluster_id, session_id, owner_instance, expires_at
+	const q = `SELECT cluster_id, session_id, owner_instance, created_at, expires_at
 		FROM agent_sessions WHERE cluster_id = $1`
 	return scanAgentSession(s.db.Pool.QueryRow(ctx, q, clusterID))
+}
+
+func (s *postgresSessionStore) CurrentBatch(ctx context.Context, clusterIDs []string) (map[string]agentSession, error) {
+	if len(clusterIDs) == 0 {
+		return map[string]agentSession{}, nil
+	}
+	rows, err := s.db.Pool.Query(ctx, `SELECT cluster_id, session_id, owner_instance, created_at, expires_at
+		FROM agent_sessions WHERE cluster_id = ANY($1)`, clusterIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	current := make(map[string]agentSession, len(clusterIDs))
+	for rows.Next() {
+		session, err := scanAgentSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		current[session.ClusterID] = *session
+	}
+	return current, rows.Err()
+}
+
+func (s *postgresSessionStore) CountLive(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_sessions WHERE expires_at > now()`).Scan(&count)
+	return count, err
 }
 
 func (s *postgresSessionStore) HasLive(ctx context.Context, clusterID string) (bool, error) {
@@ -77,7 +107,7 @@ func (s *postgresSessionStore) RenewOwned(ctx context.Context, ownerInstance str
 		WHERE owner_instance = $1
 		  AND session_id = ANY($2::uuid[])
 		  AND expires_at > now()
-		RETURNING cluster_id, session_id, owner_instance, expires_at`
+		RETURNING cluster_id, session_id, owner_instance, created_at, expires_at`
 	rows, err := s.db.Pool.Query(ctx, q, ownerInstance, sessionIDs, ttl.String())
 	if err != nil {
 		return nil, err

@@ -101,12 +101,25 @@ func (q *Queue) MarkDelivered(ctx context.Context, clusterID, id string) error {
 }
 
 // CompletePendingByType retires every pending/delivered command of one type
-// for a cluster.
-func (q *Queue) CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) error {
+// for a cluster and returns the transitioned IDs for process-local cleanup.
+func (q *Queue) CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) ([]string, error) {
 	const sql = `UPDATE agent_commands SET status = 'acked', result_message = $3, updated_at = now()
-	             WHERE cluster_id = $1 AND type = $2 AND status IN ('pending', 'delivered')`
-	_, err := q.db.Pool.Exec(ctx, sql, clusterID, cmdType, message)
-	return err
+	             WHERE cluster_id = $1 AND type = $2 AND status IN ('pending', 'delivered')
+	             RETURNING id`
+	rows, err := q.db.Pool.Query(ctx, sql, clusterID, cmdType, message)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func scanCommand(row pgx.Row) (*types.AgentCommand, error) {
@@ -168,13 +181,18 @@ func (q *Queue) ResolveForAck(ctx context.Context, clusterID, bareID string) (*t
 	}
 }
 
-// Complete records the agent's ack/nack for a command owned by clusterID.
-func (q *Queue) Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) error {
+// Complete records one pending/delivered -> terminal transition for a command
+// owned by clusterID. applied=false means a duplicate/unknown/cross-cluster ACK
+// or a transition already completed by another server pod.
+func (q *Queue) Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) (applied bool, err error) {
 	if status != types.CommandStatusAcked && status != types.CommandStatusNacked {
-		return fmt.Errorf("agentgateway: invalid terminal status %q", status)
+		return false, fmt.Errorf("agentgateway: invalid terminal status %q", status)
 	}
 	const sql = `UPDATE agent_commands SET status = $3, result_message = $4, updated_at = now()
-	             WHERE cluster_id = $1 AND id = $2`
-	_, err := q.db.Pool.Exec(ctx, sql, clusterID, id, status, message)
-	return err
+	             WHERE cluster_id = $1 AND id = $2 AND status IN ('pending', 'delivered')`
+	result, err := q.db.Pool.Exec(ctx, sql, clusterID, id, status, message)
+	if err != nil {
+		return false, err
+	}
+	return result.RowsAffected() == 1, nil
 }

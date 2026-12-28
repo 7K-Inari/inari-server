@@ -262,3 +262,47 @@ func TestCommandOperationAllowlistAndNegativeDurationClamp(t *testing.T) {
 		t.Fatalf("negative duration clamp = %s, want 0", got)
 	}
 }
+
+func TestCommandNonTerminalOrUnknownACKDoesNotCompleteOrEmitTotal(t *testing.T) {
+	for _, result := range []agentv1.CommandResult{
+		agentv1.CommandResult_COMMAND_RESULT_ACCEPTED,
+		agentv1.CommandResult_COMMAND_RESULT_UNSPECIFIED,
+		agentv1.CommandResult(99),
+	} {
+		t.Run(result.String(), func(t *testing.T) {
+			session, queue, metrics, _ := newCommandRoundtripFixture(t)
+			if _, err := session.handleEvent(context.Background(), ackEvent(t, "web", result)); err != nil {
+				t.Fatal(err)
+			}
+			if len(queue.completed) != 0 {
+				t.Fatalf("nonterminal/unknown ACK completed commands: %v", queue.completed)
+			}
+			if got := stageCounts(metrics.roundtripSnapshot())["total"]; got != 0 {
+				t.Fatalf("nonterminal/unknown ACK emitted %d terminal totals", got)
+			}
+		})
+	}
+}
+
+func TestResyncResponseRetiresCommandTiming(t *testing.T) {
+	session, queue, _, command := newCommandRoundtripFixture(t)
+	session.gw.commandSendStarted(command.ClusterID, command.ID)
+	queue.completedByType = []string{command.ID}
+	payload, err := anypb.New(&agentv1.ResyncResponse{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = session.handleEvent(context.Background(), &agentv1.Event{
+		Type:    agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_RESYNC_RESPONSE),
+		Payload: payload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.gw.commandMetricsMu.Lock()
+	remaining := len(session.gw.commandTimings)
+	session.gw.commandMetricsMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("resync response left %d terminal command timing entries", remaining)
+	}
+}

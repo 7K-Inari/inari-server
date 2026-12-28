@@ -2,8 +2,6 @@ package agentgateway
 
 import (
 	"context"
-	"errors"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,17 +29,7 @@ type sessionStore interface {
 	ReleaseOwnedBatch(ctx context.Context, ownerInstance string, sessionIDs []string) error
 }
 
-type sessionLookup struct {
-	current *agentSession
-}
-
-type postgresSessionStore struct {
-	db *db.DB
-	// lastLookups carries the authoritative Current result to the existing
-	// eviction seam without another notification-path SQL query.
-	lookupMu    sync.RWMutex
-	lastLookups map[string]sessionLookup
-}
+type postgresSessionStore struct{ db *db.DB }
 
 func newPostgresSessionStore(d *db.DB) *postgresSessionStore {
 	return &postgresSessionStore{db: d}
@@ -72,29 +60,7 @@ func (s *postgresSessionStore) Acquire(ctx context.Context, clusterID, ownerInst
 func (s *postgresSessionStore) Current(ctx context.Context, clusterID string) (*agentSession, error) {
 	const q = `SELECT cluster_id, session_id, owner_instance, created_at, expires_at
 		FROM agent_sessions WHERE cluster_id = $1`
-	current, err := scanAgentSession(s.db.Pool.QueryRow(ctx, q, clusterID))
-	if err == nil || errors.Is(err, pgx.ErrNoRows) {
-		s.lookupMu.Lock()
-		if s.lastLookups == nil {
-			s.lastLookups = map[string]sessionLookup{}
-		}
-		s.lastLookups[clusterID] = sessionLookup{current: current}
-		s.lookupMu.Unlock()
-	}
-	return current, err
-}
-
-func (s *postgresSessionStore) fencingStartFor(local *sessionHandle) (time.Time, bool) {
-	if local == nil {
-		return time.Time{}, false
-	}
-	s.lookupMu.RLock()
-	lookup, ok := s.lastLookups[local.clusterID]
-	s.lookupMu.RUnlock()
-	if !ok {
-		return time.Time{}, false
-	}
-	return fencingStart(local, lookup.current), true
+	return scanAgentSession(s.db.Pool.QueryRow(ctx, q, clusterID))
 }
 
 func (s *postgresSessionStore) CurrentBatch(ctx context.Context, clusterIDs []string) (map[string]agentSession, error) {

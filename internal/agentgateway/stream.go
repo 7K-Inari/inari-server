@@ -308,8 +308,15 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 			slog.Warn("agentgateway: bad command ack payload", "cluster", s.cluster.ID, "error", err)
 			return out, nil
 		}
+		eventType := agentv1.EventTypeFromString(ev.Type)
+		nacked := eventType == agentv1.EventType_EVENT_TYPE_COMMAND_NACK || ack.Result == agentv1.CommandResult_COMMAND_RESULT_FAILED
+		if !nacked && ack.Result != agentv1.CommandResult_COMMAND_RESULT_APPLIED {
+			// ACCEPTED is nonterminal; unspecified/unknown results are malformed.
+			// Only an applied ACK or explicit NACK may retire the durable command.
+			return out, nil
+		}
 		status := types.CommandStatusAcked
-		if agentv1.EventTypeFromString(ev.Type) == agentv1.EventType_EVENT_TYPE_COMMAND_NACK || ack.Result == agentv1.CommandResult_COMMAND_RESULT_FAILED {
+		if nacked {
 			status = types.CommandStatusNacked
 		}
 		// The agent echoes the payload's CommandId (bare logical ID), while
@@ -362,9 +369,14 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 		// Retire any queued resync requests (ops-triggered reconcile, M7.W4):
 		// the agent answered with a resync response, not a CommandAck.
 		if s.gw.queue != nil {
-			if err := s.gw.queue.CompletePendingByType(ctx, s.cluster.ID,
-				agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_RESYNC_REQUEST), "resync completed"); err != nil {
+			completedIDs, err := s.gw.queue.CompletePendingByType(ctx, s.cluster.ID,
+				agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_RESYNC_REQUEST), "resync completed")
+			if err != nil {
 				slog.Warn("agentgateway: retire resync commands", "cluster", s.cluster.ID, "error", err)
+			} else {
+				for _, commandID := range completedIDs {
+					s.gw.commandTimingDone(s.cluster.ID, commandID)
+				}
 			}
 		}
 		s.resyncSent = false

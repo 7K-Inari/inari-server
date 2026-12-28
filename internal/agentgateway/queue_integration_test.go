@@ -155,3 +155,30 @@ func TestMarkDeliveredBatchUpdatesAllSuccessfulSends(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletePendingByTypeReturnsOnlyAppliedCommandIDs(t *testing.T) {
+	r := newRig(t, false)
+	ctx := context.Background()
+	clusterID := activeClusterForSessions(t, r)
+	commandType := agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_APPLY_BUNDLE)
+	for _, id := range []string{"cmd-type-1", "cmd-type-2"} {
+		enqueueQueueTestCommand(t, r, clusterID, id)
+	}
+	if err := r.gw.Queue().MarkDeliveredBatch(ctx, clusterID, []string{"cmd-type-2"}); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := r.gw.Queue().CompletePendingByType(ctx, clusterID, commandType, "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || !((ids[0] == "cmd-type-1" && ids[1] == "cmd-type-2") || (ids[0] == "cmd-type-2" && ids[1] == "cmd-type-1")) {
+		t.Fatalf("transitioned command IDs = %v, want both pending/delivered rows", ids)
+	}
+	ids, err = r.gw.Queue().CompletePendingByType(ctx, clusterID, commandType, "duplicate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("duplicate completion returned already terminal IDs: %v", ids)
+	}
+}

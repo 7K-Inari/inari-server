@@ -101,12 +101,25 @@ func (q *Queue) MarkDelivered(ctx context.Context, clusterID, id string) error {
 }
 
 // CompletePendingByType retires every pending/delivered command of one type
-// for a cluster.
-func (q *Queue) CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) error {
+// for a cluster and returns the transitioned IDs for process-local cleanup.
+func (q *Queue) CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) ([]string, error) {
 	const sql = `UPDATE agent_commands SET status = 'acked', result_message = $3, updated_at = now()
-	             WHERE cluster_id = $1 AND type = $2 AND status IN ('pending', 'delivered')`
-	_, err := q.db.Pool.Exec(ctx, sql, clusterID, cmdType, message)
-	return err
+	             WHERE cluster_id = $1 AND type = $2 AND status IN ('pending', 'delivered')
+	             RETURNING id`
+	rows, err := q.db.Pool.Query(ctx, sql, clusterID, cmdType, message)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func scanCommand(row pgx.Row) (*types.AgentCommand, error) {

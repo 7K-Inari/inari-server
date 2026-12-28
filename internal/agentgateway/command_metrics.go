@@ -87,6 +87,12 @@ func (g *Gateway) commandACKProcessingError(ctx context.Context, resolved *types
 	g.commandRoundtrip(ctx, operation, "error", "ack_processing", nonNegativeDurationBetween(started, ended))
 }
 
+func (g *Gateway) commandTimingDone(clusterID, commandID string) {
+	g.commandMetricsMu.Lock()
+	delete(g.commandTimings, commandTimingKey{clusterID: clusterID, commandID: commandID})
+	g.commandMetricsMu.Unlock()
+}
+
 // commandTerminal observes one guarded DB terminal transition. Only an applied
 // transition retires local timing; a duplicate cannot consume the send evidence
 // needed by the single applied racer and never emits execution or total samples.

@@ -19,6 +19,7 @@ type sessionHandle struct {
 	cancel         context.CancelFunc
 	done           chan struct{}
 	dispatch       chan struct{}
+	leaseMu        sync.RWMutex
 	expiresAt      time.Time
 	fencingStarted time.Time
 	once           sync.Once
@@ -37,6 +38,21 @@ func (g *Gateway) registerSession(clusterID string, cancel context.CancelFunc) *
 
 func newSessionHandle(clusterID, sessionID string, cancel context.CancelFunc) *sessionHandle {
 	return &sessionHandle{id: sessionID, clusterID: clusterID, cancel: cancel, done: make(chan struct{}), dispatch: make(chan struct{}, 1)}
+}
+
+func (h *sessionHandle) setLeaseExpiry(expiresAt time.Time) {
+	if expiresAt.IsZero() {
+		return
+	}
+	h.leaseMu.Lock()
+	h.expiresAt = expiresAt
+	h.leaseMu.Unlock()
+}
+
+func (h *sessionHandle) leaseExpiry() time.Time {
+	h.leaseMu.RLock()
+	defer h.leaseMu.RUnlock()
+	return h.expiresAt
 }
 
 func (g *Gateway) registerSessionWithID(clusterID, sessionID string, cancel context.CancelFunc) *sessionHandle {
@@ -108,15 +124,7 @@ func (g *Gateway) localSession(clusterID string) *sessionHandle {
 }
 
 func (g *Gateway) evictSession(h *sessionHandle, reason string) {
-	var started time.Time
-	if reason == "fenced" && g.sessionStore != nil {
-		if source, ok := g.sessionStore.(interface {
-			fencingStartFor(*sessionHandle) (time.Time, bool)
-		}); ok {
-			started, _ = source.fencingStartFor(h)
-		}
-	}
-	g.evictSessionFrom(h, reason, started)
+	g.evictSessionFrom(h, reason, time.Time{})
 }
 
 func (g *Gateway) evictSessionFrom(h *sessionHandle, reason string, started time.Time) {
@@ -191,9 +199,11 @@ func (g *Gateway) renewSessions(ctx context.Context) {
 	g.sessionsMu.Lock()
 	handles := make([]*sessionHandle, 0, len(g.sessions))
 	ids := make([]string, 0, len(g.sessions))
+	handlesByID := make(map[string]*sessionHandle, len(g.sessions))
 	for _, h := range g.sessions {
 		handles = append(handles, h)
 		ids = append(ids, h.id)
+		handlesByID[h.id] = h
 	}
 	g.sessionsMu.Unlock()
 	if len(ids) == 0 || g.sessionStore == nil {
@@ -209,6 +219,9 @@ func (g *Gateway) renewSessions(ctx context.Context) {
 	live := make(map[string]struct{}, len(renewed))
 	for _, s := range renewed {
 		live[s.SessionID] = struct{}{}
+		if h := handlesByID[s.SessionID]; h != nil {
+			h.setLeaseExpiry(s.ExpiresAt)
+		}
 	}
 	lostHandles := make([]*sessionHandle, 0, len(handles))
 	lostClusterIDs := make([]string, 0, len(handles))

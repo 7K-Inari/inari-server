@@ -138,7 +138,7 @@ type commandQueue interface {
 	Due(ctx context.Context, clusterID string, limit int) ([]types.AgentCommand, error)
 	MarkDeliveredBatch(ctx context.Context, clusterID string, ids []string) error
 	Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) (bool, error)
-	CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) error
+	CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) ([]string, error)
 	GetForCluster(ctx context.Context, clusterID, id string) (*types.AgentCommand, error)
 	ResolveForAck(ctx context.Context, clusterID, bareID string) (*types.AgentCommand, error)
 }

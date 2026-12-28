@@ -3,6 +3,7 @@ package agentgateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -240,6 +241,69 @@ func TestRenewalOwnershipUsesOneBatchAndSkipsUnprovableTiming(t *testing.T) {
 				t.Fatalf("renewal ownership observation = %+v", metrics.ownership[0])
 			}
 		})
+	}
+}
+
+func TestRenewalOwnershipUsesLatestLeaseExpiry(t *testing.T) {
+	store := &recordingRenewStore{}
+	metrics := &sessionRecordingMetrics{}
+	gateway := &Gateway{sessionStore: store, metrics: metrics, cfg: Config{InstanceID: "pod-a", SessionTTL: time.Minute}}
+	now := time.Now()
+	handle := gateway.registerAdmittedSession("cluster:a", &agentSession{
+		ClusterID: "cluster:a", SessionID: "00000000-0000-0000-0000-000000000001",
+		CreatedAt: now.Add(-25 * time.Hour), ExpiresAt: now.Add(-24 * time.Hour),
+	}, func() {})
+	store.renewed = []agentSession{{
+		ClusterID: handle.clusterID, SessionID: handle.id, CreatedAt: now.Add(-25 * time.Hour), ExpiresAt: now.Add(-20 * time.Millisecond),
+	}}
+	gateway.renewSessions(context.Background())
+	select {
+	case <-handle.done:
+		t.Fatal("successfully renewed generation was evicted")
+	default:
+	}
+
+	store.renewed = nil
+	gateway.renewSessions(context.Background())
+	observations := waitForOwnershipObservations(t, metrics, 1)
+	if len(observations) != 1 || observations[0].err != nil {
+		t.Fatalf("expiry ownership observations = %+v, want one success", observations)
+	}
+	if observations[0].duration <= 0 || observations[0].duration >= time.Hour {
+		t.Fatalf("expiry ownership duration = %s, want latest renewed lease expiry rather than initial 24h-old expiry", observations[0].duration)
+	}
+}
+
+type currentOnlySessionStore struct {
+	sessionStore
+	current *agentSession
+}
+
+func (s *currentOnlySessionStore) Current(context.Context, string) (*agentSession, error) {
+	return s.current, nil
+}
+
+func TestNotificationOwnershipUsesCurrentLeaseWithoutStoreSideCache(t *testing.T) {
+	replacementStarted := time.Now().Add(-50 * time.Millisecond)
+	store := &currentOnlySessionStore{current: &agentSession{
+		ClusterID: "cluster:a", SessionID: "00000000-0000-0000-0000-000000000002", CreatedAt: replacementStarted,
+	}}
+	metrics := &sessionRecordingMetrics{}
+	gateway := &Gateway{sessionStore: store, metrics: metrics}
+	local := gateway.registerAdmittedSession("cluster:a", &agentSession{
+		ClusterID: "cluster:a", SessionID: "00000000-0000-0000-0000-000000000001",
+		CreatedAt: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(time.Minute),
+	}, func() {})
+	gateway.handleSessionNotification(context.Background(), fmt.Sprintf(
+		`{"clusterId":"cluster:a","sessionId":%q,"ownerInstance":"pod-b"}`, store.current.SessionID))
+	select {
+	case <-local.done:
+	default:
+		t.Fatal("notification did not evict the stale local generation")
+	}
+	observations := waitForOwnershipObservations(t, metrics, 1)
+	if len(observations) != 1 || observations[0].err != nil || observations[0].duration < 40*time.Millisecond {
+		t.Fatalf("notification ownership observations = %+v, want replacement-created-at convergence", observations)
 	}
 }
 

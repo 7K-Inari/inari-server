@@ -57,5 +57,5 @@ func fencingStart(local *sessionHandle, current *agentSession) time.Time {
 	if current != nil && current.SessionID != local.id && !current.CreatedAt.IsZero() {
 		return current.CreatedAt
 	}
-	return local.expiresAt
+	return local.leaseExpiry()
 }

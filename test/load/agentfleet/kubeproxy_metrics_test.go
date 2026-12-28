@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const kubeproxyFixtureResource = `service_name="inari-kubeproxy",service_version="test",service_instance_id="pod-a",deployment_environment_name="ci"`
@@ -61,6 +62,9 @@ func TestKubeproxyMetricScrapeValidatesCanonicalEvidence(t *testing.T) {
 	}
 	if evidence.Status != KubeproxyExecuted || evidence.Evaluation != KubeproxyMeasurementOnly {
 		t.Fatalf("evidence status/evaluation = %s/%s", evidence.Status, evidence.Evaluation)
+	}
+	if evidence.Recovery == nil || evidence.Recovery.Status != KubeproxyNotRun || evidence.Recovery.RTOSeconds != nil || evidence.Recovery.Reason == "" {
+		t.Fatalf("scrape-only recovery evidence = %+v, want explicit NOT_RUN", evidence.Recovery)
 	}
 	if evidence.ResourceIdentity["service_name"] != "inari-kubeproxy" || evidence.ResourceIdentity["service_instance_id"] != "pod-a" {
 		t.Fatalf("resource identity = %v", evidence.ResourceIdentity)
@@ -143,28 +147,37 @@ func TestCanonicalKubeproxyQueriesAreMeasurementOnly(t *testing.T) {
 }
 
 func TestKubeproxyRecoveryEvidenceRequiresRealRTOOrNotRunReason(t *testing.T) {
-	rto := 12.5
-	executed, err := NewKubeproxyRecoveryEvidence(KubeproxyExecuted, &rto, "")
-	if err != nil || executed.RTOSeconds == nil || *executed.RTOSeconds != rto {
+	disrupted := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	restored := disrupted.Add(12500 * time.Millisecond)
+	executed, err := NewKubeproxyRecoveryEvidence(KubeproxyExecuted, &disrupted, &restored, "")
+	if err != nil || executed.RTOSeconds == nil || *executed.RTOSeconds != 12.5 {
 		t.Fatalf("executed recovery = %+v, err=%v", executed, err)
 	}
-	notRun, err := NewKubeproxyRecoveryEvidence(KubeproxyNotRun, nil, "authorized environment unavailable")
+	equal := disrupted
+	zeroRTO, err := NewKubeproxyRecoveryEvidence(KubeproxyExecuted, &disrupted, &equal, "")
+	if err != nil || zeroRTO.RTOSeconds == nil || *zeroRTO.RTOSeconds != 0 {
+		t.Fatalf("timestamp-derived zero RTO = %+v, err=%v", zeroRTO, err)
+	}
+	notRun, err := NewKubeproxyRecoveryEvidence(KubeproxyNotRun, nil, nil, "authorized environment unavailable")
 	if err != nil || notRun.RTOSeconds != nil || notRun.Reason == "" {
 		t.Fatalf("NOT_RUN recovery = %+v, err=%v", notRun, err)
 	}
-	negative := -1.0
+	var zeroTime time.Time
 	for _, tc := range []struct {
-		status string
-		rto    *float64
-		reason string
+		status              string
+		disrupted, restored *time.Time
+		reason              string
 	}{
 		{status: KubeproxyExecuted},
-		{status: KubeproxyExecuted, rto: &negative},
-		{status: KubeproxyNotRun, reason: "authorized environment unavailable", rto: &rto},
+		{status: KubeproxyExecuted, disrupted: &disrupted},
+		{status: KubeproxyExecuted, restored: &restored},
+		{status: KubeproxyExecuted, disrupted: &zeroTime, restored: &restored},
+		{status: KubeproxyExecuted, disrupted: &restored, restored: &disrupted},
+		{status: KubeproxyNotRun, disrupted: &disrupted, restored: &restored, reason: "authorized environment unavailable"},
 		{status: KubeproxyNotRun},
-		{status: "PASS", rto: &rto},
+		{status: "PASS", disrupted: &disrupted, restored: &restored},
 	} {
-		if _, err := NewKubeproxyRecoveryEvidence(tc.status, tc.rto, tc.reason); err == nil {
+		if _, err := NewKubeproxyRecoveryEvidence(tc.status, tc.disrupted, tc.restored, tc.reason); err == nil {
 			t.Errorf("invalid recovery passed: %+v", tc)
 		}
 	}
@@ -178,7 +191,7 @@ func TestServiceMetricEvidenceKubeproxyIsOptionalAndBackwardCompatible(t *testin
 	if old.Kubeproxy != nil {
 		t.Fatal("old manifest fabricated kubeproxy evidence")
 	}
-	recovery, err := NewKubeproxyRecoveryEvidence(KubeproxyNotRun, nil, "authorized environment unavailable")
+	recovery, err := NewKubeproxyRecoveryEvidence(KubeproxyNotRun, nil, nil, "authorized environment unavailable")
 	if err != nil {
 		t.Fatal(err)
 	}

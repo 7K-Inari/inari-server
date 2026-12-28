@@ -61,7 +61,8 @@ func newMetrics(meter metric.Meter, sessions *SessionRegistry) (*Metrics, error)
 		return nil, fmt.Errorf("kubeproxy metrics: open duration: %w", err)
 	}
 	if m.connectionsActive, err = meter.Int64ObservableGauge("inari.kubeproxy.connections.active",
-		metric.WithDescription("Current active kubectl connections independent of lifecycle event counters.")); err != nil {
+		metric.WithDescription("Current active kubectl connections independent of lifecycle event counters."),
+		metric.WithUnit("1")); err != nil {
 		return nil, fmt.Errorf("kubeproxy metrics: active connections: %w", err)
 	}
 	if m.connectionEvents, err = meter.Int64Counter("inari.kubeproxy.connection.events",
@@ -75,7 +76,8 @@ func newMetrics(meter metric.Meter, sessions *SessionRegistry) (*Metrics, error)
 		return nil, fmt.Errorf("kubeproxy metrics: relayed bytes: %w", err)
 	}
 	if m.sessionsActive, err = meter.Int64ObservableGauge("inari.kubeproxy.tunnel.sessions.active",
-		metric.WithDescription("Current kubeproxy tunnel sessions independent of session lifecycle events.")); err != nil {
+		metric.WithDescription("Current kubeproxy tunnel sessions independent of session lifecycle events."),
+		metric.WithUnit("1")); err != nil {
 		return nil, fmt.Errorf("kubeproxy metrics: active sessions: %w", err)
 	}
 	if m.sessionEvents, err = meter.Int64Counter("inari.kubeproxy.tunnel.session.events",
@@ -115,8 +117,9 @@ func (m *Metrics) Close() error {
 type connectObservationKey struct{}
 
 type connectObservation struct {
-	mu  sync.Mutex
-	err error
+	mu           sync.Mutex
+	err          error
+	proxyOutcome *requestOutcome
 }
 
 func (o *connectObservation) set(err error) {
@@ -129,6 +132,21 @@ func (o *connectObservation) outcome() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.err
+}
+
+func (o *connectObservation) setProxyOutcome(outcome requestOutcome) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.proxyOutcome = &outcome
+}
+
+func (o *connectObservation) terminalProxyOutcome() (requestOutcome, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.proxyOutcome == nil {
+		return requestOutcome{}, false
+	}
+	return *o.proxyOutcome, true
 }
 
 // connectResultInterceptor captures the terminal typed outcome. The outer HTTP
@@ -188,6 +206,9 @@ func classifyKubeproxyOutcome(status int, observation *connectObservation, ctxEr
 		return requestOutcome{result: "error", errorType: "deadline_exceeded"}
 	}
 	if observation != nil {
+		if outcome, ok := observation.terminalProxyOutcome(); ok {
+			return outcome
+		}
 		if outcome, ok := outcomeFromKubeproxyConnectError(observation.outcome()); ok {
 			return outcome
 		}
@@ -274,6 +295,21 @@ func kubeproxyConnectionOutcome(reason string) (string, string) {
 	default:
 		return "error", "other"
 	}
+}
+
+func kubeproxyTerminalRequestOutcome(reason string) (requestOutcome, bool) {
+	result, normalizedReason := kubeproxyConnectionOutcome(reason)
+	if result != "error" {
+		return requestOutcome{}, false
+	}
+	errorType := "other"
+	switch normalizedReason {
+	case "max_lifetime":
+		errorType = "deadline_exceeded"
+	case "shutdown", "recv_error", "send_error":
+		errorType = "unavailable"
+	}
+	return requestOutcome{result: "error", errorType: errorType}, true
 }
 
 func kubeproxyOpenFailureReason(ctx context.Context, conn *proxyConn, err error) string {

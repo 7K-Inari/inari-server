@@ -18,6 +18,8 @@ import (
 	io_prometheus_client "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/7K-Inari/inari-server/internal/authn"
 	controlmetrics "github.com/7K-Inari/inari-server/internal/metrics"
@@ -154,6 +156,43 @@ func TestCanonicalMetricContract(t *testing.T) {
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("canonical scrape leaked legacy/unbounded value %q", forbidden)
+		}
+	}
+}
+
+func TestActiveGaugeCanonicalOTelUnits(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	telemetry, err := newMetrics(provider.Meter("unit-test"), NewSessionRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = telemetry.Close()
+		_ = provider.Shutdown(context.Background())
+	})
+	var resource metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &resource); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		"inari.kubeproxy.connections.active":     false,
+		"inari.kubeproxy.tunnel.sessions.active": false,
+	}
+	for _, scope := range resource.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			if _, ok := want[metric.Name]; !ok {
+				continue
+			}
+			want[metric.Name] = true
+			if metric.Unit != "1" {
+				t.Errorf("%s unit = %q, want %q", metric.Name, metric.Unit, "1")
+			}
+		}
+	}
+	for name, found := range want {
+		if !found {
+			t.Errorf("active gauge %s was not collected", name)
 		}
 	}
 }
@@ -469,6 +508,67 @@ func TestProxyOpenFailureAndNoTunnelUseBoundedOutcomes(t *testing.T) {
 			t.Errorf("no-tunnel request fabricated an open latency: %+v", family.Metric)
 		}
 	})
+}
+
+func TestProxyMaxLifetimeRequestOutcomeIsError(t *testing.T) {
+	handler, telemetry, sessions := newKubeproxyTelemetry(t)
+	var session *Session
+	session = newSession(context.Background(), "c1", func(msg *tunnelv2.TunnelMessage) error {
+		if msg.GetOpen() != nil {
+			session.mux.route(&tunnelv2.TunnelMessage{
+				ConnectionId: msg.GetConnectionId(),
+				Payload: &tunnelv2.TunnelMessage_OpenResult{OpenResult: &tunnelv2.TunnelOpenResult{
+					Status: http.StatusOK,
+				}},
+			})
+		}
+		return nil
+	}, 0)
+	sessions.Register(session)
+	proxy := NewProxyHandler(ProxyConfig{
+		Flags: StaticFlagEvaluator{Enabled: true},
+		Validator: stubValidator{id: &authn.Identity{
+			Subject: "user-1", Organizations: []string{"acme"},
+		}},
+		Authz: allowAllChecker{}, Sessions: sessions, Metrics: telemetry,
+		OpenTimeout: time.Second, MaxLifetime: 25 * time.Millisecond,
+	})
+	proxy.orgIDs.Store("acme", "org-acme")
+	router, err := NewServer(ServerConfig{
+		Proxy: proxy, Flags: StaticFlagEvaluator{Enabled: true}, Sessions: sessions,
+		AgentAuth: stubValidator{}, Metrics: telemetry,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet,
+		"/api/v1/tenants/acme/clusters/c1/proxy/api/v1/namespaces", nil)
+	request.Header.Set("Authorization", "Bearer good")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want a committed 200 before max-lifetime expiry", recorder.Code)
+	}
+
+	families := scrapeKubeproxyFamilies(t, handler)
+	requests := families["inari_kubeproxy_request_duration_seconds"]
+	if got := kubeproxyHistogramCount(t, requests, map[string]string{
+		"result": "error", "error_type": "deadline_exceeded",
+	}); got != 1 {
+		t.Errorf("max-lifetime request error observations = %d, want 1", got)
+	}
+	for _, metric := range requests.Metric {
+		for _, label := range metric.Label {
+			if label.GetName() == "result" && label.GetValue() == "success" {
+				t.Errorf("max-lifetime reset produced a successful request sample: %+v", metric)
+			}
+		}
+	}
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_connection_events_total"], map[string]string{
+		"event": "close", "result": "error", "reason": "max_lifetime",
+	}); got != 1 {
+		t.Errorf("max-lifetime close events = %v, want 1", got)
+	}
 }
 
 func TestCurrentStateUsesLiveRegistriesNotLifecycleEvents(t *testing.T) {

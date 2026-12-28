@@ -199,6 +199,13 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		result, normalizedReason := kubeproxyConnectionOutcome(eventReason)
 		h.cfg.Metrics.recordConnectionEvent(context.Background(), "close", result, normalizedReason)
+		if openObserved && openFailure == "" {
+			if outcome, failed := kubeproxyTerminalRequestOutcome(reason); failed {
+				if observation, _ := ctx.Value(connectObservationKey{}).(*connectObservation); observation != nil {
+					observation.setProxyOutcome(outcome)
+				}
+			}
+		}
 	}()
 
 	open := &tunnelv2.TunnelMessage{

@@ -1,11 +1,15 @@
 package agentfleet
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	io_prometheus_client "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
@@ -69,17 +73,24 @@ type KubeproxyMetricEvidence struct {
 	Recovery                   *KubeproxyRecoveryEvidence          `json:"recovery,omitempty"`
 }
 
-func NewKubeproxyRecoveryEvidence(status string, rtoSeconds *float64, reason string) (KubeproxyRecoveryEvidence, error) {
+func NewKubeproxyRecoveryEvidence(status string, disruptedAt, restoredAt *time.Time, reason string) (KubeproxyRecoveryEvidence, error) {
 	evidence := KubeproxyRecoveryEvidence{Status: status, Reason: strings.TrimSpace(reason)}
 	switch status {
 	case KubeproxyExecuted:
-		if rtoSeconds == nil || math.IsNaN(*rtoSeconds) || math.IsInf(*rtoSeconds, 0) || *rtoSeconds < 0 {
+		if disruptedAt == nil || restoredAt == nil || disruptedAt.IsZero() || restoredAt.IsZero() {
+			return KubeproxyRecoveryEvidence{}, errors.New("agentfleet: executed kubeproxy recovery requires real disruption and restoration timestamps")
+		}
+		if restoredAt.Before(*disruptedAt) {
+			return KubeproxyRecoveryEvidence{}, errors.New("agentfleet: kubeproxy restoration timestamp precedes disruption")
+		}
+		rtoSeconds := restoredAt.Sub(*disruptedAt).Seconds()
+		if math.IsNaN(rtoSeconds) || math.IsInf(rtoSeconds, 0) || rtoSeconds < 0 {
 			return KubeproxyRecoveryEvidence{}, errors.New("agentfleet: executed kubeproxy recovery requires a finite non-negative RTO")
 		}
-		evidence.RTOSeconds = rtoSeconds
+		evidence.RTOSeconds = &rtoSeconds
 	case KubeproxyNotRun:
-		if rtoSeconds != nil {
-			return KubeproxyRecoveryEvidence{}, errors.New("agentfleet: NOT_RUN kubeproxy recovery cannot contain an RTO")
+		if disruptedAt != nil || restoredAt != nil {
+			return KubeproxyRecoveryEvidence{}, errors.New("agentfleet: NOT_RUN kubeproxy recovery cannot contain recovery timestamps or an RTO")
 		}
 		if evidence.Reason == "" {
 			return KubeproxyRecoveryEvidence{}, errors.New("agentfleet: NOT_RUN kubeproxy recovery requires a reason")
@@ -171,6 +182,30 @@ func kubeproxySeries(family *io_prometheus_client.MetricFamily) int {
 	return series
 }
 
+func scrapeKubeproxyMetricEvidence(ctx context.Context, endpoint string) (*KubeproxyMetricEvidence, error) {
+	parsed, err := url.ParseRequestURI(endpoint)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, errors.New("agentfleet: kubeproxy metrics URL must be an absolute HTTP(S) URL")
+	}
+	if parsed.User != nil || parsed.Path != "/metrics" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, errors.New("agentfleet: kubeproxy metrics URL must be exactly the private /metrics endpoint without credentials or query")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("agentfleet: scrape private kubeproxy metrics: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("agentfleet: private kubeproxy metrics scrape returned HTTP %d", resp.StatusCode)
+	}
+	return parseKubeproxyMetricScrape(io.LimitReader(resp.Body, 4<<20))
+}
+
 func parseKubeproxyMetricScrape(body io.Reader) (*KubeproxyMetricEvidence, error) {
 	parser := expfmt.NewTextParser(model.LegacyValidation)
 	families, err := parser.TextToMetricFamilies(body)
@@ -183,6 +218,9 @@ func parseKubeproxyMetricScrape(body io.Reader) (*KubeproxyMetricEvidence, error
 		ConnectionEvents: map[string]float64{}, RelayedBytes: map[string]float64{},
 		SessionEvents: map[string]float64{}, HeartbeatFailures: map[string]float64{},
 		Series: KubeproxySeriesBudget{RuntimeReserve: KubeproxyRuntimeReserve, Limit: KubeproxySeriesLimit},
+		Recovery: &KubeproxyRecoveryEvidence{
+			Status: KubeproxyNotRun, Reason: "recovery disruption/restoration timestamps were not supplied",
+		},
 	}
 	for name, family := range families {
 		series := kubeproxySeries(family)

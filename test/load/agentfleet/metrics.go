@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -253,6 +254,45 @@ func (o *Orchestrator) collectPrometheusEvidence(ctx context.Context, scenario s
 				errs = append(errs, fmt.Errorf("agentfleet: global session metric max %v does not match DB count %d", comparison.MetricMax, count))
 			}
 		}
+	}
+	if err := o.collectKubeproxyEvidence(ctx, scenario, result); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (o *Orchestrator) collectKubeproxyEvidence(ctx context.Context, scenario string, result *ScenarioResult) error {
+	endpoint := strings.TrimSpace(os.Getenv("AGENTFLEET_KUBEPROXY_METRICS_URL"))
+	if endpoint == "" {
+		return nil
+	}
+	if result.ServiceMetricEvidence == nil {
+		result.ServiceMetricEvidence = &ServiceMetricEvidence{}
+	}
+	if result.ServiceMetricEvidence.Queries == nil {
+		result.ServiceMetricEvidence.Queries = map[string][]ServiceMetricSample{}
+	}
+	var errs []error
+	evidence, err := scrapeKubeproxyMetricEvidence(ctx, endpoint)
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		result.ServiceMetricEvidence.Kubeproxy = evidence
+	}
+	for _, item := range canonicalKubeproxyQueries {
+		raw, err := o.opts.Prometheus.Query(ctx, item.expression)
+		var samples []ServiceMetricSample
+		if err == nil {
+			samples, err = prometheusVectorAllowEmpty(raw)
+		}
+		if err == nil {
+			err = o.recordEvidence(result, scenario, "prometheus-"+item.id, PrometheusQueryEvidence{Query: item.expression, Data: raw})
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("agentfleet: Prometheus %s: %w", item.id, err))
+			continue
+		}
+		result.ServiceMetricEvidence.Queries[item.id] = samples
 	}
 	return errors.Join(errs...)
 }

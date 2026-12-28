@@ -16,6 +16,7 @@ import (
 	promclient "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	io_prometheus_client "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -143,6 +144,36 @@ func catalogViews() []sdkmetric.View {
 	return views
 }
 
+// canonicalPrometheusGatherer preserves the catalog's explicit gauge names.
+// The Prometheus translator appends _ratio to gauges whose OTel unit is "1";
+// that suffix is correct for ratios but not for these current-state counts.
+// Rename only those two families at the Prometheus boundary. The SDK instruments
+// retain unit "1", so OTLP exports are unaffected and no aliases are emitted.
+type canonicalPrometheusGatherer struct {
+	promclient.Gatherer
+}
+
+var canonicalPrometheusGaugeNames = map[string]string{
+	"inari_kubeproxy_connections_active_ratio":     "inari_kubeproxy_connections_active",
+	"inari_kubeproxy_tunnel_sessions_active_ratio": "inari_kubeproxy_tunnel_sessions_active",
+}
+
+func (g canonicalPrometheusGatherer) Gather() ([]*io_prometheus_client.MetricFamily, error) {
+	families, err := g.Gatherer.Gather()
+	for i, family := range families {
+		canonicalName, ok := canonicalPrometheusGaugeNames[family.GetName()]
+		if !ok {
+			continue
+		}
+		familyCopy := &io_prometheus_client.MetricFamily{
+			Name: &canonicalName, Help: family.Help, Type: family.Type,
+			Metric: family.Metric, Unit: family.Unit,
+		}
+		families[i] = familyCopy
+	}
+	return families, err
+}
+
 // New builds service-owned readers on an isolated Prometheus registry and
 // installs the MeterProvider globally. With no explicit config, standard OTel
 // and existing Inari deployment environment variables supply resource identity.
@@ -231,7 +262,7 @@ func New(configs ...Config) (http.Handler, func(context.Context) error, error) {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.Handle("GET /metrics", promhttp.HandlerFor(canonicalPrometheusGatherer{Gatherer: reg}, promhttp.HandlerOpts{}))
 	shutdown := func(ctx context.Context) error {
 		if sessionCallback != nil {
 			if err := sessionCallback.Unregister(); err != nil {

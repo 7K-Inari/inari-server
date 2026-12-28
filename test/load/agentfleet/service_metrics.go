@@ -23,6 +23,7 @@ type ServiceMetricSample struct {
 type ServiceMetricEvidence struct {
 	Queries          map[string][]ServiceMetricSample `json:"queries,omitempty"`
 	GlobalComparison *GlobalSessionComparison         `json:"globalComparison,omitempty"`
+	Kubeproxy        *KubeproxyMetricEvidence         `json:"kubeproxy,omitempty"`
 }
 
 type GlobalSessionComparison struct {

@@ -29,7 +29,16 @@ require read-back within 30s. Only fresh 2xx creates add
 
 **kubeproxy/tunnel throughput is intentionally NOT covered** (W7 D4):
 kubeproxy is disabled on the e2e env (`kubeproxy.enabled: false`) and the
-tunnel chain stays docker-only (`inari-tests/scripts/e2e/kubectl/kubectl-tunnel.sh`).
+tunnel chain stays docker-only (`inari-tests/manual/kubectl-tunnel.sh`).
+The service-owned private `:9090/metrics` listener is reachable on that
+harness's existing network without any public route. Native consumers in
+`test/load/agentfleet/kubeproxy_metrics.go` validate its eight canonical
+families, bounded labels/buckets, successful bytes, current state, heartbeat
+failures, and actual series budget. They also retain the three canonical
+measurement-only queries and validate self-healing RTO evidence. These helpers
+do not activate a load scenario or change any recovery verdict: a live tunnel
+run or restart/RTO measurement is `NOT_RUN` with a reason unless it was genuinely
+executed under existing authorization.
 
 **Login-storm safety:** the e2e realm must keep Keycloak brute-force
 detection OFF (the KC default — realm-inari.json carries no securityDefenses

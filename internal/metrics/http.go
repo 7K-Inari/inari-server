@@ -19,6 +19,7 @@ var (
 	httpActiveRequests  metric.Int64UpDownCounter
 )
 
+// initializeHTTPInstruments requires instrumentsMu to be held for writing.
 func initializeHTTPInstruments() {
 	httpRequestDuration, _ = meter.Float64Histogram("http.server.request.duration",
 		metric.WithDescription("Server-observed HTTP request duration with normalized route and central result taxonomy."),
@@ -161,12 +162,19 @@ func HTTPMiddleware(routes chi.Routes) func(http.Handler) http.Handler {
 				attribute.String("http.request.method", method),
 				attribute.String("http.route", route),
 			)
-			httpActiveRequests.Add(r.Context(), 1, activeAttrs)
+			// Bind the request to one generation without locking application work.
+			instrumentsMu.RLock()
+			requestDuration := httpRequestDuration
+			activeRequests := httpActiveRequests
+			activeRequests.Add(r.Context(), 1, activeAttrs)
+			instrumentsMu.RUnlock()
 			observation := &connectObservation{}
 			r = r.WithContext(context.WithValue(r.Context(), connectObservationKey{}, observation))
 			ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 			defer func() {
-				httpActiveRequests.Add(r.Context(), -1, activeAttrs)
+				instrumentsMu.RLock()
+				defer instrumentsMu.RUnlock()
+				activeRequests.Add(r.Context(), -1, activeAttrs)
 				status := ww.Status()
 				if status == 0 {
 					status = http.StatusOK
@@ -181,7 +189,7 @@ func HTTPMiddleware(routes chi.Routes) func(http.Handler) http.Handler {
 				if value, ok := normalizeHTTPStatus(status); ok {
 					attrs = append(attrs, attribute.String("http.response.status_code", value))
 				}
-				httpRequestDuration.Record(r.Context(), time.Since(started).Seconds(), metric.WithAttributes(attrs...))
+				requestDuration.Record(r.Context(), time.Since(started).Seconds(), metric.WithAttributes(attrs...))
 			}()
 			next.ServeHTTP(ww, r)
 		})

@@ -227,8 +227,10 @@ func TestHandlerResourceIdentityOnEveryCustomSeriesQA(t *testing.T) {
 	RecordCacheOp(ctx, CachePEP, "memory", OpGet, ResultHit)
 	AgentGatewayMetrics{}.Registration(ctx, "register", time.Millisecond, nil)
 	(&PoolMetrics{}).RecordPoolStats(ctx, db.PoolStats{Component: db.ComponentServer, AcquireCount: 1})
+	instrumentsMu.RLock()
 	httpRequestDuration.Record(ctx, time.Millisecond.Seconds())
 	httpActiveRequests.Add(ctx, 1)
+	instrumentsMu.RUnlock()
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))

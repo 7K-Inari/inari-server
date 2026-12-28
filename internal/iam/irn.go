@@ -123,7 +123,7 @@ func (r IRN) ResourceRef(orgID string) (authz.ResourceRef, error) {
 	if err := r.ValidateForOrg(orgID); err != nil {
 		return authz.ResourceRef{}, err
 	}
-	ref := authz.ResourceRef{OrgID: orgID, Kind: r.ResourceType, ID: r.ResourceID}
+	ref := authz.ResourceRef{OrgID: authz.OrgID(orgID), Kind: r.ResourceType, ID: r.ResourceID}
 	if _, err := ref.OpenFGAObject(); err != nil {
 		return authz.ResourceRef{}, &ValidationError{Field: "resources", Code: "invalid_irn", Message: err.Error()}
 	}

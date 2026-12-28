@@ -16,6 +16,7 @@ import (
 	promclient "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	io_prometheus_client "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -55,8 +56,6 @@ var (
 	cacheInvalidations metric.Int64Counter
 	fgaChecks          metric.Int64Counter
 	fgaCheckDuration   metric.Float64Histogram
-	kubeproxyConns     metric.Int64Counter
-	kubeproxySessions  metric.Int64UpDownCounter
 )
 
 func initializeInstruments() {
@@ -70,10 +69,6 @@ func initializeInstruments() {
 	fgaCheckDuration, _ = meter.Float64Histogram("inari.fga.check.duration",
 		metric.WithDescription("OpenFGA Check latency in seconds (uncached calls measure the FGA round trip)."),
 		metric.WithUnit("s"))
-	kubeproxyConns, _ = meter.Int64Counter("inari.kubeproxy.connections",
-		metric.WithDescription("Proxied kubectl connections by result (open, close, byte_cap_exceeded, no_tunnel)."))
-	kubeproxySessions, _ = meter.Int64UpDownCounter("inari.kubeproxy.tunnel_sessions",
-		metric.WithDescription("Live tunnel-agent sessions by event (register, unregister)."))
 	initializeRuntimeInstruments()
 	initializeHTTPInstruments()
 }
@@ -118,6 +113,7 @@ var (
 	commandACKBuckets    = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}
 	eventDeliveryBuckets = []float64{0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 30, 60, 300}
 	syncBuckets          = []float64{0.5, 1, 5, 10, 30, 60, 120, 180, 300, 600}
+	kubeproxyOpenBuckets = []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30}
 	batchSizeBuckets     = []float64{1, 2, 5, 10, 25, 64, 128, 256}
 )
 
@@ -134,7 +130,8 @@ func catalogViews() []sdkmetric.View {
 		names      []string
 		boundaries []float64
 	}{
-		{names: []string{"http.server.request.duration", "inari.fga.check.duration", "inari.agent.session.renewal.duration", "inari.capability.operation.duration"}, boundaries: apiHTTPBuckets},
+		{names: []string{"http.server.request.duration", "inari.fga.check.duration", "inari.agent.session.renewal.duration", "inari.capability.operation.duration", "inari.kubeproxy.request.duration"}, boundaries: apiHTTPBuckets},
+		{names: []string{"inari.kubeproxy.connection.open.duration"}, boundaries: kubeproxyOpenBuckets},
 		{names: []string{"inari.agent.command.duration", "inari.agent.command.roundtrip.duration"}, boundaries: commandACKBuckets},
 		{names: []string{"inari.outbox.delivery.duration", "inari.authz.reconciliation.duration", "inari.agent.session.ownership.convergence.duration"}, boundaries: eventDeliveryBuckets},
 		{names: []string{"inari.authz.rebuild.duration", "inari.agent.registration.duration", "inari.agent.stream.establish.duration", "inari.agent.sync.duration"}, boundaries: syncBuckets},
@@ -145,6 +142,36 @@ func catalogViews() []sdkmetric.View {
 		}
 	}
 	return views
+}
+
+// canonicalPrometheusGatherer preserves the catalog's explicit gauge names.
+// The Prometheus translator appends _ratio to gauges whose OTel unit is "1";
+// that suffix is correct for ratios but not for these current-state counts.
+// Rename only those two families at the Prometheus boundary. The SDK instruments
+// retain unit "1", so OTLP exports are unaffected and no aliases are emitted.
+type canonicalPrometheusGatherer struct {
+	promclient.Gatherer
+}
+
+var canonicalPrometheusGaugeNames = map[string]string{
+	"inari_kubeproxy_connections_active_ratio":     "inari_kubeproxy_connections_active",
+	"inari_kubeproxy_tunnel_sessions_active_ratio": "inari_kubeproxy_tunnel_sessions_active",
+}
+
+func (g canonicalPrometheusGatherer) Gather() ([]*io_prometheus_client.MetricFamily, error) {
+	families, err := g.Gatherer.Gather()
+	for i, family := range families {
+		canonicalName, ok := canonicalPrometheusGaugeNames[family.GetName()]
+		if !ok {
+			continue
+		}
+		familyCopy := &io_prometheus_client.MetricFamily{
+			Name: &canonicalName, Help: family.Help, Type: family.Type,
+			Metric: family.Metric, Unit: family.Unit,
+		}
+		families[i] = familyCopy
+	}
+	return families, err
 }
 
 // New builds service-owned readers on an isolated Prometheus registry and
@@ -235,7 +262,7 @@ func New(configs ...Config) (http.Handler, func(context.Context) error, error) {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.Handle("GET /metrics", promhttp.HandlerFor(canonicalPrometheusGatherer{Gatherer: reg}, promhttp.HandlerOpts{}))
 	shutdown := func(ctx context.Context) error {
 		if sessionCallback != nil {
 			if err := sessionCallback.Unregister(); err != nil {
@@ -275,28 +302,4 @@ func ObserveFGACheck(ctx context.Context, d time.Duration, result string, cached
 	)
 	fgaChecks.Add(ctx, 1, attrs)
 	fgaCheckDuration.Record(ctx, d.Seconds(), attrs)
-}
-
-// Kubeproxy connection result label values (plan §7.2).
-const (
-	KubeproxyOpen              = "open"
-	KubeproxyClose             = "close"
-	KubeproxyByteCapExceeded   = "byte_cap_exceeded"
-	KubeproxyNoTunnel          = "no_tunnel"
-	KubeproxySessionRegister   = "register"
-	KubeproxySessionUnregister = "unregister"
-)
-
-// RecordKubeproxyConn counts one proxied kubectl connection event.
-func RecordKubeproxyConn(ctx context.Context, result string) {
-	kubeproxyConns.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
-}
-
-// RecordKubeproxySession tracks the live tunnel-session count.
-func RecordKubeproxySession(ctx context.Context, event string) {
-	var v int64 = 1
-	if event != KubeproxySessionRegister {
-		v = -1
-	}
-	kubeproxySessions.Add(ctx, v, metric.WithAttributes(attribute.String("event", event)))
 }

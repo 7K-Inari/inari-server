@@ -12,6 +12,7 @@ import (
 )
 
 func TestCollectPrometheusEvidenceRetainsEveryRequiredQuery(t *testing.T) {
+	t.Setenv("AGENTFLEET_KUBEPROXY_METRICS_URL", "")
 	var queries []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		queries = append(queries, r.URL.Query().Get("query"))
@@ -30,6 +31,9 @@ func TestCollectPrometheusEvidenceRetainsEveryRequiredQuery(t *testing.T) {
 	}
 	if result.Metrics.OpenFGACheckP99MS != 250 || result.Metrics.OpenFGAListP99MS != 250 || len(o.artifacts) < 6 {
 		t.Fatalf("Prometheus metrics/artifacts = %+v/%d", result.Metrics, len(o.artifacts))
+	}
+	if result.ServiceMetricEvidence.Kubeproxy != nil {
+		t.Fatal("unconfigured kubeproxy evidence was fabricated")
 	}
 	for _, query := range []string{
 		`max(inari_agent_sessions_active{service_name="inari-server"})`,
@@ -71,7 +75,72 @@ func TestCollectPrometheusEvidenceRetainsEveryRequiredQuery(t *testing.T) {
 	}
 }
 
+func TestCollectPrometheusEvidenceAssignsKubeproxyScrapeAndQueries(t *testing.T) {
+	var queries []string
+	prometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("query"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"status":"success","data":{"result":[{"value":[1,"0.25"]}]}}`)
+	}))
+	defer prometheus.Close()
+	scrapes := 0
+	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/metrics" {
+			t.Errorf("kubeproxy scrape = %s %s, want GET /metrics", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		scrapes++
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = fmt.Fprint(w, validKubeproxyScrape())
+	}))
+	defer metrics.Close()
+	t.Setenv("AGENTFLEET_KUBEPROXY_METRICS_URL", metrics.URL+"/metrics")
+	o := &Orchestrator{
+		opts:      LiveOptions{Prometheus: &PrometheusClient{Endpoint: prometheus.URL}},
+		evidence:  EvidenceStore{ArtifactRoot: t.TempDir(), RunID: "e2e-run-load", ExternalBase: "s3://evidence/agentfleet"},
+		artifacts: map[string]ArtifactReference{},
+	}
+	result := ScenarioResult{ID: "S2"}
+	if err := o.collectPrometheusEvidence(context.Background(), "S2", &result); err != nil {
+		t.Fatal(err)
+	}
+	if scrapes != 1 {
+		t.Fatalf("private kubeproxy scrapes = %d, want 1", scrapes)
+	}
+	evidence := result.ServiceMetricEvidence.Kubeproxy
+	if evidence == nil || evidence.Status != KubeproxyExecuted || evidence.Evaluation != KubeproxyMeasurementOnly {
+		t.Fatalf("assigned kubeproxy evidence = %+v", evidence)
+	}
+	if evidence.RequestObservations != 1 || evidence.OpenObservations != 1 || evidence.RelayedBytes["upstream"] != 128 {
+		t.Fatalf("kubeproxy scrape observations = %+v", evidence)
+	}
+	if evidence.Recovery == nil || evidence.Recovery.Status != KubeproxyNotRun || evidence.Recovery.RTOSeconds != nil {
+		t.Fatalf("scrape-only recovery = %+v, want NOT_RUN", evidence.Recovery)
+	}
+	for _, query := range canonicalKubeproxyQueries {
+		samples, ok := result.ServiceMetricEvidence.Queries[query.id]
+		if !ok || len(samples) != 1 || samples[0].Value != 0.25 {
+			t.Errorf("kubeproxy query %s samples = %+v, present=%v", query.id, samples, ok)
+		}
+		if _, ok := o.artifacts["S2/prometheus-"+query.id]; !ok {
+			t.Errorf("kubeproxy query artifact %s is missing", query.id)
+		}
+		found := false
+		for _, expression := range queries {
+			if expression == query.expression {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("canonical kubeproxy query %s was not requested", query.id)
+		}
+	}
+}
+
 func TestCollectPrometheusEvidenceRetainsEmptyOptionalEvidence(t *testing.T) {
+	t.Setenv("AGENTFLEET_KUBEPROXY_METRICS_URL", "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query().Get("query")
 		w.Header().Set("Content-Type", "application/json")

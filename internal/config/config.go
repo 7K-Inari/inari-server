@@ -369,12 +369,15 @@ type Config struct {
 // (separate from Config: kubeproxy shares Postgres/OpenFGA/OIDC but has no
 // NATS, Keycloak-admin, or module wiring of its own).
 type KubeproxyConfig struct {
-	ListenAddr    string
-	LogLevel      string
-	LogFormat     string
-	DatabaseURL   string
-	DatabasePool  db.PoolConfig
-	OIDCIssuerURL string
+	ListenAddr            string
+	MetricsAddr           string
+	DeploymentEnvironment string
+	OTLPMetricsEnabled    bool
+	LogLevel              string
+	LogFormat             string
+	DatabaseURL           string
+	DatabasePool          db.PoolConfig
+	OIDCIssuerURL         string
 	// UserAudience is the audience pinned on user kubectl tokens
 	// (kubelogin, per-tenant org-<slug>-kubectl clients).
 	UserAudience     string
@@ -407,6 +410,9 @@ type KubeproxyConfig struct {
 func LoadKubeproxy() (*KubeproxyConfig, error) {
 	c := &KubeproxyConfig{
 		ListenAddr:            env("INARI_KUBEPROXY_LISTEN_ADDR", ":8090"),
+		MetricsAddr:           env("INARI_METRICS_ADDR", ":9090"),
+		DeploymentEnvironment: env("INARI_DEPLOYMENT_ENVIRONMENT", env("INARI_DEPLOYMENT_PROFILE", "development")),
+		OTLPMetricsEnabled:    os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "",
 		LogLevel:              env("INARI_LOG_LEVEL", "info"),
 		LogFormat:             env("INARI_LOG_FORMAT", "json"),
 		DatabaseURL:           env("INARI_DATABASE_URL", "postgres://inari:inari@localhost:5432/inari?sslmode=disable"),
@@ -440,6 +446,17 @@ func LoadKubeproxy() (*KubeproxyConfig, error) {
 	}
 	if c.CacheFlagsTTL <= 0 {
 		return nil, fmt.Errorf("config: INARI_CACHE_FLAGS_TTL must be positive, got %s", c.CacheFlagsTTL)
+	}
+	if strings.TrimSpace(c.MetricsAddr) == "" {
+		return nil, fmt.Errorf("config: INARI_METRICS_ADDR must not be empty")
+	}
+	if c.MetricsAddr == c.ListenAddr {
+		return nil, fmt.Errorf("config: INARI_METRICS_ADDR must differ from INARI_KUBEPROXY_LISTEN_ADDR")
+	}
+	switch c.DeploymentEnvironment {
+	case "ci", "e2e", "development", "staging", "production":
+	default:
+		return nil, fmt.Errorf("config: INARI_DEPLOYMENT_ENVIRONMENT must be ci, e2e, development, staging, or production, got %q", c.DeploymentEnvironment)
 	}
 	if err := c.DatabasePool.Validate(); err != nil {
 		return nil, fmt.Errorf("config: kubeproxy pool: %w", err)

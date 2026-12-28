@@ -18,7 +18,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/metrics"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -29,6 +28,11 @@ const MaxTunnelFrame = 32 << 10
 const (
 	DefaultOpenResultTimeout = 30 * time.Second
 	DefaultMaxTunnelLifetime = 60 * time.Minute
+)
+
+var (
+	errTunnelOpenTimeout    = errors.New("tunnel open timed out")
+	errProxyRequestCanceled = errors.New("request cancelled")
 )
 
 // Checker is the narrow FGA seam the proxy needs (satisfied by
@@ -47,6 +51,7 @@ type ProxyConfig struct {
 	Audit       *audit.Store
 	MaxLifetime time.Duration // per-conn re-auth bound (plan §7 risk 4)
 	OpenTimeout time.Duration
+	Metrics     *Metrics // nil disables kubeproxy observations in isolated tests
 }
 
 // ProxyHandler terminates user kubectl requests and tunnels them over the
@@ -114,7 +119,7 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sess := h.cfg.Sessions.Get(clusterID)
 	if sess == nil {
-		metrics.RecordKubeproxyConn(ctx, metrics.KubeproxyNoTunnel)
+		h.cfg.Metrics.recordConnectionEvent(ctx, "no_tunnel", "error", "no_tunnel")
 		http.Error(w, `{"error":"tunnel unavailable: no tunnel agent is connected for this cluster — upgrade the inari-agent chart to a version with kubectl tunnel support"}`,
 			http.StatusServiceUnavailable)
 		return
@@ -161,9 +166,18 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"audit unavailable"}`, http.StatusInternalServerError)
 		return
 	}
-	metrics.RecordKubeproxyConn(ctx, metrics.KubeproxyOpen)
 	start := time.Now()
+	openStarted := start
+	openObserved := false
+	openFailure := ""
 	defer func() {
+		if !openObserved {
+			if openFailure == "" {
+				openFailure = "other"
+			}
+			h.cfg.Metrics.observeOpen(context.Background(), "error", openFailure, time.Since(openStarted))
+			h.cfg.Metrics.recordConnectionEvent(context.Background(), "open", "error", openFailure)
+		}
 		reason := conn.CloseReason()
 		if reason == "" {
 			reason = CloseReasonDone
@@ -179,7 +193,19 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			slog.Error("kubeproxy: audit close failed", "cluster", clusterID, "error", err)
 		}
-		metrics.RecordKubeproxyConn(context.Background(), metrics.KubeproxyClose)
+		eventReason := reason
+		if openFailure != "" {
+			eventReason = openFailure
+		}
+		result, normalizedReason := kubeproxyConnectionOutcome(eventReason)
+		h.cfg.Metrics.recordConnectionEvent(context.Background(), "close", result, normalizedReason)
+		if openObserved && openFailure == "" {
+			if outcome, failed := kubeproxyTerminalRequestOutcome(reason); failed {
+				if observation, _ := ctx.Value(connectObservationKey{}).(*connectObservation); observation != nil {
+					observation.setProxyOutcome(outcome)
+				}
+			}
+		}
 	}()
 
 	open := &tunnelv2.TunnelMessage{
@@ -189,6 +215,10 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}},
 	}
 	if err := sess.Send(open); err != nil {
+		openFailure = "send_error"
+		h.cfg.Metrics.observeOpen(context.Background(), "error", openFailure, time.Since(openStarted))
+		h.cfg.Metrics.recordConnectionEvent(context.Background(), "open", "error", openFailure)
+		openObserved = true
 		slog.Warn("kubeproxy: tunnel send open", "cluster", clusterID, "error", err)
 		http.Error(w, `{"error":"tunnel write failed"}`, http.StatusServiceUnavailable)
 		return
@@ -201,12 +231,19 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.awaitOpenResult(ctx, conn)
 	if err != nil {
+		openFailure = kubeproxyOpenFailureReason(ctx, conn, err)
+		h.cfg.Metrics.observeOpen(context.Background(), "error", openFailure, time.Since(openStarted))
+		h.cfg.Metrics.recordConnectionEvent(context.Background(), "open", "error", openFailure)
+		openObserved = true
 		slog.Warn("kubeproxy: open result", "cluster", clusterID, "conn", connID, "error", err)
 		// Best-effort: tell the agent to drop the conn.
 		_ = sess.Send(closeMsg(conn.id, "open_failed"))
 		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
 		return
 	}
+	h.cfg.Metrics.observeOpen(context.Background(), "success", "none", time.Since(openStarted))
+	h.cfg.Metrics.recordConnectionEvent(context.Background(), "open", "success", "none")
+	openObserved = true
 
 	if result.GetStatus() == http.StatusSwitchingProtocols {
 		h.spliceUpgrade(ctx, w, r, sess, conn, result)
@@ -226,7 +263,7 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// buffered frames — flush any data already delivered first, or a
 			// close racing a buffered frame drops the tail of the response.
 			if err := drainPendingFrames(conn, func(b []byte) error {
-				_, err := w.Write(b)
+				_, err := writeDownstream(w, b, h.cfg.Metrics)
 				return err
 			}); err == nil && flusher != nil {
 				flusher.Flush()
@@ -238,7 +275,7 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if len(f.GetData()) > 0 {
-				if _, err := w.Write(f.GetData()); err != nil {
+				if _, err := writeDownstream(w, f.GetData(), h.cfg.Metrics); err != nil {
 					conn.close("client_write_failed")
 					_ = sess.Send(closeMsg(connID, "client_write_failed"))
 					return
@@ -260,6 +297,12 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // close racing a buffered data frame would otherwise drop the tail of the
 // response. Frames after the close are impossible (the agent sends close
 // last and route delivers in order), so the non-blocking drain is complete.
+func writeDownstream(w io.Writer, data []byte, telemetry *Metrics) (int, error) {
+	n, err := w.Write(data)
+	telemetry.recordRelayedBytes(context.Background(), "downstream", n)
+	return n, err
+}
+
 func drainPendingFrames(conn *proxyConn, write func([]byte) error) error {
 	for {
 		select {
@@ -285,8 +328,7 @@ func (h *ProxyHandler) pumpToAgent(ctx context.Context, sess *Session, conn *pro
 		n, err := body.Read(buf)
 		if n > 0 {
 			if !sess.mux.countIn(conn, n) {
-				conn.close(CloseReasonByteCapExceeded)
-				metrics.RecordKubeproxyConn(ctx, metrics.KubeproxyByteCapExceeded)
+				conn.byteCapExceeded(ctx, h.cfg.Metrics)
 				_ = sess.Send(closeMsg(conn.id, CloseReasonByteCapExceeded))
 				return
 			}
@@ -299,6 +341,7 @@ func (h *ProxyHandler) pumpToAgent(ctx context.Context, sess *Session, conn *pro
 			if sendErr := sess.Send(msg); sendErr != nil {
 				return
 			}
+			h.cfg.Metrics.recordRelayedBytes(context.Background(), "upstream", n)
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -327,9 +370,9 @@ func (h *ProxyHandler) awaitOpenResult(ctx context.Context, conn *proxyConn) (*t
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("request cancelled")
+			return nil, errProxyRequestCanceled
 		case <-timer.C:
-			return nil, fmt.Errorf("tunnel open timed out")
+			return nil, errTunnelOpenTimeout
 		case <-conn.closed:
 			return nil, fmt.Errorf("tunnel closed during open: %s", conn.CloseReason())
 		case msg := <-conn.fromAgent:
@@ -410,7 +453,7 @@ func (h *ProxyHandler) spliceUpgrade(ctx context.Context, w http.ResponseWriter,
 		case <-conn.closed:
 			// Same drain as the non-upgrade loop: don't drop buffered frames.
 			_ = drainPendingFrames(conn, func(b []byte) error {
-				_, err := raw.Write(b)
+				_, err := writeDownstream(raw, b, h.cfg.Metrics)
 				return err
 			})
 			return
@@ -420,7 +463,7 @@ func (h *ProxyHandler) spliceUpgrade(ctx context.Context, w http.ResponseWriter,
 				continue
 			}
 			if len(f.GetData()) > 0 {
-				if _, err := raw.Write(f.GetData()); err != nil {
+				if _, err := writeDownstream(raw, f.GetData(), h.cfg.Metrics); err != nil {
 					conn.close("client_write_failed")
 					_ = sess.Send(closeMsg(conn.id, "client_write_failed"))
 					return

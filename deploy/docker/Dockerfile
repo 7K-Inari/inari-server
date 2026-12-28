@@ -6,7 +6,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/7K-Inari/inari-server/internal/buildinfo.Version=${VERSION}" -o /out/inari-server ./cmd/inari-server
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/inari-kubeproxy ./cmd/inari-kubeproxy
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/7K-Inari/inari-server/internal/buildinfo.Version=${VERSION}" -o /out/inari-kubeproxy ./cmd/inari-kubeproxy
 
 # Kubectl gateway data plane (plan §7.2, ADR-0014). Published by this repo's
 # release pipeline (publish.yml build-kubeproxy job, same version tags as the

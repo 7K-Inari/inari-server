@@ -82,13 +82,29 @@ func (s *Session) drain() {
 // (mirrors agentgateway/session_registry.go): a reconnecting tunnel agent
 // deterministically evicts its stale predecessor.
 type SessionRegistry struct {
-	mu       sync.Mutex
-	sessions map[string]*Session
+	mu        sync.Mutex
+	sessions  map[string]*Session
+	telemetry *Metrics
 }
 
 // NewSessionRegistry builds an empty registry.
 func NewSessionRegistry() *SessionRegistry {
 	return &SessionRegistry{sessions: map[string]*Session{}}
+}
+
+func (r *SessionRegistry) attachMetrics(telemetry *Metrics) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.telemetry = telemetry
+	for _, sess := range r.sessions {
+		sess.mux.telemetry = telemetry
+	}
+}
+
+func (r *SessionRegistry) len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.sessions)
 }
 
 // Register records sess as the live session for its cluster, evicting any
@@ -101,6 +117,7 @@ func (r *SessionRegistry) Register(sess *Session) (evicted *Session) {
 			"cluster", sess.clusterID, "evicted_session", old.id, "new_session", sess.id)
 		evicted = old
 	}
+	sess.mux.telemetry = r.telemetry
 	r.sessions[sess.clusterID] = sess
 	if evicted != nil {
 		// Close outside the lock path is unnecessary (close never blocks on

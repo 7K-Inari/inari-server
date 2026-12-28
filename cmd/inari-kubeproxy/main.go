@@ -14,12 +14,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/open-feature/go-sdk/openfeature"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/buildinfo"
 	"github.com/7K-Inari/inari-server/internal/cache"
 	"github.com/7K-Inari/inari-server/internal/config"
 	"github.com/7K-Inari/inari-server/internal/db"
@@ -82,11 +85,44 @@ func run() error {
 	// Kubectl access is a sensitive fresh-check path: every request goes directly
 	// to OpenFGA so group/tuple revocation never waits for a PEP cache TTL.
 
-	metricsHandler, metricsShutdown, err := metrics.New()
+	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "inari-kubeproxy"
+	}
+	instanceID := os.Getenv("INARI_AGENT_INSTANCE_ID")
+	if instanceID == "" {
+		instanceID = hostname + "/" + uuid.NewString()
+	}
+	metricsHandler, metricsShutdown, err := metrics.New(metrics.Config{
+		ServiceName:           "inari-kubeproxy",
+		ServiceVersion:        buildinfo.Version,
+		ServiceInstanceID:     instanceID,
+		DeploymentEnvironment: cfg.DeploymentEnvironment,
+		OTLPEnabled:           cfg.OTLPMetricsEnabled,
+		RuntimeMetricsEnabled: true,
+		Logger:                log,
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = metricsShutdown(context.Background()) }()
+	sessions := kubeproxy.NewSessionRegistry()
+	var proxyMetrics *kubeproxy.Metrics
+	cleanupOnReturn := true
+	defer func() {
+		if !cleanupOnReturn {
+			return
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer cancel()
+		if proxyMetrics != nil {
+			_ = proxyMetrics.Close()
+		}
+		_ = metricsShutdown(shutdownCtx)
+	}()
+	proxyMetrics, err = kubeproxy.NewMetrics(sessions)
+	if err != nil {
+		return err
+	}
 
 	// Runtime feature flags (kill-switch v2): DB-backed OpenFeature provider
 	// (direct Postgres read — kubeproxy has no NATS); an explicitly SET
@@ -102,8 +138,6 @@ func run() error {
 		}
 		flags = featureflags.NewResolver(openfeature.NewClient(featureflags.ProviderDomain), nil)
 	}
-	sessions := kubeproxy.NewSessionRegistry()
-	hostname, _ := os.Hostname()
 
 	proxy := kubeproxy.NewProxyHandler(kubeproxy.ProxyConfig{
 		Flags:       flags,
@@ -114,17 +148,18 @@ func run() error {
 		Audit:       audit.NewStore(),
 		MaxLifetime: cfg.MaxTunnelLifetime,
 		OpenTimeout: cfg.OpenResultTimeout,
+		Metrics:     proxyMetrics,
 	})
 
 	router, err := kubeproxy.NewServer(kubeproxy.ServerConfig{
-		Proxy:          proxy,
-		Flags:          flags,
-		Sessions:       sessions,
-		Heartbeat:      kubeproxy.NewHeartbeatWriter(database.Pool, hostname),
-		AgentAuth:      agentValidator,
-		ByteCap:        cfg.ConnByteCap,
-		Ready:          database.Ping,
-		MetricsHandler: metricsHandler,
+		Proxy:     proxy,
+		Flags:     flags,
+		Sessions:  sessions,
+		Heartbeat: kubeproxy.NewHeartbeatWriter(database.Pool, hostname, proxyMetrics),
+		AgentAuth: agentValidator,
+		ByteCap:   cfg.ConnByteCap,
+		Ready:     database.Ping,
+		Metrics:   proxyMetrics,
 	})
 	if err != nil {
 		return err
@@ -144,26 +179,31 @@ func run() error {
 		// belong at the LB/Ingress layer.
 		Protocols: protocols,
 	}
+	metricsServer := &http.Server{
+		Addr:              cfg.MetricsAddr,
+		Handler:           metricsHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	// Runtime flag flips close live tunnel sessions (kill-switch v2): new
 	// connects are rejected in TunnelHandler.Connect; the watcher handles
 	// sessions that were live before the flip.
 	go kubeproxy.NewFlagWatcher(flags, sessions).Run(ctx)
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		log.Info("listening", "addr", cfg.ListenAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
+	go func() {
+		log.Info("metrics listening", "addr", cfg.MetricsAddr)
+		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
 
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-	}
-	sessions.CloseAll("shutdown")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	shutdownErr := waitForKubeproxyShutdown(ctx, srv, metricsServer, sessions, proxyMetrics, metricsShutdown, errCh, cfg.ShutdownTimeout)
+	cleanupOnReturn = false
+	return shutdownErr
 }

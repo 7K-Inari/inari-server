@@ -16,7 +16,6 @@ import (
 	"github.com/7K-Inari/inari-api/gen/go/inari/tunnel/v2/tunnelv2connect"
 
 	"github.com/7K-Inari/inari-server/internal/authn"
-	"github.com/7K-Inari/inari-server/internal/metrics"
 )
 
 // pingHeartbeatInterval throttles heartbeat refreshes on stream pings.
@@ -30,10 +29,9 @@ type ServerConfig struct {
 	Heartbeat *HeartbeatWriter // nil disables liveness writes
 	AgentAuth authn.Validator  // tunnel-agent JWTs (client-credentials, cluster_id)
 	ByteCap   int64            // per-conn byte cap; 0 = unlimited
+	Metrics   *Metrics         // nil disables kubeproxy observations in isolated tests
 	// Ready reports readiness (e.g. DB ping); nil = always ready.
 	Ready func(ctx context.Context) error
-	// MetricsHandler serves /metrics; nil = no metrics route.
-	MetricsHandler http.Handler
 }
 
 // TunnelHandler implements tunnelv2connect.TunnelServiceHandler: the
@@ -44,6 +42,7 @@ type TunnelHandler struct {
 	sessions  *SessionRegistry
 	heartbeat *HeartbeatWriter
 	byteCap   int64
+	metrics   *Metrics
 }
 
 // NewServer builds the chi router: the user proxy route plus the
@@ -51,11 +50,14 @@ type TunnelHandler struct {
 // http.Server — same pattern as cmd/inari-server).
 func NewServer(cfg ServerConfig) (http.Handler, error) {
 	r := chi.NewRouter()
+	if cfg.Metrics != nil {
+		r.Use(requestMetricsMiddleware(r, cfg.Metrics))
+	}
 
 	tunnel := &TunnelHandler{
-		flags: cfg.Flags, sessions: cfg.Sessions, heartbeat: cfg.Heartbeat, byteCap: cfg.ByteCap,
+		flags: cfg.Flags, sessions: cfg.Sessions, heartbeat: cfg.Heartbeat, byteCap: cfg.ByteCap, metrics: cfg.Metrics,
 	}
-	rpcServer := connect.NewServer(AgentAuthInterceptor(cfg.AgentAuth))
+	rpcServer := connect.NewServer(connectResultInterceptor(), AgentAuthInterceptor(cfg.AgentAuth))
 	tunnelv2connect.RegisterTunnelServiceHandler(rpcServer, tunnel)
 	// Mount on a plain ServeMux and host it under the service subtree: chi
 	// patterns ending in "/" are exact matches, which would drop connect's
@@ -81,9 +83,6 @@ func NewServer(cfg ServerConfig) (http.Handler, error) {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	if cfg.MetricsHandler != nil {
-		r.Handle("/metrics", cfg.MetricsHandler)
-	}
 	return r, nil
 }
 
@@ -107,7 +106,7 @@ func (h *TunnelHandler) Connect(ctx context.Context, stream tunnelv2connect.Tunn
 		return stream.Send(msg)
 	}, h.byteCap)
 	h.sessions.Register(sess)
-	metrics.RecordKubeproxySession(ctx, metrics.KubeproxySessionRegister)
+	h.metrics.recordSessionEvent(ctx, "register", "success")
 	if h.heartbeat != nil {
 		if err := h.heartbeat.Connected(ctx, clusterID); err != nil {
 			slog.Warn("kubeproxy: heartbeat connect write failed", "cluster", clusterID, "error", err)
@@ -121,7 +120,7 @@ func (h *TunnelHandler) Connect(ctx context.Context, stream tunnelv2connect.Tunn
 		// response writer that Session.Send uses, so an in-flight proxied
 		// send (closeMsg, open, frames) would race it (found by -race).
 		sess.drain()
-		metrics.RecordKubeproxySession(context.Background(), metrics.KubeproxySessionUnregister)
+		h.metrics.recordSessionEvent(context.Background(), "unregister", "success")
 		// Only delete the heartbeat row when no replacement session has
 		// taken over: on last-writer-wins eviction the new session already
 		// upserted its row, and deleting it would report a live tunnel as

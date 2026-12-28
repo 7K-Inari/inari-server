@@ -2,7 +2,9 @@ package kubeproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/db"
@@ -13,14 +15,40 @@ import (
 // (throttled) pings, and deletes on clean disconnect. The control plane's
 // access-info endpoint reads the row through LivenessReader.
 type HeartbeatWriter struct {
-	q        db.Querier
-	instance string
+	q         db.Querier
+	instance  string
+	telemetry *Metrics
 }
 
 // NewHeartbeatWriter builds a writer tagging rows with the kubeproxy
 // instance (hostname/pod name) holding the session.
-func NewHeartbeatWriter(q db.Querier, instance string) *HeartbeatWriter {
-	return &HeartbeatWriter{q: q, instance: instance}
+func NewHeartbeatWriter(q db.Querier, instance string, telemetry ...*Metrics) *HeartbeatWriter {
+	writer := &HeartbeatWriter{q: q, instance: instance}
+	if len(telemetry) > 0 {
+		writer.telemetry = telemetry[0]
+	}
+	return writer
+}
+
+func heartbeatFailureReason(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "session_closed"
+	default:
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return "timeout"
+		}
+		return "write_failed"
+	}
+}
+
+func (w *HeartbeatWriter) observeFailure(err error) {
+	if err != nil && w.telemetry != nil {
+		w.telemetry.recordHeartbeatFailure(context.Background(), heartbeatFailureReason(err))
+	}
 }
 
 // Connected upserts the cluster's row on tunnel-stream admission.
@@ -32,6 +60,7 @@ func (w *HeartbeatWriter) Connected(ctx context.Context, clusterID string) error
 	                 connected_at = EXCLUDED.connected_at,
 	                 last_seen_at = EXCLUDED.last_seen_at`
 	_, err := w.q.Exec(ctx, sql, clusterID, w.instance)
+	w.observeFailure(err)
 	return err
 }
 
@@ -39,6 +68,7 @@ func (w *HeartbeatWriter) Connected(ctx context.Context, clusterID string) error
 func (w *HeartbeatWriter) Seen(ctx context.Context, clusterID string) error {
 	const sql = `UPDATE cluster_tunnel_heartbeats SET last_seen_at = now() WHERE cluster_id = $1`
 	_, err := w.q.Exec(ctx, sql, clusterID)
+	w.observeFailure(err)
 	return err
 }
 
@@ -50,6 +80,7 @@ func (w *HeartbeatWriter) Seen(ctx context.Context, clusterID string) error {
 func (w *HeartbeatWriter) Disconnected(ctx context.Context, clusterID string) error {
 	const sql = `UPDATE cluster_tunnel_heartbeats SET last_seen_at = now() WHERE cluster_id = $1`
 	_, err := w.q.Exec(ctx, sql, clusterID)
+	w.observeFailure(err)
 	return err
 }
 

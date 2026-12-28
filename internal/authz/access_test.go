@@ -27,7 +27,7 @@ type semanticCheckHTTPFake struct {
 	tupleKey map[string]string
 }
 
-func newSemanticCheckTestStore(t *testing.T, release string) (*OpenFGAStore, *semanticCheckHTTPFake) {
+func newSemanticCheckTestStore(t *testing.T, release string, statuses ...int) (*OpenFGAStore, *semanticCheckHTTPFake) {
 	t.Helper()
 	fake := &semanticCheckHTTPFake{}
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -37,6 +37,10 @@ func newSemanticCheckTestStore(t *testing.T, release string) (*OpenFGAStore, *se
 			return
 		}
 		fake.calls.Add(1)
+		if len(statuses) > 0 && statuses[0] != 0 {
+			http.Error(writer, "synthetic OpenFGA failure", statuses[0])
+			return
+		}
 		var body struct {
 			TupleKey map[string]string `json:"tuple_key"`
 		}
@@ -145,5 +149,17 @@ func TestDirectSemanticAuthorizerRequiresPositiveV2Release(t *testing.T) {
 				t.Fatalf("invalid release made %d OpenFGA calls", calls)
 			}
 		})
+	}
+}
+
+func TestDirectSemanticAuthorizerPropagatesOpenFGAError(t *testing.T) {
+	store, fake := newSemanticCheckTestStore(t, ModelV2Version, http.StatusInternalServerError)
+	authorizer := newSemanticCheckTestAuthorizer(t, store)
+	allowed, err := authorizer.Check(context.Background(), canonicalCheckRequest())
+	if err == nil || allowed {
+		t.Fatalf("Check = %t, %v; want false and OpenFGA error", allowed, err)
+	}
+	if calls := fake.calls.Load(); calls == 0 {
+		t.Fatal("OpenFGA error path made no request")
 	}
 }

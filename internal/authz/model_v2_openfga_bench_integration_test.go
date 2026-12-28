@@ -5,6 +5,7 @@ package authz
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -281,30 +282,37 @@ func BenchmarkModelV2BatchCheck(b *testing.B) {
 
 func BenchmarkModelV2CacheObservation(b *testing.B) {
 	dataset := modelV2BenchmarkDatasetFor(b, 1)
-	b.Log("cache observation: existing memory backend and global generation only; BatchCheck remains uncached; no org-scoped invalidation or W7 claim")
-	for _, cached := range []bool{false, true} {
-		name := "direct_repeat"
-		if cached {
-			name = "current_memory_cache"
-		}
-		b.Run(name, func(b *testing.B) {
-			check := dataset.store.Check
-			if cached {
-				authorizer := NewCachedAuthorizer(NewAuthorizer(dataset.store), cache.NewMemory(10000), "memory", 2*time.Second)
-				check = authorizer.Check
-			}
-			if _, err := check(context.Background(), dataset.user, dataset.directRelation, dataset.directObject); err != nil {
-				b.Fatal(err)
+	b.Log("cache observation: organization-scoped semantic cache and registry-fresh sensitive checks; BatchCheck remains uncached; no W7 latency claim")
+	direct := directSemanticForIntegration(b, dataset.store)
+	cached := NewCachedSemanticAuthorizer(direct, cache.NewMemory(10000), "memory", 2*time.Second)
+	fresh := NewRegistryFreshCheckAuthorizer(cached, direct)
+	ordinary := CheckRequest{
+		OrgID: dataset.subject.OrgID, Subject: dataset.subject, Action: "catalog.items.use",
+		Resource: ResourceRef{OrgID: dataset.subject.OrgID, Kind: "catalog_item", ID: strings.TrimPrefix(dataset.directObject, "catalog_item:")},
+	}
+	sensitive := CheckRequest{
+		OrgID: dataset.subject.OrgID, Subject: dataset.subject, Action: "clusters.kubectl",
+		Resource: ResourceRef{OrgID: dataset.subject.OrgID, Kind: "cluster", ID: strings.TrimPrefix(dataset.sensitiveObject, "cluster:")},
+	}
+	for _, test := range []struct {
+		name       string
+		authorizer SemanticAuthorizer
+		request    CheckRequest
+	}{
+		{name: "direct_ordinary", authorizer: direct, request: ordinary},
+		{name: "org_scoped_memory_cache", authorizer: fresh, request: ordinary},
+		{name: "fresh_sensitive", authorizer: fresh, request: sensitive},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			if allowed, err := test.authorizer.Check(context.Background(), test.request); err != nil || !allowed {
+				b.Fatalf("warm-up Check = %t, %v", allowed, err)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				allowed, err := check(context.Background(), dataset.user, dataset.directRelation, dataset.directObject)
-				if err != nil {
-					b.Fatal(err)
-				}
-				if !allowed {
-					b.Fatal("expected cached observation fixture to allow")
+				allowed, err := test.authorizer.Check(context.Background(), test.request)
+				if err != nil || !allowed {
+					b.Fatalf("Check = %t, %v", allowed, err)
 				}
 			}
 			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "checks/s")

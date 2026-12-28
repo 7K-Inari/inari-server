@@ -133,4 +133,27 @@ func TestBoundedBatchCheckAgainstOpenFGA(t *testing.T) {
 			t.Fatalf("published decision = %+v", decisions)
 		}
 	})
+
+	t.Run("sensitive action matches fresh direct checks", func(t *testing.T) {
+		sensitiveAction, found := CanonicalActionRegistry().LookupAction("organization.admin")
+		if !found || !sensitiveAction.Sensitive {
+			t.Fatal("organization.admin must be registry-sensitive")
+		}
+		sensitiveRelation := modelV2Relation(t, sensitiveAction.ID, organization.Kind)
+		sensitiveAllow := Tuple{User: "user:batch-sensitive", Relation: "allow_" + sensitiveRelation, Object: modelV2Object(t, organization)}
+		writeModelV2Tuples(t, ctx, store, []Tuple{sensitiveAllow})
+		request := BatchCheckRequest{
+			OrgID: orgID, Subject: Subject{OrgID: orgID, UserID: "batch-sensitive"}, Action: Action(sensitiveAction.ID), ResourceKind: organization.Kind, Candidates: []ResourceRef{organization},
+		}
+		for _, want := range []bool{true, false} {
+			decisions, err := checker.BatchCheck(ctx, request)
+			if err != nil || len(decisions) != 1 || decisions[0].Allowed != want {
+				t.Fatalf("sensitive BatchCheck = %+v, %v; want allowed=%t", decisions, err, want)
+			}
+			checkModelV2(t, ctx, store, "user:batch-sensitive", sensitiveRelation, modelV2Object(t, organization), want)
+			if want {
+				deleteModelV2Tuples(t, ctx, store, []Tuple{sensitiveAllow})
+			}
+		}
+	})
 }

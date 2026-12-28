@@ -29,6 +29,18 @@ func (s *latencyStore) ReadTuples(context.Context, string, string) ([]Tuple, err
 func (s *latencyStore) WriteTuples(context.Context, []Tuple) error  { return nil }
 func (s *latencyStore) DeleteTuples(context.Context, []Tuple) error { return nil }
 
+type latencySemanticAuthorizer struct{ latency time.Duration }
+
+func (s *latencySemanticAuthorizer) Check(context.Context, CheckRequest) (bool, error) {
+	time.Sleep(s.latency)
+	return true, nil
+}
+func (s *latencySemanticAuthorizer) BatchCheck(context.Context, BatchCheckRequest) ([]BatchCheckDecision, error) {
+	time.Sleep(s.latency)
+	return nil, nil
+}
+func (s *latencySemanticAuthorizer) AuthorizationModelVersion() string { return ModelV2Version }
+
 // BenchmarkPEPCheck compares a single orgauth-style Check with and
 // without the PEP cache.
 func BenchmarkPEPCheck(b *testing.B) {
@@ -48,6 +60,39 @@ func BenchmarkPEPCheck(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				if _, err := a.Check(ctx, "user:u1", RelationViewer, "organization:o1"); err != nil {
 					b.Fatal(err)
+				}
+			}
+		})
+	}
+
+	ordinary := canonicalCheckRequest()
+	sensitive := canonicalCheckRequest()
+	sensitive.Action = "organization.admin"
+	sensitive.Resource = ResourceRef{OrgID: ordinary.OrgID, Kind: "organization", ID: "acme"}
+	for _, test := range []struct {
+		name     string
+		request  CheckRequest
+		fresh    bool
+		useCache bool
+	}{
+		{name: "semantic_direct", request: ordinary},
+		{name: "semantic_org_cache", request: ordinary, useCache: true},
+		{name: "semantic_fresh_sensitive", request: sensitive, fresh: true, useCache: true},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			direct := &latencySemanticAuthorizer{latency: fgaLatency}
+			var authorizer SemanticAuthorizer = direct
+			if test.useCache {
+				authorizer = NewCachedSemanticAuthorizer(authorizer, cache.NewMemory(10000), "memory", 2*time.Second)
+			}
+			if test.fresh {
+				authorizer = NewRegistryFreshCheckAuthorizer(authorizer, direct)
+			}
+			b.ResetTimer()
+			for range b.N {
+				allowed, err := authorizer.Check(ctx, test.request)
+				if err != nil || !allowed {
+					b.Fatalf("semantic Check = %t, %v", allowed, err)
 				}
 			}
 		})

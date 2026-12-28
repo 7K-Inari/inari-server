@@ -11,7 +11,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/testutil"
 )
 
-func directSemanticForIntegration(t *testing.T, store *OpenFGAStore) *DirectSemanticAuthorizer {
+func directSemanticForIntegration(t testing.TB, store *OpenFGAStore) *DirectSemanticAuthorizer {
 	t.Helper()
 	resolver, err := NewOrganizationStoreResolver(store)
 	if err != nil {

@@ -23,6 +23,66 @@ func requireOpaqueGenerationToken(t *testing.T, token string) {
 	}
 }
 
+func TestSemanticGenerationStoredTokens(t *testing.T) {
+	canonicalZero := base64.RawURLEncoding.EncodeToString(make([]byte, semanticGenerationTokenBytes))
+	nonCanonical := canonicalZero[:len(canonicalZero)-1] + "B"
+	decoded, err := base64.RawURLEncoding.DecodeString(nonCanonical)
+	if err != nil || len(decoded) != semanticGenerationTokenBytes || base64.RawURLEncoding.EncodeToString(decoded) == nonCanonical {
+		t.Fatalf("invalid non-canonical fixture %q: decoded=%d err=%v", nonCanonical, len(decoded), err)
+	}
+	valid, err := newSemanticGenerationToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name  string
+		value string
+		set   bool
+		valid bool
+	}{
+		{name: "missing"},
+		{name: "legacy numeric", value: "12", set: true},
+		{name: "wrong length", value: "r_not-a-generation", set: true},
+		{name: "same length invalid alphabet", value: semanticGenerationTokenPrefix + strings.Repeat("!", base64.RawURLEncoding.EncodedLen(semanticGenerationTokenBytes)), set: true},
+		{name: "non canonical base64url", value: semanticGenerationTokenPrefix + nonCanonical, set: true},
+		{name: "valid token remains stable", value: valid, set: true, valid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			backend := cache.NewMemory(10)
+			if test.set {
+				if err := backend.Set(ctx, organizationGenerationKey("org:acme"), test.value, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inner := newCountingSemanticAuthorizer()
+			request := canonicalCheckRequest()
+			inner.setAllowed(request, true)
+			authorizer := NewCachedSemanticAuthorizer(inner, backend, "memory", time.Minute)
+			for range 2 {
+				if allowed, err := authorizer.Check(ctx, request); err != nil || !allowed {
+					t.Fatalf("Check = %t, %v; want allow", allowed, err)
+				}
+			}
+			generation, hit, err := backend.Get(ctx, organizationGenerationKey(request.OrgID))
+			if err != nil || !hit {
+				t.Fatalf("generation = %q, hit=%t, err=%v", generation, hit, err)
+			}
+			requireOpaqueGenerationToken(t, generation)
+			if test.valid && generation != test.value {
+				t.Fatalf("valid generation changed from %q to %q", test.value, generation)
+			}
+			if !test.valid && generation == test.value {
+				t.Fatalf("invalid generation %q was not rotated", generation)
+			}
+			if checks, _ := inner.counts(); checks != 1 {
+				t.Fatalf("upstream checks = %d, want one direct decision followed by a cache hit", checks)
+			}
+		})
+	}
+}
+
 func TestSemanticGenerationLossNeverRestoresEarlierDecision(t *testing.T) {
 	ctx := context.Background()
 	backend := cache.NewMemory(100)

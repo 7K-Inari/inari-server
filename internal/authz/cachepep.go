@@ -213,7 +213,12 @@ func generateSemanticGeneration(generator func() (string, error)) (string, error
 }
 
 func isSemanticGenerationToken(token string) bool {
-	return len(token) == len(semanticGenerationTokenPrefix)+base64.RawURLEncoding.EncodedLen(semanticGenerationTokenBytes) && strings.HasPrefix(token, semanticGenerationTokenPrefix)
+	if len(token) != len(semanticGenerationTokenPrefix)+base64.RawURLEncoding.EncodedLen(semanticGenerationTokenBytes) || !strings.HasPrefix(token, semanticGenerationTokenPrefix) {
+		return false
+	}
+	encoded := strings.TrimPrefix(token, semanticGenerationTokenPrefix)
+	decoded, err := base64.RawURLEncoding.DecodeString(encoded)
+	return err == nil && len(decoded) == semanticGenerationTokenBytes && base64.RawURLEncoding.EncodeToString(decoded) == encoded
 }
 
 // CachedSemanticAuthorizer caches ordinary semantic Check decisions by organization.

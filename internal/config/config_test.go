@@ -572,3 +572,74 @@ func TestKubectlAccessEnabledDefaultsUnset(t *testing.T) {
 		t.Errorf("CacheFlagsTTL = %v, want 10s", c.CacheFlagsTTL)
 	}
 }
+
+func TestKubeproxyMetricsConfigDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("INARI_KUBEPROXY_LISTEN_ADDR", ":8090")
+	t.Setenv("INARI_METRICS_ADDR", "")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "")
+	t.Setenv("INARI_DEPLOYMENT_PROFILE", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+
+	cfg, err := LoadKubeproxy()
+	if err != nil {
+		t.Fatalf("LoadKubeproxy: %v", err)
+	}
+	value := reflect.ValueOf(cfg).Elem()
+	for name, want := range map[string]string{
+		"MetricsAddr":           ":9090",
+		"DeploymentEnvironment": "development",
+	} {
+		field := value.FieldByName(name)
+		if !field.IsValid() {
+			t.Errorf("KubeproxyConfig.%s is not defined", name)
+			continue
+		}
+		if got := field.String(); got != want {
+			t.Errorf("KubeproxyConfig.%s = %q, want %q", name, got, want)
+		}
+	}
+	otlp := value.FieldByName("OTLPMetricsEnabled")
+	if !otlp.IsValid() {
+		t.Error("KubeproxyConfig.OTLPMetricsEnabled is not defined")
+	} else if otlp.Bool() {
+		t.Error("OTLP metrics export enabled without an endpoint")
+	}
+
+	t.Setenv("INARI_METRICS_ADDR", ":9191")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "staging")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://127.0.0.1:4318")
+	cfg, err = LoadKubeproxy()
+	if err != nil {
+		t.Fatalf("LoadKubeproxy overrides: %v", err)
+	}
+	value = reflect.ValueOf(cfg).Elem()
+	for name, want := range map[string]string{"MetricsAddr": ":9191", "DeploymentEnvironment": "staging"} {
+		field := value.FieldByName(name)
+		if !field.IsValid() {
+			t.Errorf("KubeproxyConfig.%s is not defined after override", name)
+			continue
+		}
+		if got := field.String(); got != want {
+			t.Errorf("%s override = %q, want %q", name, got, want)
+		}
+	}
+	if field := value.FieldByName("OTLPMetricsEnabled"); !field.IsValid() {
+		t.Error("KubeproxyConfig.OTLPMetricsEnabled is not defined after override")
+	} else if !field.Bool() {
+		t.Error("metrics-specific OTLP endpoint did not enable export")
+	}
+}
+
+func TestKubeproxyMetricsConfigRejectsCollisionAndInvalidEnvironment(t *testing.T) {
+	t.Setenv("INARI_KUBEPROXY_LISTEN_ADDR", ":9090")
+	t.Setenv("INARI_METRICS_ADDR", ":9090")
+	if _, err := LoadKubeproxy(); err == nil {
+		t.Error("LoadKubeproxy accepted identical application and metrics listeners")
+	}
+	t.Setenv("INARI_KUBEPROXY_LISTEN_ADDR", ":8090")
+	t.Setenv("INARI_DEPLOYMENT_ENVIRONMENT", "qa")
+	if _, err := LoadKubeproxy(); err == nil {
+		t.Error("LoadKubeproxy accepted a noncanonical deployment environment")
+	}
+}

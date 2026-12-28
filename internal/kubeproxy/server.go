@@ -32,8 +32,6 @@ type ServerConfig struct {
 	ByteCap   int64            // per-conn byte cap; 0 = unlimited
 	// Ready reports readiness (e.g. DB ping); nil = always ready.
 	Ready func(ctx context.Context) error
-	// MetricsHandler serves /metrics; nil = no metrics route.
-	MetricsHandler http.Handler
 }
 
 // TunnelHandler implements tunnelv2connect.TunnelServiceHandler: the
@@ -81,9 +79,6 @@ func NewServer(cfg ServerConfig) (http.Handler, error) {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	if cfg.MetricsHandler != nil {
-		r.Handle("/metrics", cfg.MetricsHandler)
-	}
 	return r, nil
 }
 

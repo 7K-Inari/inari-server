@@ -31,7 +31,14 @@ func TestSemanticAuthorizerAgainstOpenFGA(t *testing.T) {
 	direct := directSemanticForIntegration(t, store)
 	backend := cache.NewMemory(1000)
 	cached := NewCachedSemanticAuthorizer(direct, backend, "memory", time.Minute)
-	authorizer := NewRegistryFreshCheckAuthorizer(cached, direct)
+	resolver, err := NewOrganizationStoreResolver(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorizer, err := NewSemanticAuthorizer(resolver, backend, "memory", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
 	invalidating := NewInvalidatingStore(store, backend, "memory")
 	request := canonicalCheckRequest()
 	relation := modelV2Relation(t, string(request.Action), request.Resource.Kind)

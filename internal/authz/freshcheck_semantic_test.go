@@ -23,6 +23,12 @@ func requestForAction(action ActionSpec) CheckRequest {
 	}
 }
 
+func TestNewSemanticAuthorizerRequiresResolver(t *testing.T) {
+	if _, err := NewSemanticAuthorizer(nil, cache.NewMemory(10), "memory", time.Minute); err == nil {
+		t.Fatal("nil resolver unexpectedly constructed semantic authorizer")
+	}
+}
+
 func TestRegistryFreshCheckAuthorizerRoutesEveryCanonicalAction(t *testing.T) {
 	registry := CanonicalActionRegistry()
 	for _, action := range registry.Actions() {

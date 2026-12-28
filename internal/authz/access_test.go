@@ -163,3 +163,12 @@ func TestDirectSemanticAuthorizerPropagatesOpenFGAError(t *testing.T) {
 		t.Fatal("OpenFGA error path made no request")
 	}
 }
+
+func TestRequireModelV2RejectsNilAndMissingMetadata(t *testing.T) {
+	var nilStore *OpenFGAStore
+	for _, store := range []any{nil, nilStore, newCountingStore()} {
+		if err := requireModelV2(store); err == nil {
+			t.Fatalf("store %T (%v) passed without positive V2 metadata", store, store)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"fmt"
+	"reflect"
 )
 
 // OrgID is the canonical organization identifier required by semantic authorization.
@@ -108,6 +109,13 @@ func (a *DirectSemanticAuthorizer) BatchCheck(ctx context.Context, request Batch
 func requireModelV2(store any) error {
 	if store == nil {
 		return fmt.Errorf("authz: semantic store release metadata is unavailable")
+	}
+	value := reflect.ValueOf(store)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if value.IsNil() {
+			return fmt.Errorf("authz: semantic store release metadata is unavailable")
+		}
 	}
 	release, ok := store.(interface{ AuthorizationModelVersion() string })
 	if !ok {

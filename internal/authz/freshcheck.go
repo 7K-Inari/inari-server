@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/7K-Inari/inari-server/internal/cache"
 	"github.com/7K-Inari/inari-server/internal/metrics"
 )
 
@@ -42,6 +43,18 @@ type RegistryFreshCheckAuthorizer struct {
 	cached    SemanticAuthorizer
 	fresh     SemanticAuthorizer
 	sensitive map[Action]struct{}
+}
+
+// NewSemanticAuthorizer builds the safe V2 composition: direct OpenFGA,
+// organization-scoped caching for ordinary actions, and registry-driven fresh
+// checks for every sensitive action.
+func NewSemanticAuthorizer(resolver *OrganizationStoreResolver, cacheBackend cache.Cache, backend string, ttl time.Duration) (SemanticAuthorizer, error) {
+	direct, err := NewDirectSemanticAuthorizer(resolver)
+	if err != nil {
+		return nil, err
+	}
+	cached := NewCachedSemanticAuthorizer(direct, cacheBackend, backend, ttl)
+	return NewRegistryFreshCheckAuthorizer(cached, direct), nil
 }
 
 func NewRegistryFreshCheckAuthorizer(cached, fresh SemanticAuthorizer) *RegistryFreshCheckAuthorizer {

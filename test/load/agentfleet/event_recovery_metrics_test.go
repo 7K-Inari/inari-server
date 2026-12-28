@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -27,6 +28,35 @@ func TestPrometheusEventRecoveryMetricSource(t *testing.T) {
 	delta, err := source.ClaimExpiredDelta(context.Background())
 	if err != nil || delta != 1 {
 		t.Fatalf("claim_expired delta = %d, err=%v", delta, err)
+	}
+}
+
+func TestPrometheusEventRecoveryFreshnessRetainsEveryHandler(t *testing.T) {
+	var query string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"status":"success","data":{"result":[{"metric":{"handler":"authz-tuple-writer"},"value":[1,"2"]},{"metric":{"handler":"notifications"},"value":[1,"7"]}]}}`)
+	}))
+	defer server.Close()
+	source := &PrometheusEventRecoveryMetricSource{Client: &PrometheusClient{Endpoint: server.URL}, Isolated: true}
+	collector, ok := any(source).(interface {
+		LastSuccessStaleness(context.Context) ([]ServiceMetricSample, error)
+	})
+	if !ok {
+		t.Fatal("isolated recovery source lacks optional outbox freshness collection")
+	}
+	samples, err := collector.LastSuccessStaleness(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(samples) != 2 || samples[0].Labels["handler"] != "authz-tuple-writer" || samples[1].Labels["handler"] != "notifications" {
+		t.Fatalf("freshness samples = %+v, want every handler", samples)
+	}
+	for _, want := range []string{"max(time() - inari_outbox_delivery_last_success_timestamp_seconds", `service_name="inari-server"`, "by (handler)"} {
+		if !strings.Contains(query, want) {
+			t.Errorf("freshness query %q missing %q", query, want)
+		}
 	}
 }
 

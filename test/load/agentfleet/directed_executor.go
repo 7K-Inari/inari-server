@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,17 +42,19 @@ func validateDirectedBinary(path, expectedSHA string) error {
 }
 
 type directedLeg struct {
-	endpoint    DirectedEndpoint
-	binding     DirectedPodBinding
-	forward     *DirectedProcess
-	agent       *DirectedProcess
-	summary     AgentSummary
-	observation DirectedSessionObservation
+	endpoint       DirectedEndpoint
+	binding        DirectedPodBinding
+	forward        *DirectedProcess
+	metricsForward *DirectedProcess
+	metricsAddress string
+	agent          *DirectedProcess
+	summary        AgentSummary
+	observation    DirectedSessionObservation
 }
 
 func directedBindingEqual(a, b DirectedPodBinding) bool {
 	return a.PodName == b.PodName && a.PodUID == b.PodUID && a.OwnerInstance == b.OwnerInstance &&
-		a.ContainerID == b.ContainerID && a.HTTPPort == b.HTTPPort && a.ImageDigest == b.ImageDigest && a.TargetRefSHA256 == b.TargetRefSHA256
+		a.ContainerID == b.ContainerID && a.HTTPPort == b.HTTPPort && a.MetricsPort == b.MetricsPort && a.ImageDigest == b.ImageDigest && a.TargetRefSHA256 == b.TargetRefSHA256
 }
 
 func (p *ProcessDirectedStreamExecutor) startLeg(ctx context.Context, opts LiveOptions, database *db.DB, binding DirectedPodBinding, endpoint DirectedEndpoint, endpointPath string) (leg *directedLeg, retErr error) {
@@ -73,6 +76,21 @@ func (p *ProcessDirectedStreamExecutor) startLeg(ctx context.Context, opts LiveO
 	}
 	leg.forward = forward
 	if err := waitDirectedTCP(ctx, forward, localAddress, 10*time.Second); err != nil {
+		return nil, err
+	}
+	metricsAddress, _ := directedMetricsAddress(endpoint.EndpointID)
+	metricsForward, err := StartDirectedProcess(ctx, "kubectl",
+		"--context", opts.Preflight.ExpectedContext,
+		"--namespace", ExpectedNamespace,
+		"port-forward", "--address", "127.0.0.1", "pod/"+binding.PodName,
+		fmt.Sprintf("%s:%d", metricsAddress, binding.MetricsPort),
+	)
+	if err != nil {
+		return nil, err
+	}
+	leg.metricsForward = metricsForward
+	leg.metricsAddress = metricsAddress
+	if err := waitDirectedTCP(ctx, metricsForward, metricsAddress, 10*time.Second); err != nil {
 		return nil, err
 	}
 	agent, err := StartDirectedProcess(ctx, p.AgentBinary,
@@ -119,7 +137,37 @@ func stopDirectedLeg(ctx context.Context, leg *directedLeg) error {
 	if leg == nil {
 		return nil
 	}
-	return errors.Join(stopOwnedDirectedProcess(ctx, leg.agent), stopOwnedDirectedProcess(ctx, leg.forward))
+	return errors.Join(stopOwnedDirectedProcess(ctx, leg.agent), stopOwnedDirectedProcess(ctx, leg.metricsForward), stopOwnedDirectedProcess(ctx, leg.forward))
+}
+
+func waitDirectedServiceEvidence(ctx context.Context, database *db.DB, addressA, addressB string) (*DirectedServiceMetricEvidence, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(20 * time.Second)
+	var lastErr error
+	for {
+		a, errA := scrapeDirectedServiceMetrics(ctx, client, "server-a", addressA)
+		b, errB := scrapeDirectedServiceMetrics(ctx, client, "server-b", addressB)
+		lastErr = errors.Join(errA, errB)
+		if lastErr == nil {
+			databaseCount, err := countLiveAgentSessions(ctx, database)
+			if err != nil {
+				return nil, err
+			}
+			summary := summarizeDirectedServiceMetrics([]ServiceEndpointEvidence{a, b}, databaseCount)
+			if summary.GlobalMatchesDB && summary.GlobalValuesAgree && summary.StaleLocalDrained && summary.OwnershipObserved {
+				return &summary, nil
+			}
+			lastErr = errors.New("agentfleet: directed service metrics have not converged with DB and ownership evidence")
+		}
+		if time.Now().After(deadline) {
+			return nil, lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func (p *ProcessDirectedStreamExecutor) ExecuteDirectedStream(ctx context.Context, opts LiveOptions) (execution DirectedStreamExecution, retErr error) {
@@ -206,9 +254,10 @@ func (p *ProcessDirectedStreamExecutor) ExecuteDirectedStream(ctx context.Contex
 		}
 		if legA != nil && legB != nil {
 			raw, err := json.Marshal(map[string]any{
-				"bindings":     []DirectedPodBinding{bindingA, bindingB},
-				"observations": []DirectedSessionObservation{legA.observation, legB.observation},
-				"summaries":    []AgentSummary{legA.summary, legB.summary},
+				"bindings":       []DirectedPodBinding{bindingA, bindingB},
+				"observations":   []DirectedSessionObservation{legA.observation, legB.observation},
+				"summaries":      []AgentSummary{legA.summary, legB.summary},
+				"serviceMetrics": execution.Report.ServiceMetrics,
 			})
 			if err == nil {
 				if reference, writeErr := evidence.Write("directed-stream/evidence.json", raw); writeErr == nil {
@@ -251,7 +300,7 @@ func (p *ProcessDirectedStreamExecutor) ExecuteDirectedStream(ctx context.Contex
 	if err != nil {
 		return execution, err
 	}
-	if !legA.agent.Alive() || !legB.agent.Alive() || !legA.forward.Alive() || !legB.forward.Alive() {
+	if !legA.agent.Alive() || !legB.agent.Alive() || !legA.forward.Alive() || !legB.forward.Alive() || !legA.metricsForward.Alive() || !legB.metricsForward.Alive() {
 		return execution, errors.New("agentfleet: a directed child exited before evidence completion")
 	}
 	currentA, err := resolveDirectedPod(ctx, runner, opts.RunID, "server-a", opts.ServerPodA, opts.Preflight.TargetImageDigest)
@@ -272,6 +321,11 @@ func (p *ProcessDirectedStreamExecutor) ExecuteDirectedStream(ctx context.Contex
 	if current.SessionID != legB.observation.SessionID || current.OwnerInstance != bindingB.OwnerInstance {
 		return execution, errors.New("agentfleet: ownership changed again before controlled stop")
 	}
+	serviceMetrics, err := waitDirectedServiceEvidence(ctx, database, legA.metricsAddress, legB.metricsAddress)
+	if err != nil {
+		return execution, err
+	}
+	execution.Report.ServiceMetrics = serviceMetrics
 	execution.Report.DatasetSHA256 = inputs.DatasetSHA256
 	execution.Report.ShapeSHA256 = inputs.EndpointA.ShapeSHA256
 	execution.Report.AgentBinarySHA256 = p.AgentBinarySHA256

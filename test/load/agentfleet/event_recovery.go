@@ -49,48 +49,54 @@ type RecoveryEventEvidence struct {
 // EventRecoveryInput contains raw, access-controlled evidence. Public reports
 // intentionally omit event IDs, claim tokens and owner identifiers.
 type EventRecoveryInput struct {
-	RunID                     string
-	TargetEventID             int64
-	BacklogEventIDs           []int64
-	Events                    []RecoveryEventEvidence
-	Transitions               []ClaimTransition
-	FinalVictimLeaseExpiresAt time.Time
-	FinalVictimExpirySequence uint64
-	VictimLostAt              time.Time
-	DrainCompletedAt          time.Time
-	SteadyOldestLagSeconds    []float64
-	ClaimExpiredRunDelta      int
+	RunID                      string
+	TargetEventID              int64
+	BacklogEventIDs            []int64
+	Events                     []RecoveryEventEvidence
+	Transitions                []ClaimTransition
+	FinalVictimLeaseExpiresAt  time.Time
+	FinalVictimExpirySequence  uint64
+	VictimLostAt               time.Time
+	DrainCompletedAt           time.Time
+	SteadyOldestLagSeconds     []float64
+	ClaimExpiredRunDelta       int
+	OutboxFreshnessStatus      string
+	OutboxLastSuccessStaleness []ServiceMetricSample
 }
 
 // EventRecoveryReport is the sanitized inari.event-recovery/v1 result.
 type EventRecoveryReport struct {
-	Schema                       string      `json:"schema"`
-	RunID                        string      `json:"runId"`
-	Status                       string      `json:"status"`
-	ExpectedEvents               int         `json:"expectedEvents"`
-	DeliveredEvents              int         `json:"deliveredEvents"`
-	DeadLetteredEvents           int         `json:"deadLetteredEvents"`
-	MissingEvents                int         `json:"missingEvents"`
-	UnresolvedEvents             int         `json:"unresolvedEvents"`
-	CrashTargetAttempts          int         `json:"crashTargetAttempts"`
-	NaturalExpiryRedeliveries    int         `json:"naturalExpiryRedeliveries"`
-	DistinctVictimSurvivorClaims bool        `json:"distinctVictimSurvivorClaims"`
-	ClaimExpiredRunDelta         int         `json:"claimExpiredRunDelta"`
-	SteadyOldestLagP95Seconds    float64     `json:"steadyOldestLagP95Seconds"`
-	SteadyOldestLagMaxSeconds    float64     `json:"steadyOldestLagMaxSeconds"`
-	DrainSeconds                 float64     `json:"drainSeconds"`
-	Violations                   []Violation `json:"violations,omitempty"`
+	Schema                       string                `json:"schema"`
+	RunID                        string                `json:"runId"`
+	Status                       string                `json:"status"`
+	ExpectedEvents               int                   `json:"expectedEvents"`
+	DeliveredEvents              int                   `json:"deliveredEvents"`
+	DeadLetteredEvents           int                   `json:"deadLetteredEvents"`
+	MissingEvents                int                   `json:"missingEvents"`
+	UnresolvedEvents             int                   `json:"unresolvedEvents"`
+	CrashTargetAttempts          int                   `json:"crashTargetAttempts"`
+	NaturalExpiryRedeliveries    int                   `json:"naturalExpiryRedeliveries"`
+	DistinctVictimSurvivorClaims bool                  `json:"distinctVictimSurvivorClaims"`
+	ClaimExpiredRunDelta         int                   `json:"claimExpiredRunDelta"`
+	SteadyOldestLagP95Seconds    float64               `json:"steadyOldestLagP95Seconds"`
+	SteadyOldestLagMaxSeconds    float64               `json:"steadyOldestLagMaxSeconds"`
+	DrainSeconds                 float64               `json:"drainSeconds"`
+	OutboxFreshnessStatus        string                `json:"outboxFreshnessStatus,omitempty"`
+	OutboxLastSuccessStaleness   []ServiceMetricSample `json:"outboxLastSuccessStaleness,omitempty"`
+	Violations                   []Violation           `json:"violations,omitempty"`
 }
 
 // EvaluateEventRecovery applies the fixed all-delivered recovery gate. It never
 // treats terminal/dead-letter state, a zero backlog or missing samples as proof.
 func EvaluateEventRecovery(input EventRecoveryInput) EventRecoveryReport {
 	report := EventRecoveryReport{
-		Schema:               EventRecoverySchema,
-		RunID:                input.RunID,
-		Status:               "FAIL",
-		ExpectedEvents:       EventRecoveryBacklogCount + 1,
-		ClaimExpiredRunDelta: input.ClaimExpiredRunDelta,
+		Schema:                     EventRecoverySchema,
+		RunID:                      input.RunID,
+		Status:                     "FAIL",
+		ExpectedEvents:             EventRecoveryBacklogCount + 1,
+		ClaimExpiredRunDelta:       input.ClaimExpiredRunDelta,
+		OutboxFreshnessStatus:      input.OutboxFreshnessStatus,
+		OutboxLastSuccessStaleness: append([]ServiceMetricSample(nil), input.OutboxLastSuccessStaleness...),
 	}
 	add := func(field, message string) {
 		report.Violations = append(report.Violations, Violation{Field: field, Message: message})

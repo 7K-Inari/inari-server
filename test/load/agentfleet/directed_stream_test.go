@@ -88,6 +88,25 @@ func TestEvaluateDirectedStreamReport(t *testing.T) {
 	}
 }
 
+func TestDirectedServiceEvidenceDoesNotPromoteOwnershipGate(t *testing.T) {
+	report := validDirectedReport()
+	globalA, globalB, localA, localB := 1.0, 1.0, 0.0, 1.0
+	report.ServiceMetrics = &DirectedServiceMetricEvidence{
+		Endpoints: []ServiceEndpointEvidence{
+			{EndpointID: "server-a", GlobalSessions: &globalA, LocalSessions: &localA, OwnershipSamples: 1},
+			{EndpointID: "server-b", GlobalSessions: &globalB, LocalSessions: &localB},
+		},
+		DatabaseCount: 1, MaxGlobalSessions: 1, GlobalMatchesDB: true, GlobalValuesAgree: true,
+		StaleLocalDrained: true, OwnershipObserved: true,
+	}
+	if err := EvaluateDirectedStreamReport(report); err != nil {
+		t.Fatalf("optional service evidence changed the directed gate: %v", err)
+	}
+	if report.OwnershipGateSatisfied || report.ClaimScope != DirectedClaimScope {
+		t.Fatalf("service evidence promoted claim scope: %+v", report)
+	}
+}
+
 func TestDirectedManifestNeverPromotesOwnership(t *testing.T) {
 	report := validDirectedReport()
 	manifest := RunManifest{

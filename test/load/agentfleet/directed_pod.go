@@ -17,6 +17,7 @@ type DirectedPodBinding struct {
 	OwnerInstance   string
 	ContainerID     string
 	HTTPPort        int
+	MetricsPort     int
 	ImageDigest     string
 	TargetRefSHA256 string
 }
@@ -104,19 +105,28 @@ func resolveDirectedPod(ctx context.Context, runner CommandRunner, runID, endpoi
 	}
 	var ownerInstance string
 	httpPort := 0
+	metricsPort := 0
 	for _, container := range pod.Spec.Containers {
 		if container.Name != "server" {
 			continue
 		}
 		hasHTTP := false
+		hasMetrics := false
 		for _, port := range container.Ports {
-			if port.Name == "http" {
+			switch port.Name {
+			case "http":
 				hasHTTP = true
 				httpPort = port.ContainerPort
+			case "metrics":
+				hasMetrics = true
+				metricsPort = port.ContainerPort
 			}
 		}
 		if !hasHTTP || httpPort <= 0 {
 			return DirectedPodBinding{}, errors.New("agentfleet: selected server container has no named http port")
+		}
+		if !hasMetrics || metricsPort <= 0 {
+			return DirectedPodBinding{}, errors.New("agentfleet: selected server container has no named private metrics port")
 		}
 		for _, env := range container.Env {
 			if env.Name != "INARI_AGENT_INSTANCE_ID" {
@@ -150,7 +160,7 @@ func resolveDirectedPod(ctx context.Context, runner CommandRunner, runID, endpoi
 	}
 	return DirectedPodBinding{
 		EndpointID: endpointID, PodName: podName, PodUID: pod.Metadata.UID,
-		OwnerInstance: ownerInstance, ContainerID: containerID, HTTPPort: httpPort, ImageDigest: targetDigest,
+		OwnerInstance: ownerInstance, ContainerID: containerID, HTTPPort: httpPort, MetricsPort: metricsPort, ImageDigest: targetDigest,
 		TargetRefSHA256: DirectedTargetRefSHA256(runID, ExpectedNamespace, podName, pod.Metadata.UID),
 	}, nil
 }

@@ -52,6 +52,19 @@ func (p *PrometheusEventRecoveryMetricSource) ClaimExpiredDelta(ctx context.Cont
 	return int(delta), nil
 }
 
+// LastSuccessStaleness collects optional per-handler freshness evidence. It is
+// deliberately outside ClaimExpiredDelta and the fixed recovery verdict.
+func (p *PrometheusEventRecoveryMetricSource) LastSuccessStaleness(ctx context.Context) ([]ServiceMetricSample, error) {
+	if p == nil || p.Client == nil || !p.Isolated {
+		return nil, errors.New("event recovery: isolated freshness metric source is required")
+	}
+	raw, err := p.Client.Query(ctx, `max(time() - inari_outbox_delivery_last_success_timestamp_seconds{service_name="inari-server"}) by (handler)`)
+	if err != nil {
+		return nil, err
+	}
+	return prometheusVector(raw)
+}
+
 func (p *PrometheusEventRecoveryMetricSource) value(ctx context.Context) (float64, error) {
 	raw, err := p.Client.Query(ctx, `sum(inari_outbox_delivery_retries_total{handler="authz-tuple-writer",reason="claim_expired"}) or vector(0)`)
 	if err != nil {

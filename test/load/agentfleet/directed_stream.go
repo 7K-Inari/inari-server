@@ -118,17 +118,18 @@ type DirectedOwnerObservation struct {
 }
 
 type DirectedStreamReport struct {
-	Status                 string                     `json:"status"`
-	ClaimScope             string                     `json:"claimScope"`
-	OwnershipGateSatisfied bool                       `json:"ownershipGateSatisfied"`
-	DatasetSHA256          string                     `json:"datasetSha256"`
-	ShapeSHA256            string                     `json:"shapeSha256"`
-	AgentBinarySHA256      string                     `json:"agentBinarySha256"`
-	MappingSHA256          map[string]string          `json:"mappingSha256"`
-	Observations           []DirectedOwnerObservation `json:"observations"`
-	RealConnectionCount    int                        `json:"realConnectionCount"`
-	RealMessageCount       int                        `json:"realMessageCount"`
-	DistinctTargetProof    bool                       `json:"distinctTargetProof"`
+	Status                 string                         `json:"status"`
+	ClaimScope             string                         `json:"claimScope"`
+	OwnershipGateSatisfied bool                           `json:"ownershipGateSatisfied"`
+	DatasetSHA256          string                         `json:"datasetSha256"`
+	ShapeSHA256            string                         `json:"shapeSha256"`
+	AgentBinarySHA256      string                         `json:"agentBinarySha256"`
+	MappingSHA256          map[string]string              `json:"mappingSha256"`
+	Observations           []DirectedOwnerObservation     `json:"observations"`
+	RealConnectionCount    int                            `json:"realConnectionCount"`
+	RealMessageCount       int                            `json:"realMessageCount"`
+	DistinctTargetProof    bool                           `json:"distinctTargetProof"`
+	ServiceMetrics         *DirectedServiceMetricEvidence `json:"serviceMetrics,omitempty"`
 }
 
 type DirectedStreamExecution struct {

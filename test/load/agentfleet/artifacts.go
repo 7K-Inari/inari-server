@@ -14,14 +14,15 @@ import (
 )
 
 type ScenarioResult struct {
-	ID         string            `json:"id"`
-	StartedAt  time.Time         `json:"startedAt"`
-	EndedAt    time.Time         `json:"endedAt"`
-	Verdict    string            `json:"verdict"`
-	Violations []Violation       `json:"violations,omitempty"`
-	Metrics    ScenarioMetrics   `json:"metrics"`
-	Restarts   PodRestartDelta   `json:"restarts"`
-	Evidence   map[string]string `json:"evidence,omitempty"`
+	ID                    string                 `json:"id"`
+	StartedAt             time.Time              `json:"startedAt"`
+	EndedAt               time.Time              `json:"endedAt"`
+	Verdict               string                 `json:"verdict"`
+	Violations            []Violation            `json:"violations,omitempty"`
+	Metrics               ScenarioMetrics        `json:"metrics"`
+	ServiceMetricEvidence *ServiceMetricEvidence `json:"serviceMetricEvidence,omitempty"`
+	Restarts              PodRestartDelta        `json:"restarts"`
+	Evidence              map[string]string      `json:"evidence,omitempty"`
 }
 
 type CleanupEvidence struct {

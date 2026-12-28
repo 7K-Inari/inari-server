@@ -30,6 +30,17 @@ func (o DirectedSessionObservation) GenerationSHA256() string {
 	return hex.EncodeToString(digest[:])
 }
 
+func countLiveAgentSessions(ctx context.Context, database *db.DB) (int64, error) {
+	if database == nil {
+		return 0, errors.New("agentfleet: session database is required")
+	}
+	var count int64
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_sessions WHERE expires_at > now()`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 func observeDirectedSession(ctx context.Context, database *db.DB, clusterID string) (DirectedSessionObservation, error) {
 	if database == nil || clusterID == "" {
 		return DirectedSessionObservation{}, errors.New("agentfleet: session database and cluster are required")

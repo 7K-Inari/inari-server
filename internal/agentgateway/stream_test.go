@@ -219,24 +219,32 @@ func TestSessionUnknownTypeDropped(t *testing.T) {
 }
 
 type fakeQueue struct {
-	rows         map[string]*types.AgentCommand
-	completed    []string
-	resolveCalls int
-	getCalls     int
-	batchIDs     []string
+	rows           map[string]*types.AgentCommand
+	due            []types.AgentCommand
+	completed      []string
+	resolveCalls   int
+	getCalls       int
+	batchIDs       []string
+	completeErr    error
+	completeResult bool
+	resultSet      bool
 }
 
 func (q *fakeQueue) Enqueue(context.Context, *types.AgentCommand) error { return nil }
 func (q *fakeQueue) Due(context.Context, string, int) ([]types.AgentCommand, error) {
-	return nil, nil
+	return append([]types.AgentCommand(nil), q.due...), nil
 }
 func (q *fakeQueue) MarkDeliveredBatch(_ context.Context, _ string, ids []string) error {
 	q.batchIDs = append(q.batchIDs, ids...)
 	return nil
 }
-func (q *fakeQueue) Complete(_ context.Context, _, id string, _ types.CommandStatus, _ string) error {
+func (q *fakeQueue) Complete(_ context.Context, _, id string, _ types.CommandStatus, _ string) (bool, error) {
 	q.completed = append(q.completed, id)
-	return nil
+	applied := true
+	if q.resultSet {
+		applied = q.completeResult
+	}
+	return applied, q.completeErr
 }
 func (q *fakeQueue) CompletePendingByType(context.Context, string, string, string) error {
 	return nil

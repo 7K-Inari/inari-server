@@ -137,7 +137,7 @@ type commandQueue interface {
 	Enqueue(ctx context.Context, cmd *types.AgentCommand) error
 	Due(ctx context.Context, clusterID string, limit int) ([]types.AgentCommand, error)
 	MarkDeliveredBatch(ctx context.Context, clusterID string, ids []string) error
-	Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) error
+	Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) (bool, error)
 	CompletePendingByType(ctx context.Context, clusterID, cmdType, message string) error
 	GetForCluster(ctx context.Context, clusterID, id string) (*types.AgentCommand, error)
 	ResolveForAck(ctx context.Context, clusterID, bareID string) (*types.AgentCommand, error)
@@ -191,13 +191,15 @@ type Gateway struct {
 	flags FlagEvaluator
 	// sessions fences duplicate agent streams: at most one live session per
 	// cluster identity (last-writer-wins eviction, see session_registry.go).
-	sessionsMu     sync.Mutex
-	sessions       map[string]*sessionHandle
-	admissionLocks sync.Map
-	sessionStore   sessionStore
-	metrics        Metrics
-	ackMu          sync.Mutex
-	ackWaiters     map[commandWaiterKey]map[chan struct{}]struct{}
+	sessionsMu       sync.Mutex
+	sessions         map[string]*sessionHandle
+	admissionLocks   sync.Map
+	sessionStore     sessionStore
+	metrics          Metrics
+	commandMetricsMu sync.Mutex
+	commandTimings   map[commandTimingKey]*commandTiming
+	ackMu            sync.Mutex
+	ackWaiters       map[commandWaiterKey]map[chan struct{}]struct{}
 
 	lifecycleMu   sync.RWMutex
 	accepting     bool

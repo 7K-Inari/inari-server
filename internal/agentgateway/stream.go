@@ -289,16 +289,22 @@ func (s *session) handleEvent(ctx context.Context, ev *agentv1.Event) ([]*agentv
 		// Feature C addon bridges "register-argocd-appset:<id>" /
 		// "register-argocd-app-manifest:<id>"). Resolve the queued command
 		// ID before completing so acks actually retire.
+		ackStarted := time.Now()
 		cmdID := ack.CommandId
 		resolved, err := s.gw.queue.ResolveForAck(ctx, s.cluster.ID, cmdID)
 		if err == nil {
 			cmdID = resolved.ID
 		} else if !errors.Is(err, pgx.ErrNoRows) {
+			s.gw.commandACKProcessingError(ctx, resolved, ackStarted, time.Now())
 			return nil, fmt.Errorf("resolve command ACK: %w", err)
 		}
-		if err := s.gw.queue.Complete(ctx, s.cluster.ID, cmdID, status, ack.Message); err != nil {
-			return nil, fmt.Errorf("complete command: %w", err)
+		applied, completeErr := s.gw.queue.Complete(ctx, s.cluster.ID, cmdID, status, ack.Message)
+		completed := time.Now()
+		if completeErr != nil {
+			s.gw.commandACKProcessingError(ctx, resolved, ackStarted, completed)
+			return nil, fmt.Errorf("complete command: %w", completeErr)
 		}
+		s.gw.commandTerminal(ctx, s.cluster.ID, cmdID, resolved, status, applied, ackStarted, completed)
 		if resolved != nil && !resolved.CreatedAt.IsZero() {
 			s.gw.commandDuration(ctx, "ack", string(status), time.Since(resolved.CreatedAt))
 		}
@@ -447,11 +453,16 @@ func (s *session) dispatchDue(ctx context.Context, c streamConn) (returnErr erro
 			Payload:    &any,
 			Time:       timestamppb.Now(),
 		}
-		if err := c.Send(&agentv1.ConnectResponse{Event: ev}); err != nil {
+		sendStarted := time.Now()
+		firstSend := s.gw.commandSendStarted(s.cluster.ID, cmd.ID)
+		sendErr := c.Send(&agentv1.ConnectResponse{Event: ev})
+		sendEnded := time.Now()
+		s.gw.commandSendFinished(ctx, s.cluster.ID, &cmd, firstSend, sendStarted, sendEnded, sendErr)
+		if sendErr != nil {
 			if batchErr := markSent(); batchErr != nil {
-				return errors.Join(err, batchErr)
+				return errors.Join(sendErr, batchErr)
 			}
-			return err
+			return sendErr
 		}
 		sent = append(sent, cmd.ID)
 	}

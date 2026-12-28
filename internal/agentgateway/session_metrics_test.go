@@ -23,6 +23,7 @@ type sessionRecordingMetrics struct {
 	globalWrites int
 	localWrites  []int
 	ownership    []streamObservation
+	roundtrips   []roundtripObservation
 }
 
 func (m *sessionRecordingMetrics) GlobalSessions(_ context.Context, count int64, valid bool) {

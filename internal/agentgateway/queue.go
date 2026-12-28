@@ -168,13 +168,18 @@ func (q *Queue) ResolveForAck(ctx context.Context, clusterID, bareID string) (*t
 	}
 }
 
-// Complete records the agent's ack/nack for a command owned by clusterID.
-func (q *Queue) Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) error {
+// Complete records one pending/delivered -> terminal transition for a command
+// owned by clusterID. applied=false means a duplicate/unknown/cross-cluster ACK
+// or a transition already completed by another server pod.
+func (q *Queue) Complete(ctx context.Context, clusterID, id string, status types.CommandStatus, message string) (applied bool, err error) {
 	if status != types.CommandStatusAcked && status != types.CommandStatusNacked {
-		return fmt.Errorf("agentgateway: invalid terminal status %q", status)
+		return false, fmt.Errorf("agentgateway: invalid terminal status %q", status)
 	}
 	const sql = `UPDATE agent_commands SET status = $3, result_message = $4, updated_at = now()
-	             WHERE cluster_id = $1 AND id = $2`
-	_, err := q.db.Pool.Exec(ctx, sql, clusterID, id, status, message)
-	return err
+	             WHERE cluster_id = $1 AND id = $2 AND status IN ('pending', 'delivered')`
+	result, err := q.db.Pool.Exec(ctx, sql, clusterID, id, status, message)
+	if err != nil {
+		return false, err
+	}
+	return result.RowsAffected() == 1, nil
 }

@@ -22,6 +22,7 @@ type Metrics interface {
 	ListenerEvent(ctx context.Context, result string)
 	CommandEvent(ctx context.Context, operation, result string)
 	CommandDuration(ctx context.Context, operation, result string, duration time.Duration)
+	CommandRoundtrip(ctx context.Context, operation, result, stage string, duration time.Duration)
 	CommandBatch(ctx context.Context, size int)
 	Registration(ctx context.Context, operation string, duration time.Duration, err error)
 	StreamEstablish(ctx context.Context, duration time.Duration, err error)
@@ -145,6 +146,12 @@ func (g *Gateway) commandEvent(ctx context.Context, operation, result string) {
 func (g *Gateway) commandDuration(ctx context.Context, operation, result string, duration time.Duration) {
 	if g.metrics != nil {
 		g.metrics.CommandDuration(ctx, operation, result, duration)
+	}
+}
+
+func (g *Gateway) commandRoundtrip(ctx context.Context, operation, result, stage string, duration time.Duration) {
+	if g.metrics != nil {
+		g.metrics.CommandRoundtrip(ctx, operation, result, stage, duration)
 	}
 }
 

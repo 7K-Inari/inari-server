@@ -39,7 +39,9 @@ func (*recordingGatewayMetrics) SessionRenewal(context.Context, int, int, time.D
 func (*recordingGatewayMetrics) ListenerEvent(context.Context, string)                          {}
 func (*recordingGatewayMetrics) CommandEvent(context.Context, string, string)                   {}
 func (*recordingGatewayMetrics) CommandDuration(context.Context, string, string, time.Duration) {}
-func (*recordingGatewayMetrics) CommandBatch(context.Context, int)                              {}
+func (*recordingGatewayMetrics) CommandRoundtrip(context.Context, string, string, string, time.Duration) {
+}
+func (*recordingGatewayMetrics) CommandBatch(context.Context, int) {}
 func (m *recordingGatewayMetrics) Registration(_ context.Context, operation string, duration time.Duration, err error) {
 	m.registrations = append(m.registrations, registrationObservation{operation: operation, duration: duration, err: err})
 }

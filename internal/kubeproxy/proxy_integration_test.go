@@ -943,7 +943,29 @@ func TestProxyUpgradeSplice(t *testing.T) {
 // or the apiserver receives a corrupt mid-stream fragment and resets.
 func TestProxyUpgradeSplicePipelinedBytes(t *testing.T) {
 	database := setupInfra(t)
-	srv, sessions := startProxy(t, database)
+	_, metricsShutdown, err := controlmetrics.New(controlmetrics.Config{
+		ServiceName: "inari-kubeproxy", ServiceVersion: "4.2.0-test", ServiceInstanceID: "pod-upgrade-it",
+		DeploymentEnvironment: "ci", RuntimeMetricsEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var telemetry *Metrics
+	srv, sessions := startProxy(t, database, func(p *ProxyConfig, s *ServerConfig) {
+		telemetry, err = NewMetrics(s.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Metrics = telemetry
+		s.Metrics = telemetry
+		s.Heartbeat.telemetry = telemetry
+	})
+	t.Cleanup(func() {
+		if telemetry != nil {
+			_ = telemetry.Close()
+		}
+		_ = metricsShutdown(context.Background())
+	})
 	// Fake apiserver: upgrade, then assert the pipelined bytes arrive intact
 	// and in order.
 	received := make(chan string, 1)

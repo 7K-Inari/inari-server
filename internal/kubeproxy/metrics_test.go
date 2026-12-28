@@ -137,7 +137,6 @@ func TestCanonicalMetricContract(t *testing.T) {
 	bodyRecorder := httptest.NewRecorder()
 	handler.ServeHTTP(bodyRecorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := bodyRecorder.Body.String()
-	t.Logf("kubeproxy scrape:\n%s", body)
 	for _, want := range []string{
 		`http_request_method="_OTHER"`, fmt.Sprintf("http_route=%q", testKubeproxyProxyRoute),
 		`result="success"`, `error_type="none"`, `reason="none"`,
@@ -480,7 +479,7 @@ func TestCurrentStateUsesLiveRegistriesNotLifecycleEvents(t *testing.T) {
 	if got := kubeproxyGauge(t, scrapeKubeproxyFamilies(t, handler), "inari_kubeproxy_tunnel_sessions_active"); got != 1 {
 		t.Fatalf("active sessions after register = %v, want 1", got)
 	}
-	connection := first.mux.alloc("conn-1")
+	_ = first.mux.alloc("conn-1")
 	if got := kubeproxyGauge(t, scrapeKubeproxyFamilies(t, handler), "inari_kubeproxy_connections_active"); got != 1 {
 		t.Fatalf("active connections after alloc = %v, want 1", got)
 	}
@@ -496,7 +495,6 @@ func TestCurrentStateUsesLiveRegistriesNotLifecycleEvents(t *testing.T) {
 	if got := kubeproxyGauge(t, scrapeKubeproxyFamilies(t, handler), "inari_kubeproxy_connections_active"); got != 0 {
 		t.Fatalf("active connections after idempotent removal = %v, want 0", got)
 	}
-	_ = connection
 	sessions.Unregister(second)
 	if got := kubeproxyGauge(t, scrapeKubeproxyFamilies(t, handler), "inari_kubeproxy_tunnel_sessions_active"); got != 0 {
 		t.Fatalf("active sessions after unregister = %v, want 0", got)

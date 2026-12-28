@@ -60,6 +60,19 @@ func TestPrometheusEventRecoveryFreshnessRetainsEveryHandler(t *testing.T) {
 	}
 }
 
+func TestPrometheusEventRecoveryFreshnessAcceptsSuccessfulEmptyEvidence(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"status":"success","data":{"result":[]}}`)
+	}))
+	defer server.Close()
+	source := &PrometheusEventRecoveryMetricSource{Client: &PrometheusClient{Endpoint: server.URL}, Isolated: true}
+	samples, err := source.LastSuccessStaleness(context.Background())
+	if err != nil || samples == nil || len(samples) != 0 {
+		t.Fatalf("empty freshness evidence = %#v, err=%v; want an executed empty vector", samples, err)
+	}
+}
+
 func TestPrometheusEventRecoveryMetricSourceRejectsSharedSource(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -71,8 +71,42 @@ func TestCollectPrometheusEvidenceRetainsEveryRequiredQuery(t *testing.T) {
 	}
 }
 
+func TestCollectPrometheusEvidenceRetainsEmptyOptionalEvidence(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(query, "ownership_convergence") || strings.Contains(query, "outbox_delivery_last_success") {
+			_, _ = fmt.Fprint(w, `{"status":"success","data":{"result":[]}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"status":"success","data":{"result":[{"value":[1,"0.25"]}]}}`)
+	}))
+	defer server.Close()
+	o := &Orchestrator{
+		opts:      LiveOptions{Prometheus: &PrometheusClient{Endpoint: server.URL}},
+		evidence:  EvidenceStore{ArtifactRoot: t.TempDir(), RunID: "e2e-run-load", ExternalBase: "s3://evidence/agentfleet"},
+		artifacts: map[string]ArtifactReference{},
+	}
+	result := ScenarioResult{ID: "S1"}
+	if err := o.collectPrometheusEvidence(context.Background(), "S1", &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"evidence-ownership-convergence-p95", "evidence-outbox-last-success-staleness"} {
+		samples, ok := result.ServiceMetricEvidence.Queries[id]
+		if !ok || samples == nil || len(samples) != 0 {
+			t.Errorf("optional evidence %s = %#v, present=%v; want retained empty vector", id, samples, ok)
+		}
+		if _, ok := o.artifacts["S1/prometheus-"+id]; !ok {
+			t.Errorf("empty optional raw artifact %s was not retained", id)
+		}
+	}
+}
+
 func TestCanonicalServiceQueryStructure(t *testing.T) {
 	for _, query := range canonicalServiceQueries {
+		if want := strings.HasPrefix(query.id, "evidence-"); query.allowEmpty != want {
+			t.Errorf("%s allowEmpty = %v, want %v for optional evidence only", query.id, query.allowEmpty, want)
+		}
 		if !strings.Contains(query.expression, `service_name="inari-server"`) {
 			t.Errorf("%s is not server-scoped: %s", query.id, query.expression)
 		}
@@ -123,6 +157,11 @@ func TestPrometheusVectorRetainsLabelsAndRejectsInvalidSamples(t *testing.T) {
 	for _, invalid := range []string{`{"result":[]}`, `{"result":[{"value":[1,"NaN"]}]}`, `{"result":[{"value":[1,"+Inf"]}]}`} {
 		if _, err := prometheusVector([]byte(invalid)); err == nil {
 			t.Errorf("invalid vector %s passed", invalid)
+		}
+	}
+	for _, invalid := range []string{`{"result":null}`, `{"result":[{"value":[1,"NaN"]}]}`, `{"result":[{"value":[1,"+Inf"]}]}`} {
+		if _, err := prometheusVectorAllowEmpty([]byte(invalid)); err == nil {
+			t.Errorf("invalid optional vector %s passed", invalid)
 		}
 	}
 }

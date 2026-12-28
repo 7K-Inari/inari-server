@@ -62,7 +62,7 @@ func (p *PrometheusEventRecoveryMetricSource) LastSuccessStaleness(ctx context.C
 	if err != nil {
 		return nil, err
 	}
-	return prometheusVector(raw)
+	return prometheusVectorAllowEmpty(raw)
 }
 
 func (p *PrometheusEventRecoveryMetricSource) value(ctx context.Context) (float64, error) {

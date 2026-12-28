@@ -59,6 +59,7 @@ type canonicalServiceQuery struct {
 	id         string
 	expression string
 	scenarios  map[string]bool
+	allowEmpty bool
 }
 
 func serviceQueryScenarios(values ...string) map[string]bool {
@@ -80,8 +81,8 @@ var canonicalServiceQueries = []canonicalServiceQuery{
 	{id: "query-outbox-oldest-max", expression: `max(inari_outbox_delivery_oldest_age_seconds{service_name="inari-server"}) by (handler)`, scenarios: serviceQueryScenarios("S1", "S2", "S3", "S4", "S5")},
 	{id: "query-outbox-drain-max", expression: `max(inari_outbox_delivery_oldest_age_seconds{service_name="inari-server"}) by (handler) > 300`, scenarios: serviceQueryScenarios("S1", "S2", "S3", "S4", "S5")},
 	{id: "query-authz-reconciliation-staleness", expression: `max(time() - inari_authz_reconciliation_last_success_timestamp_seconds{service_name="inari-server"})`, scenarios: serviceQueryScenarios("S1", "S2", "S3", "S4", "S5")},
-	{id: "evidence-ownership-convergence-p95", expression: `histogram_quantile(0.95, sum(rate(inari_agent_session_ownership_convergence_duration_seconds_bucket{service_name="inari-server"}[5m])) by (le, result))`, scenarios: serviceQueryScenarios("S1", "S2", "S3", "S4", "S5")},
-	{id: "evidence-outbox-last-success-staleness", expression: `max(time() - inari_outbox_delivery_last_success_timestamp_seconds{service_name="inari-server"}) by (handler)`, scenarios: serviceQueryScenarios("S1", "S2", "S3", "S4", "S5")},
+	{id: "evidence-ownership-convergence-p95", expression: `histogram_quantile(0.95, sum(rate(inari_agent_session_ownership_convergence_duration_seconds_bucket{service_name="inari-server"}[5m])) by (le, result))`, scenarios: serviceQueryScenarios("S1", "S2", "S3", "S4", "S5"), allowEmpty: true},
+	{id: "evidence-outbox-last-success-staleness", expression: `max(time() - inari_outbox_delivery_last_success_timestamp_seconds{service_name="inari-server"}) by (handler)`, scenarios: serviceQueryScenarios("S1", "S2", "S3", "S4", "S5"), allowEmpty: true},
 }
 
 func serviceQueriesForScenario(scenario string) []canonicalServiceQuery {
@@ -102,14 +103,28 @@ var evidenceLabelAllowlist = map[string]bool{
 }
 
 func prometheusVector(raw json.RawMessage) ([]ServiceMetricSample, error) {
+	return parsePrometheusVector(raw, false)
+}
+
+func prometheusVectorAllowEmpty(raw json.RawMessage) ([]ServiceMetricSample, error) {
+	return parsePrometheusVector(raw, true)
+}
+
+func parsePrometheusVector(raw json.RawMessage, allowEmpty bool) ([]ServiceMetricSample, error) {
 	var body struct {
 		Result []struct {
 			Metric map[string]string `json:"metric"`
 			Value  [2]any            `json:"value"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(raw, &body); err != nil || len(body.Result) == 0 {
+	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, errors.New("agentfleet: Prometheus vector result is missing")
+	}
+	if len(body.Result) == 0 {
+		if !allowEmpty || body.Result == nil {
+			return nil, errors.New("agentfleet: Prometheus vector result is missing")
+		}
+		return []ServiceMetricSample{}, nil
 	}
 	samples := make([]ServiceMetricSample, 0, len(body.Result))
 	for _, result := range body.Result {
@@ -208,7 +223,11 @@ func (o *Orchestrator) collectPrometheusEvidence(ctx context.Context, scenario s
 		raw, err := o.opts.Prometheus.Query(ctx, item.expression)
 		var samples []ServiceMetricSample
 		if err == nil {
-			samples, err = prometheusVector(raw)
+			if item.allowEmpty {
+				samples, err = prometheusVectorAllowEmpty(raw)
+			} else {
+				samples, err = prometheusVector(raw)
+			}
 		}
 		if err == nil {
 			err = o.recordEvidence(result, scenario, "prometheus-"+item.id, PrometheusQueryEvidence{Query: item.expression, Data: raw})

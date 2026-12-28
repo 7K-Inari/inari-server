@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -200,6 +201,121 @@ func TestPoolMetricsCountersUseDeltasAndResets(t *testing.T) {
 	// value once rather than decrementing or discarding it.
 	snapshot(4, 750*time.Millisecond, 1, 0)
 	assertCounters(19, 3.25, 6, 1)
+}
+
+func TestCanonicalW3HistogramContracts(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	adapter := any(AgentGatewayMetrics{})
+	domain, ok := adapter.(interface {
+		CommandRoundtrip(context.Context, string, string, string, time.Duration)
+		Sync(context.Context, string, time.Duration, error)
+		OwnershipConvergence(context.Context, time.Duration, error)
+	})
+	if !ok {
+		t.Fatal("AgentGatewayMetrics lacks canonical roundtrip/sync/ownership observation methods")
+	}
+	ctx := context.Background()
+	domain.CommandRoundtrip(ctx, "register_argocd_app", "success", "total", 50*time.Millisecond)
+	domain.CommandRoundtrip(ctx, "raw-cluster-command", "raw error", "raw-stage", -time.Second)
+	domain.Sync(ctx, "full", time.Second, nil)
+	domain.Sync(ctx, "raw-tenant-kind", time.Second, errors.New("private failure"))
+	domain.OwnershipConvergence(ctx, 100*time.Millisecond, nil)
+
+	families := scrapeMetricFamilies(t, h)
+	for name, wantBuckets := range map[string][]float64{
+		"inari_agent_command_roundtrip_duration_seconds":             {0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60},
+		"inari_agent_sync_duration_seconds":                          {0.5, 1, 5, 10, 30, 60, 120, 180, 300, 600},
+		"inari_agent_session_ownership_convergence_duration_seconds": {0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 30, 60, 300},
+	} {
+		family := families[name]
+		if family == nil || family.GetType().String() != "HISTOGRAM" {
+			t.Errorf("%s family = %+v, want HISTOGRAM", name, family)
+			continue
+		}
+		if len(family.Metric) == 0 {
+			t.Errorf("%s has no observations", name)
+			continue
+		}
+		gotBuckets := family.Metric[0].Histogram.Bucket
+		if len(gotBuckets) != len(wantBuckets)+1 || !math.IsInf(gotBuckets[len(gotBuckets)-1].GetUpperBound(), 1) {
+			t.Errorf("%s buckets = %+v, want declared finite buckets plus +Inf", name, gotBuckets)
+			continue
+		}
+		for i, want := range wantBuckets {
+			if got := gotBuckets[i].GetUpperBound(); got != want {
+				t.Errorf("%s bucket %d = %v, want %v", name, i, got, want)
+			}
+		}
+	}
+	bodyRecorder := httptest.NewRecorder()
+	h.ServeHTTP(bodyRecorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := bodyRecorder.Body.String()
+	for _, want := range []string{
+		`operation="register_argocd_app"`, `result="success"`, `stage="total"`,
+		`operation="other"`, `stage="other"`, `sync_kind="full"`, `sync_kind="other"`,
+		`scope="gateway"`, `le="0.05"`, `le="600"`, `le="300"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("W3 histogram scrape missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"raw-cluster-command", "raw error", "raw-stage", "raw-tenant-kind", "private failure", `scope="agent"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("W3 histogram scrape leaked unbounded value %q", forbidden)
+		}
+	}
+}
+
+func TestOutboxDeliveryLastSuccessOnlyAdvancesForDeliveredRegisteredHandlers(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	ctx := context.Background()
+	outbox := OutboxMetrics{}
+	outbox.RecordDelivery(ctx, "notifications", audit.OutcomeDelivered, time.Millisecond)
+
+	families := scrapeMetricFamilies(t, h)
+	family := families["inari_outbox_delivery_last_success_timestamp_seconds"]
+	if family == nil {
+		t.Fatal("last-success timestamp is missing after a durable delivered outcome")
+	}
+	if got := family.GetType().String(); got != "GAUGE" {
+		t.Fatalf("last-success timestamp type = %s, want GAUGE", got)
+	}
+	if len(family.Metric) != 1 || family.Metric[0].Gauge.GetValue() <= 0 {
+		t.Fatalf("last-success timestamp samples = %+v, want one current timestamp", family.Metric)
+	}
+	applicationLabels := 0
+	for _, label := range family.Metric[0].Label {
+		if strings.HasPrefix(label.GetName(), "otel_scope_") {
+			continue
+		}
+		applicationLabels++
+		if label.GetName() != "handler" || label.GetValue() != "notifications" {
+			t.Errorf("last-success application label = %s=%q, want handler=notifications", label.GetName(), label.GetValue())
+		}
+	}
+	if applicationLabels != 1 {
+		t.Fatalf("last-success application label count = %d, want one", applicationLabels)
+	}
+
+	outbox.RecordDelivery(ctx, "test-only-unregistered", audit.OutcomeDelivered, time.Millisecond)
+	outbox.RecordDelivery(ctx, "notifications", audit.OutcomeRetry, time.Millisecond)
+	outbox.RecordDelivery(ctx, "notifications", audit.OutcomeDeadLetter, time.Millisecond)
+	outbox.RecordRetry(ctx, "notifications", audit.RetryHandlerError)
+	families = scrapeMetricFamilies(t, h)
+	if got := len(families["inari_outbox_delivery_last_success_timestamp_seconds"].Metric); got != 1 {
+		t.Fatalf("last-success series count = %d, want one registered handler", got)
+	}
+}
+
+func TestSessionGaugesAreAbsentWithoutExplicitServerState(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	AgentGatewayMetrics{}.SessionEvent(context.Background(), "acquire", "acquired")
+	families := scrapeMetricFamilies(t, h)
+	for _, name := range []string{"inari_agent_sessions_active", "inari_agent_sessions_local"} {
+		if family := families[name]; family != nil {
+			t.Errorf("%s emitted without explicit DB-backed server state: %+v", name, family)
+		}
+	}
 }
 
 func TestPoolMetricsConcurrentSnapshotsDoNotDoubleCount(t *testing.T) {

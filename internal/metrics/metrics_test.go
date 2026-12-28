@@ -9,9 +9,25 @@ import (
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/db"
+	io_prometheus_client "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 )
+
+func scrapeMetricFamilies(t *testing.T, h http.Handler) map[string]*io_prometheus_client.MetricFamily {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+	}
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(rec.Body.String()))
+	if err != nil {
+		t.Fatalf("parse scrape: %v", err)
+	}
+	return families
+}
 
 func newTestMetricsHandler(t *testing.T) http.Handler {
 	t.Helper()
@@ -25,6 +41,108 @@ func newTestMetricsHandler(t *testing.T) http.Handler {
 		}
 	})
 	return h
+}
+
+func TestAgentSessionSnapshotsAreObservableAndInvalidGlobalIsOmitted(t *testing.T) {
+	state := &AgentSessionMetricsState{}
+	h, shutdown, err := New(Config{AgentSessions: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := shutdown(context.Background()); err != nil {
+			t.Errorf("metrics shutdown: %v", err)
+		}
+	}()
+
+	state.PublishLocal(3)
+	families := scrapeMetricFamilies(t, h)
+	local := families["inari_agent_sessions_local"]
+	if local == nil || len(local.GetMetric()) != 1 {
+		t.Fatalf("local sessions family = %+v, want one sample", local)
+	}
+	if got := local.GetMetric()[0].GetGauge().GetValue(); got != 3 {
+		t.Fatalf("local sessions = %v, want 3", got)
+	}
+	if families["inari_agent_sessions_active"] != nil {
+		t.Fatal("global sessions emitted before the first valid DB poll")
+	}
+
+	state.PublishGlobal(7, true)
+	families = scrapeMetricFamilies(t, h)
+	active := families["inari_agent_sessions_active"]
+	if active == nil || active.GetType().String() != "GAUGE" {
+		t.Fatalf("active sessions family = %+v, want observable gauge", active)
+	}
+	if got := active.GetMetric()[0].GetGauge().GetValue(); got != 7 {
+		t.Fatalf("global sessions = %v, want 7", got)
+	}
+	if families["inari_agent_sessions_active_total"] != nil {
+		t.Fatal("legacy active-session UpDownCounter alias is still emitted")
+	}
+
+	state.PublishGlobal(0, false)
+	families = scrapeMetricFamilies(t, h)
+	if families["inari_agent_sessions_active"] != nil {
+		t.Fatal("invalid global DB snapshot was exported instead of omitted")
+	}
+	state.PublishGlobal(4, true)
+	if got := scrapeMetricFamilies(t, h)["inari_agent_sessions_active"].GetMetric()[0].GetGauge().GetValue(); got != 4 {
+		t.Fatalf("recovered global sessions = %v, want 4", got)
+	}
+}
+
+func TestStandardRuntimeCollectorsAreServerOptInAndWithinReserve(t *testing.T) {
+	plain := newTestMetricsHandler(t)
+	plainFamilies := scrapeMetricFamilies(t, plain)
+	for _, name := range []string{"go_goroutines", "process_cpu_seconds_total"} {
+		if plainFamilies[name] != nil {
+			t.Errorf("default New() unexpectedly emitted runtime family %s", name)
+		}
+	}
+
+	h, shutdown, err := New(Config{
+		ServiceName: "inari-server", ServiceVersion: "1.2.3", ServiceInstanceID: "pod-uid-123",
+		DeploymentEnvironment: "ci", RuntimeMetricsEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := shutdown(context.Background()); err != nil {
+			t.Errorf("metrics shutdown: %v", err)
+		}
+	}()
+	families := scrapeMetricFamilies(t, h)
+	series := 0
+	for name, family := range families {
+		if !strings.HasPrefix(name, "go_") && !strings.HasPrefix(name, "process_") {
+			continue
+		}
+		series += len(family.Metric)
+		for _, sample := range family.Metric {
+			labels := map[string]string{}
+			for _, label := range sample.Label {
+				labels[label.GetName()] = label.GetValue()
+			}
+			for key, want := range map[string]string{
+				"service_name": "inari-server", "service_version": "1.2.3",
+				"service_instance_id": "pod-uid-123", "deployment_environment_name": "ci",
+			} {
+				if labels[key] != want {
+					t.Errorf("%s %s = %q, want %q", name, key, labels[key], want)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"go_goroutines", "process_cpu_seconds_total"} {
+		if families[name] == nil {
+			t.Errorf("server runtime family %s is missing", name)
+		}
+	}
+	if series == 0 || series > 512 {
+		t.Fatalf("standard runtime series = %d, want 1..512", series)
+	}
 }
 
 func TestHandlerResourceIdentityAndCanonicalBuckets(t *testing.T) {

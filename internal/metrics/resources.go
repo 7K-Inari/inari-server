@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	promclient "github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 )
@@ -40,4 +41,22 @@ func resourceConstantLabelFilter() attribute.Filter {
 		serviceInstanceIDKey,
 		deploymentEnvKey,
 	)
+}
+
+func prometheusResourceLabels(res *resource.Resource) promclient.Labels {
+	keys := map[attribute.Key]string{
+		serviceNameKey:       "service_name",
+		serviceVersionKey:    "service_version",
+		serviceInstanceIDKey: "service_instance_id",
+		deploymentEnvKey:     "deployment_environment_name",
+	}
+	labels := promclient.Labels{}
+	iter := res.Set().Iter()
+	for iter.Next() {
+		attr := iter.Attribute()
+		if name, ok := keys[attr.Key]; ok {
+			labels[name] = attr.Value.AsString()
+		}
+	}
+	return labels
 }

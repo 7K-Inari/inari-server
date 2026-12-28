@@ -79,7 +79,7 @@ func TestAgentDomainObservationComposition(t *testing.T) {
 	}
 	source := string(raw)
 	for _, want := range []string{
-		"agentMetrics := metrics.AgentGatewayMetrics{}",
+		"agentMetrics := metrics.NewAgentGatewayMetrics(sessionMetrics)",
 		"WithMetrics(agentMetrics)",
 		"agentgateway.ObservationInterceptor(agentMetrics)",
 	} {
@@ -125,6 +125,9 @@ func TestMetricsPrivateListenerComposition(t *testing.T) {
 		"ServiceInstanceID: instanceID",
 		"DeploymentEnvironment: cfg.DeploymentEnvironment",
 		"OTLPEnabled: cfg.OTLPMetricsEnabled",
+		"AgentSessions: sessionMetrics",
+		"RuntimeMetricsEnabled: true",
+		"sessionMetrics := &metrics.AgentSessionMetricsState{}",
 		"Addr: cfg.MetricsAddr",
 		"ReadHeaderTimeout:",
 		"metricsShutdown",

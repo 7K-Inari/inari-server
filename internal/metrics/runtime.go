@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -15,6 +16,7 @@ import (
 var (
 	outboxDeliveryOutcomes         metric.Int64Counter
 	outboxDeliveryDuration         metric.Float64Histogram
+	outboxDeliveryLastSuccess      metric.Float64Gauge
 	outboxBacklog                  metric.Int64Gauge
 	outboxOldestAge                metric.Float64Gauge
 	outboxDeadLetters              metric.Int64Gauge
@@ -23,14 +25,18 @@ var (
 	outboxReplayEvents             metric.Int64Counter
 	outboxRetentionEvents          metric.Int64Counter
 	agentSessionEvents             metric.Int64Counter
-	agentSessionsActive            metric.Int64UpDownCounter
+	agentSessionsActive            metric.Int64ObservableGauge
+	agentSessionsLocal             metric.Int64ObservableGauge
 	agentRenewalOperations         metric.Int64Counter
 	agentRenewalSessions           metric.Int64Counter
 	agentRenewalDuration           metric.Float64Histogram
 	agentListenerEvents            metric.Int64Counter
 	agentCommandEvents             metric.Int64Counter
 	agentCommandDuration           metric.Float64Histogram
+	agentCommandRoundtripDuration  metric.Float64Histogram
 	agentCommandBatchSize          metric.Int64Histogram
+	agentSyncDuration              metric.Float64Histogram
+	agentOwnershipConvergence      metric.Float64Histogram
 	agentRegistrationDuration      metric.Float64Histogram
 	agentRegistrationEvents        metric.Int64Counter
 	agentStreamEstablishDuration   metric.Float64Histogram
@@ -60,6 +66,7 @@ var (
 func initializeRuntimeInstruments() {
 	outboxDeliveryOutcomes, _ = meter.Int64Counter("inari.outbox.delivery.outcomes")
 	outboxDeliveryDuration, _ = meter.Float64Histogram("inari.outbox.delivery.duration", metric.WithUnit("s"))
+	outboxDeliveryLastSuccess, _ = meter.Float64Gauge("inari.outbox.delivery.last_success_timestamp", metric.WithUnit("s"))
 	outboxBacklog, _ = meter.Int64Gauge("inari.outbox.delivery.backlog")
 	outboxOldestAge, _ = meter.Float64Gauge("inari.outbox.delivery.oldest_age", metric.WithUnit("s"))
 	outboxDeadLetters, _ = meter.Int64Gauge("inari.outbox.delivery.dead_letters")
@@ -68,14 +75,18 @@ func initializeRuntimeInstruments() {
 	outboxReplayEvents, _ = meter.Int64Counter("inari.outbox.replay.events")
 	outboxRetentionEvents, _ = meter.Int64Counter("inari.outbox.retention.events")
 	agentSessionEvents, _ = meter.Int64Counter("inari.agent.session.events")
-	agentSessionsActive, _ = meter.Int64UpDownCounter("inari.agent.sessions.active")
+	agentSessionsActive, _ = meter.Int64ObservableGauge("inari.agent.sessions.active")
+	agentSessionsLocal, _ = meter.Int64ObservableGauge("inari.agent.sessions.local")
 	agentRenewalOperations, _ = meter.Int64Counter("inari.agent.session.renewal.operations")
 	agentRenewalSessions, _ = meter.Int64Counter("inari.agent.session.renewal.sessions")
 	agentRenewalDuration, _ = meter.Float64Histogram("inari.agent.session.renewal.duration", metric.WithUnit("s"))
 	agentListenerEvents, _ = meter.Int64Counter("inari.agent.listener.events")
 	agentCommandEvents, _ = meter.Int64Counter("inari.agent.command.events")
 	agentCommandDuration, _ = meter.Float64Histogram("inari.agent.command.duration", metric.WithUnit("s"))
+	agentCommandRoundtripDuration, _ = meter.Float64Histogram("inari.agent.command.roundtrip.duration", metric.WithUnit("s"))
 	agentCommandBatchSize, _ = meter.Int64Histogram("inari.agent.command.delivered_batch.size")
+	agentSyncDuration, _ = meter.Float64Histogram("inari.agent.sync.duration", metric.WithUnit("s"))
+	agentOwnershipConvergence, _ = meter.Float64Histogram("inari.agent.session.ownership.convergence.duration", metric.WithUnit("s"))
 	agentRegistrationDuration, _ = meter.Float64Histogram("inari.agent.registration.duration", metric.WithUnit("s"))
 	agentRegistrationEvents, _ = meter.Int64Counter("inari.agent.registration.events")
 	agentStreamEstablishDuration, _ = meter.Float64Histogram("inari.agent.stream.establish.duration", metric.WithUnit("s"))
@@ -109,6 +120,67 @@ func operationResult(err error) string {
 	return "success"
 }
 
+// AgentSessionMetricsState holds scrape-safe snapshots. The gateway publishes
+// DB state from its bounded polling loop; observable callbacks only read atomics.
+type AgentSessionMetricsState struct {
+	global      atomic.Int64
+	globalValid atomic.Bool
+	local       atomic.Int64
+}
+
+// PublishGlobal replaces the cluster-wide DB snapshot. Invalid snapshots are
+// deliberately omitted rather than exported as zero or retained stale values.
+func (s *AgentSessionMetricsState) PublishGlobal(count int64, valid bool) {
+	if s == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	s.global.Store(count)
+	s.globalValid.Store(valid)
+}
+
+// PublishLocal replaces the exact process-local registry length.
+func (s *AgentSessionMetricsState) PublishLocal(count int) {
+	if s == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	s.local.Store(int64(count))
+}
+
+func (s *AgentSessionMetricsState) globalSnapshot() (int64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	return s.global.Load(), s.globalValid.Load()
+}
+
+func (s *AgentSessionMetricsState) localSnapshot() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.local.Load()
+}
+
+var registeredOutboxHandlers = map[string]struct{}{
+	"authz-tuple-writer": {}, "resource-target-authz": {}, "notifications": {},
+	"orchestrator-resume": {}, "policy-distribute": {}, "tzf-resume": {},
+	"tenant-deletion-resume": {}, "fleet-resume": {}, "scaffold-resume": {},
+	"addons-fleet-reconcile": {}, "clusterdex-reconcile": {},
+	"git-webhook-finalizer": {}, "rbac-materialize": {},
+}
+
+// IsRegisteredOutboxHandler reports whether handler is part of the finite
+// production registration set authorized for the last-success timestamp.
+func IsRegisteredOutboxHandler(handler string) bool {
+	_, ok := registeredOutboxHandlers[handler]
+	return ok
+}
+
 // OutboxMetrics adapts the worker's narrow telemetry interface.
 type OutboxMetrics struct{}
 
@@ -116,6 +188,9 @@ func (OutboxMetrics) RecordDelivery(ctx context.Context, handler string, outcome
 	attrs := metric.WithAttributes(attribute.String("handler", handler), attribute.String("outcome", string(outcome)))
 	outboxDeliveryOutcomes.Add(ctx, 1, attrs)
 	outboxDeliveryDuration.Record(ctx, duration.Seconds(), attrs)
+	if outcome == audit.OutcomeDelivered && IsRegisteredOutboxHandler(handler) {
+		outboxDeliveryLastSuccess.Record(ctx, float64(time.Now().Unix()), metric.WithAttributes(attribute.String("handler", handler)))
+	}
 }
 func (OutboxMetrics) RecordRetry(ctx context.Context, handler string, reason audit.RetryReason) {
 	outboxRetries.Add(ctx, 1, metric.WithAttributes(attribute.String("handler", handler), attribute.String("reason", string(reason))))
@@ -137,16 +212,19 @@ func (OutboxMetrics) RecordListener(ctx context.Context, result string) {
 }
 
 // AgentGatewayMetrics adapts session, listener and command telemetry.
-type AgentGatewayMetrics struct{}
+type AgentGatewayMetrics struct {
+	sessions *AgentSessionMetricsState
+}
+
+// NewAgentGatewayMetrics shares the server's explicit session snapshot state.
+// The zero value remains a valid event-only adapter for isolated module tests.
+func NewAgentGatewayMetrics(sessions *AgentSessionMetricsState) AgentGatewayMetrics {
+	return AgentGatewayMetrics{sessions: sessions}
+}
 
 func (AgentGatewayMetrics) SessionEvent(ctx context.Context, operation, result string) {
 	attrs := metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result))
 	agentSessionEvents.Add(ctx, 1, attrs)
-	if operation == "acquire" && result == "acquired" {
-		agentSessionsActive.Add(ctx, 1)
-	} else if operation == "evict" {
-		agentSessionsActive.Add(ctx, -1)
-	}
 }
 func (AgentGatewayMetrics) SessionRenewal(ctx context.Context, renewed, lost int, duration time.Duration, err error) {
 	result := operationResult(err)
@@ -164,6 +242,44 @@ func (AgentGatewayMetrics) CommandEvent(ctx context.Context, operation, result s
 func (AgentGatewayMetrics) CommandDuration(ctx context.Context, operation, result string, duration time.Duration) {
 	agentCommandDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result)))
 }
+
+func finiteMetricValue(value string, allowed ...string) string {
+	for _, candidate := range allowed {
+		if value == candidate {
+			return value
+		}
+	}
+	return "other"
+}
+
+func nonNegativeSeconds(duration time.Duration) float64 {
+	if duration < 0 {
+		return 0
+	}
+	return duration.Seconds()
+}
+
+func (AgentGatewayMetrics) CommandRoundtrip(ctx context.Context, operation, result, stage string, duration time.Duration) {
+	operation = finiteMetricValue(operation,
+		"register_argocd_app", "register_argocd_appset", "register_argocd_app_manifest", "invoke_action", "resync")
+	result = finiteMetricValue(result, "success", "error", "quality", "client_canceled")
+	stage = finiteMetricValue(stage, "dispatch_wait", "delivery", "execution", "ack_processing", "total")
+	agentCommandRoundtripDuration.Record(ctx, nonNegativeSeconds(duration), metric.WithAttributes(
+		attribute.String("operation", operation), attribute.String("result", result), attribute.String("stage", stage),
+	))
+}
+
+func (AgentGatewayMetrics) Sync(ctx context.Context, syncKind string, duration time.Duration, err error) {
+	syncKind = finiteMetricValue(syncKind, "incremental", "full", "resync", "status", "capability")
+	agentSyncDuration.Record(ctx, nonNegativeSeconds(duration), metric.WithAttributes(
+		attribute.String("sync_kind", syncKind), attribute.String("result", operationResult(err)), attribute.String("scope", "gateway"),
+	))
+}
+
+func (AgentGatewayMetrics) OwnershipConvergence(ctx context.Context, duration time.Duration, err error) {
+	agentOwnershipConvergence.Record(ctx, nonNegativeSeconds(duration), metric.WithAttributes(attribute.String("result", operationResult(err))))
+}
+
 func (AgentGatewayMetrics) CommandBatch(ctx context.Context, size int) {
 	agentCommandBatchSize.Record(ctx, int64(size))
 }

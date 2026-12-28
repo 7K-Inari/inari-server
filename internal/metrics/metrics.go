@@ -14,6 +14,7 @@ import (
 	"time"
 
 	promclient "github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -89,6 +90,8 @@ type Config struct {
 	DeploymentEnvironment string
 	OTLPEnabled           bool
 	OTLPExportInterval    time.Duration
+	AgentSessions         *AgentSessionMetricsState
+	RuntimeMetricsEnabled bool
 	Logger                *slog.Logger
 }
 
@@ -126,15 +129,15 @@ func histogramView(name string, boundaries []float64) sdkmetric.View {
 }
 
 func catalogViews() []sdkmetric.View {
-	views := make([]sdkmetric.View, 0, 11)
+	views := make([]sdkmetric.View, 0, 14)
 	for _, view := range []struct {
 		names      []string
 		boundaries []float64
 	}{
 		{names: []string{"http.server.request.duration", "inari.fga.check.duration", "inari.agent.session.renewal.duration", "inari.capability.operation.duration"}, boundaries: apiHTTPBuckets},
-		{names: []string{"inari.agent.command.duration"}, boundaries: commandACKBuckets},
-		{names: []string{"inari.outbox.delivery.duration", "inari.authz.reconciliation.duration"}, boundaries: eventDeliveryBuckets},
-		{names: []string{"inari.authz.rebuild.duration", "inari.agent.registration.duration", "inari.agent.stream.establish.duration"}, boundaries: syncBuckets},
+		{names: []string{"inari.agent.command.duration", "inari.agent.command.roundtrip.duration"}, boundaries: commandACKBuckets},
+		{names: []string{"inari.outbox.delivery.duration", "inari.authz.reconciliation.duration", "inari.agent.session.ownership.convergence.duration"}, boundaries: eventDeliveryBuckets},
+		{names: []string{"inari.authz.rebuild.duration", "inari.agent.registration.duration", "inari.agent.stream.establish.duration", "inari.agent.sync.duration"}, boundaries: syncBuckets},
 		{names: []string{"inari.agent.command.delivered_batch.size"}, boundaries: batchSizeBuckets},
 	} {
 		for _, name := range view.names {
@@ -170,6 +173,12 @@ func New(configs ...Config) (http.Handler, func(context.Context) error, error) {
 		if provided.OTLPExportInterval > 0 {
 			cfg.OTLPExportInterval = provided.OTLPExportInterval
 		}
+		if provided.AgentSessions != nil {
+			cfg.AgentSessions = provided.AgentSessions
+		}
+		if provided.RuntimeMetricsEnabled {
+			cfg.RuntimeMetricsEnabled = true
+		}
 		if provided.Logger != nil {
 			cfg.Logger = provided.Logger
 		}
@@ -179,6 +188,15 @@ func New(configs ...Config) (http.Handler, func(context.Context) error, error) {
 		return nil, nil, fmt.Errorf("metrics: resource: %w", err)
 	}
 	reg := promclient.NewRegistry()
+	if cfg.RuntimeMetricsEnabled {
+		runtimeRegisterer := promclient.WrapRegistererWith(prometheusResourceLabels(res), reg)
+		if err := runtimeRegisterer.Register(collectors.NewGoCollector()); err != nil {
+			return nil, nil, fmt.Errorf("metrics: Go runtime collector: %w", err)
+		}
+		if err := runtimeRegisterer.Register(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})); err != nil {
+			return nil, nil, fmt.Errorf("metrics: process runtime collector: %w", err)
+		}
+	}
 	exp, err := otelprom.New(
 		otelprom.WithRegisterer(reg),
 		otelprom.WithResourceAsConstantLabels(resourceConstantLabelFilter()),
@@ -202,9 +220,32 @@ func New(configs ...Config) (http.Handler, func(context.Context) error, error) {
 	mp := sdkmetric.NewMeterProvider(opts...)
 	otel.SetMeterProvider(mp)
 	initializeInstruments()
+	var sessionCallback metric.Registration
+	if cfg.AgentSessions != nil {
+		sessionCallback, err = meter.RegisterCallback(func(_ context.Context, observer metric.Observer) error {
+			observer.ObserveInt64(agentSessionsLocal, cfg.AgentSessions.localSnapshot())
+			if count, valid := cfg.AgentSessions.globalSnapshot(); valid {
+				observer.ObserveInt64(agentSessionsActive, count)
+			}
+			return nil
+		}, agentSessionsActive, agentSessionsLocal)
+		if err != nil {
+			_ = mp.Shutdown(context.Background())
+			return nil, nil, fmt.Errorf("metrics: agent session callback: %w", err)
+		}
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
-	return mux, mp.Shutdown, nil
+	shutdown := func(ctx context.Context) error {
+		if sessionCallback != nil {
+			if err := sessionCallback.Unregister(); err != nil {
+				_ = mp.Shutdown(ctx)
+				return err
+			}
+		}
+		return mp.Shutdown(ctx)
+	}
+	return mux, shutdown, nil
 }
 
 // RecordCacheOp counts one cache operation (hit/miss/error drives the hit

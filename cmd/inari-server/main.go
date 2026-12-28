@@ -450,12 +450,15 @@ func run() error {
 		}
 		instanceID = host + "/" + uuid.NewString()
 	}
+	sessionMetrics := &metrics.AgentSessionMetricsState{}
 	metricsHandler, metricsShutdown, err := metrics.New(metrics.Config{
 		ServiceName:           "inari-server",
 		ServiceVersion:        cfg.ServerVersion,
 		ServiceInstanceID:     instanceID,
 		DeploymentEnvironment: cfg.DeploymentEnvironment,
 		OTLPEnabled:           cfg.OTLPMetricsEnabled,
+		AgentSessions:         sessionMetrics,
+		RuntimeMetricsEnabled: true,
 		Logger:                log,
 	})
 	if err != nil {
@@ -680,7 +683,7 @@ func run() error {
 		PingInterval:            cfg.AgentPingInterval,
 		StreamMaxRecvBytes:      cfg.AgentStreamMaxRecvBytes,
 	}
-	agentMetrics := metrics.AgentGatewayMetrics{}
+	agentMetrics := metrics.NewAgentGatewayMetrics(sessionMetrics)
 	gateway := agentgateway.NewGateway(database, registry, idp, caps, auditStore, agentGWCfg).
 		WithMetrics(agentMetrics).
 		WithSecretWriter(secretWriter).WithPlatformResources(platformResourcesSvc).

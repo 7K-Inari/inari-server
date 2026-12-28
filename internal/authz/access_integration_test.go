@@ -4,6 +4,7 @@ package authz
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -189,5 +190,58 @@ func TestSemanticCacheFailureUsesDirectOpenFGA(t *testing.T) {
 	request.Resource.ID = "missing"
 	if allowed, err := authorizer.Check(ctx, request); err != nil || allowed {
 		t.Fatalf("cache-failure direct deny = %t, %v", allowed, err)
+	}
+}
+
+func TestSemanticRedisGenerationLossDoesNotRestoreStaleDecision(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	redisEndpoint, err := testutil.SharedRedis(ctx)
+	if err != nil {
+		t.Skipf("testcontainers unavailable: %v", err)
+	}
+	backend, err := cache.NewRedis("redis://" + redisEndpoint + "/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close(context.Background())
+	store := newModelV2IntegrationStore(t, ctx)
+	direct := directSemanticForIntegration(t, store)
+	authorizer := NewCachedSemanticAuthorizer(direct, backend, "redis", time.Minute)
+	invalidating := NewInvalidatingStore(store, backend, "redis")
+
+	request := canonicalCheckRequest()
+	request.OrgID = OrgID(fmt.Sprintf("org:generation-loss-%d", time.Now().UnixNano()))
+	request.Subject.OrgID = request.OrgID
+	request.Resource.OrgID = request.OrgID
+	relation := modelV2Relation(t, string(request.Action), request.Resource.Kind)
+	allow := Tuple{User: "user:user-1", Relation: "allow_" + relation, Object: modelV2Object(t, request.Resource)}
+	writeModelV2Tuples(t, ctx, store, []Tuple{allow})
+	if allowed, err := authorizer.Check(ctx, request); err != nil || !allowed {
+		t.Fatalf("prime Check = %t, %v; want allow", allowed, err)
+	}
+	if err := invalidating.DeleteTuplesForOrganization(ctx, request.OrgID, []Tuple{allow}); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := direct.Check(ctx, request); err != nil || allowed {
+		t.Fatalf("direct revocation setup = %t, %v; want deny", allowed, err)
+	}
+	revokedGeneration, hit, err := backend.Get(ctx, organizationGenerationKey(request.OrgID))
+	if err != nil || !hit {
+		t.Fatalf("revoked generation = %q, hit=%t, err=%v", revokedGeneration, hit, err)
+	}
+	if err := backend.Delete(ctx, organizationGenerationKey(request.OrgID)); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := authorizer.Check(ctx, request); err != nil || allowed {
+		t.Fatalf("Check after real Redis generation loss = %t, %v; want fresh deny", allowed, err)
+	}
+	recoveredGeneration, hit, err := backend.Get(ctx, organizationGenerationKey(request.OrgID))
+	if err != nil || !hit {
+		t.Fatalf("recovered generation = %q, hit=%t, err=%v", recoveredGeneration, hit, err)
+	}
+	requireOpaqueGenerationToken(t, recoveredGeneration)
+	if recoveredGeneration == revokedGeneration {
+		t.Fatal("real Redis generation loss restored the revoked token")
 	}
 }

@@ -183,15 +183,14 @@ func TestInvalidatingStoreOrganizationDoesNotFlushOtherOrganizationOrPlatform(t 
 		t.Fatal(err)
 	}
 	platformGeneration, _, _ := backend.Get(ctx, platformBreakGlassGenerationKey)
-	if platformGeneration != "1" {
-		t.Fatalf("platform generation = %q, want 1", platformGeneration)
-	}
+	requireOpaqueGenerationToken(t, platformGeneration)
 	if err := invalidating.DeletePlatformBreakGlassTuples(ctx, []Tuple{{User: "user:root", Relation: RelationSuperuser, Object: ObjectPlatform}}); err != nil {
 		t.Fatal(err)
 	}
-	platformGeneration, _, _ = backend.Get(ctx, platformBreakGlassGenerationKey)
-	if platformGeneration != "2" {
-		t.Fatalf("platform generation = %q, want 2", platformGeneration)
+	rotatedPlatformGeneration, _, _ := backend.Get(ctx, platformBreakGlassGenerationKey)
+	requireOpaqueGenerationToken(t, rotatedPlatformGeneration)
+	if rotatedPlatformGeneration == platformGeneration {
+		t.Fatal("platform delete reused its prior generation token")
 	}
 	finalB, _, _ := backend.Get(ctx, organizationGenerationKey(orgB.OrgID))
 	if finalB != beforeB {
@@ -292,7 +291,7 @@ func TestCachedSemanticAuthorizerBatchCheckNeverUsesCache(t *testing.T) {
 }
 
 func TestInvalidatingStoreConcurrentOrganizationInvalidation(t *testing.T) {
-	backend := cache.NewMemory(100)
+	backend := &operationCountingCache{Cache: cache.NewMemory(100)}
 	store := &releaseCountingStore{countingStore: newCountingStore(), release: ModelV2Version}
 	invalidating := NewInvalidatingStore(store, backend, "memory")
 	const workers = 8
@@ -314,11 +313,21 @@ func TestInvalidatingStoreConcurrentOrganizationInvalidation(t *testing.T) {
 		}()
 	}
 	wait.Wait()
+	generations := make(map[OrgID]string, 2)
 	for _, orgID := range []OrgID{"org:a", "org:b"} {
-		generation, _, err := backend.Get(context.Background(), organizationGenerationKey(orgID))
-		if err != nil || generation != "80" {
-			t.Errorf("%s generation = %q, %v; want 80", orgID, generation, err)
+		generation, hit, err := backend.Get(context.Background(), organizationGenerationKey(orgID))
+		if err != nil || !hit {
+			t.Errorf("%s generation = %q, hit=%t, err=%v", orgID, generation, hit, err)
+			continue
 		}
+		requireOpaqueGenerationToken(t, generation)
+		generations[orgID] = generation
+	}
+	if generations["org:a"] == generations["org:b"] {
+		t.Fatal("concurrent organization writers shared a generation token")
+	}
+	if increments := backend.increments.Load(); increments != 0 {
+		t.Fatalf("V2 scoped writers used numeric Increment %d times", increments)
 	}
 }
 
@@ -374,5 +383,34 @@ func TestCachedSemanticAuthorizerCannotServeStaleSetFromPriorGeneration(t *testi
 	}
 	if calls := inner.calls.Load(); calls != 2 {
 		t.Fatalf("inner calls = %d, want stale generation entry bypassed", calls)
+	}
+}
+
+func TestCachedSemanticAuthorizerGenerationEvictionDoesNotRestoreStaleDecision(t *testing.T) {
+	ctx := context.Background()
+	backend := cache.NewMemory(10)
+	inner := newCountingSemanticAuthorizer()
+	request := canonicalCheckRequest()
+	inner.setAllowed(request, true)
+	authorizer := NewCachedSemanticAuthorizer(inner, backend, "memory", time.Minute)
+	if allowed, err := authorizer.Check(ctx, request); err != nil || !allowed {
+		t.Fatalf("prime Check = %t, %v; want allow", allowed, err)
+	}
+
+	store := &releaseCountingStore{countingStore: newCountingStore(), release: ModelV2Version}
+	invalidating := NewInvalidatingStore(store, backend, "memory")
+	if err := invalidating.WriteTuplesForOrganization(ctx, request.OrgID, []Tuple{{}}); err != nil {
+		t.Fatal(err)
+	}
+	inner.setAllowed(request, false)
+
+	// Simulate cache eviction of the generation key independently of its decisions.
+	if err := backend.Delete(ctx, organizationGenerationKey(request.OrgID)); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := authorizer.Check(ctx, request)
+	checks, _ := inner.counts()
+	if err != nil || allowed || checks != 2 {
+		t.Fatalf("Check after generation eviction = %t, %v with %d upstream calls; want fresh deny with 2 calls", allowed, err, checks)
 	}
 }

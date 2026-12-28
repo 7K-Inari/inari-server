@@ -12,9 +12,9 @@ import (
 
 type selectiveFailureCache struct {
 	cache.Cache
-	failDecisionGet bool
-	failSet         bool
-	failIncrement   bool
+	failDecisionGet   bool
+	failDecisionSet   bool
+	failGenerationSet bool
 }
 
 func (c selectiveFailureCache) Get(ctx context.Context, key string) (string, bool, error) {
@@ -24,25 +24,19 @@ func (c selectiveFailureCache) Get(ctx context.Context, key string) (string, boo
 	return c.Cache.Get(ctx, key)
 }
 func (c selectiveFailureCache) Set(ctx context.Context, key, value string, ttl time.Duration) error {
-	if c.failSet {
+	if c.failDecisionSet && strings.Contains(key, ":decision:") || c.failGenerationSet && strings.Contains(key, ":gen:") {
 		return errCacheDown
 	}
 	return c.Cache.Set(ctx, key, value, ttl)
 }
-func (c selectiveFailureCache) Increment(ctx context.Context, key string) (int64, error) {
-	if c.failIncrement {
-		return 0, errCacheDown
-	}
-	return c.Cache.Increment(ctx, key)
-}
-
 func TestCachedSemanticAuthorizerSelectiveCacheFailuresUseDirectDecision(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		cache selectiveFailureCache
 	}{
 		{name: "decision get", cache: selectiveFailureCache{Cache: cache.NewMemory(100), failDecisionGet: true}},
-		{name: "decision set", cache: selectiveFailureCache{Cache: cache.NewMemory(100), failSet: true}},
+		{name: "decision set", cache: selectiveFailureCache{Cache: cache.NewMemory(100), failDecisionSet: true}},
+		{name: "generation set", cache: selectiveFailureCache{Cache: cache.NewMemory(100), failGenerationSet: true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			inner := newCountingSemanticAuthorizer()
@@ -60,6 +54,45 @@ func TestCachedSemanticAuthorizerSelectiveCacheFailuresUseDirectDecision(t *test
 			}
 		})
 	}
+}
+
+func TestSemanticGenerationTokenFailuresFailOpenToDirectDecisions(t *testing.T) {
+	want := errors.New("random source unavailable")
+	t.Run("Check initialization", func(t *testing.T) {
+		inner := newCountingSemanticAuthorizer()
+		request := canonicalCheckRequest()
+		inner.setAllowed(request, true)
+		backend := cache.NewMemory(10)
+		authorizer := NewCachedSemanticAuthorizer(inner, backend, "memory", time.Minute)
+		authorizer.newGeneration = func() (string, error) { return "", want }
+		allowed, err := authorizer.Check(context.Background(), request)
+		if err != nil || !allowed {
+			t.Fatalf("Check = %t, %v; want direct allow", allowed, err)
+		}
+		checks, _ := inner.counts()
+		if checks != 1 {
+			t.Fatalf("upstream checks = %d, want 1", checks)
+		}
+		if _, hit, err := backend.Get(context.Background(), organizationGenerationKey(request.OrgID)); err != nil || hit {
+			t.Fatalf("generation initialized despite token failure: hit=%t err=%v", hit, err)
+		}
+	})
+	t.Run("scoped writer rotation", func(t *testing.T) {
+		inner := newCountingStore()
+		store := &releaseCountingStore{countingStore: inner, release: ModelV2Version}
+		backend := cache.NewMemory(10)
+		invalidating := NewInvalidatingStore(store, backend, "memory")
+		invalidating.newGeneration = func() (string, error) { return "", want }
+		if err := invalidating.WriteTuplesForOrganization(context.Background(), "org:acme", []Tuple{{}}); err != nil {
+			t.Fatalf("OpenFGA write failed because token generation failed: %v", err)
+		}
+		if inner.writes != 1 {
+			t.Fatalf("inner writes = %d, want 1", inner.writes)
+		}
+		if _, hit, err := backend.Get(context.Background(), organizationGenerationKey("org:acme")); err != nil || hit {
+			t.Fatalf("generation rotated despite token failure: hit=%t err=%v", hit, err)
+		}
+	})
 }
 
 type failingV2Writer struct {
@@ -113,15 +146,18 @@ func TestScopedWriterOpenFGAFailureDoesNotInvalidate(t *testing.T) {
 	}
 }
 
-func TestScopedWriterIncrementFailureDoesNotFailWrite(t *testing.T) {
+func TestScopedWriterGenerationSetFailureDoesNotFailWrite(t *testing.T) {
 	inner := newCountingStore()
 	store := &releaseCountingStore{countingStore: inner, release: ModelV2Version}
-	backend := selectiveFailureCache{Cache: cache.NewMemory(100), failIncrement: true}
+	backend := &operationCountingCache{Cache: selectiveFailureCache{Cache: cache.NewMemory(100), failGenerationSet: true}}
 	invalidating := NewInvalidatingStore(store, backend, "redis")
 	if err := invalidating.WriteTuplesForOrganization(context.Background(), "org:acme", []Tuple{{}}); err != nil {
 		t.Fatalf("OpenFGA write failed because invalidation failed: %v", err)
 	}
 	if inner.writes != 1 {
 		t.Fatalf("inner writes = %d, want 1", inner.writes)
+	}
+	if increments := backend.increments.Load(); increments != 0 {
+		t.Fatalf("V2 scoped writer used numeric Increment %d times", increments)
 	}
 }

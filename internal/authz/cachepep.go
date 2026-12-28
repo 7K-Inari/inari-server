@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -128,14 +129,15 @@ func checkResult(allowed bool, err error) string {
 // Store. A failed bump is fail-open: the write already succeeded, and TTL
 // bounds staleness until the cache recovers.
 type InvalidatingStore struct {
-	inner   Store
-	cache   cache.Cache
-	backend string
+	inner         Store
+	cache         cache.Cache
+	backend       string
+	newGeneration func() (string, error)
 }
 
 // NewInvalidatingStore wraps inner. backend labels metrics.
 func NewInvalidatingStore(inner Store, c cache.Cache, backend string) *InvalidatingStore {
-	return &InvalidatingStore{inner: inner, cache: c, backend: backend}
+	return &InvalidatingStore{inner: inner, cache: c, backend: backend, newGeneration: newSemanticGenerationToken}
 }
 
 func (s *InvalidatingStore) Check(ctx context.Context, user, relation, object string) (bool, error) {
@@ -190,18 +192,43 @@ func (s *InvalidatingStore) bumpScope(ctx context.Context, key string) {
 
 const platformBreakGlassGenerationKey = "inari:fga:pep:v2:gen:platform-break-glass"
 
+const (
+	semanticGenerationTokenPrefix = "r_"
+	semanticGenerationTokenBytes  = 32
+)
+
+func newSemanticGenerationToken() (string, error) {
+	var random [semanticGenerationTokenBytes]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", fmt.Errorf("authz: generate semantic generation token: %w", err)
+	}
+	return semanticGenerationTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:]), nil
+}
+
+func generateSemanticGeneration(generator func() (string, error)) (string, error) {
+	if generator != nil {
+		return generator()
+	}
+	return newSemanticGenerationToken()
+}
+
+func isSemanticGenerationToken(token string) bool {
+	return len(token) == len(semanticGenerationTokenPrefix)+base64.RawURLEncoding.EncodedLen(semanticGenerationTokenBytes) && strings.HasPrefix(token, semanticGenerationTokenPrefix)
+}
+
 // CachedSemanticAuthorizer caches ordinary semantic Check decisions by organization.
 // BatchCheck always delegates directly and never touches the cache.
 type CachedSemanticAuthorizer struct {
-	inner    SemanticAuthorizer
-	cache    cache.Cache
-	backend  string
-	ttl      time.Duration
-	failures atomic.Int64
+	inner         SemanticAuthorizer
+	cache         cache.Cache
+	backend       string
+	ttl           time.Duration
+	newGeneration func() (string, error)
+	failures      atomic.Int64
 }
 
 func NewCachedSemanticAuthorizer(inner SemanticAuthorizer, c cache.Cache, backend string, ttl time.Duration) *CachedSemanticAuthorizer {
-	return &CachedSemanticAuthorizer{inner: inner, cache: c, backend: backend, ttl: ttl}
+	return &CachedSemanticAuthorizer{inner: inner, cache: c, backend: backend, ttl: ttl, newGeneration: newSemanticGenerationToken}
 }
 
 func (a *CachedSemanticAuthorizer) Check(ctx context.Context, request CheckRequest) (bool, error) {
@@ -252,13 +279,9 @@ func (a *CachedSemanticAuthorizer) key(ctx context.Context, request CheckRequest
 	if a.cache == nil {
 		return "", false
 	}
-	generation, _, err := a.cache.Get(ctx, organizationGenerationKey(request.OrgID))
-	if err != nil {
-		a.failOpen(ctx, metrics.OpGet, err)
+	generation, ok := a.generation(ctx, request.OrgID)
+	if !ok {
 		return "", false
-	}
-	if generation == "" {
-		generation = "0"
 	}
 	preimage := strings.Join([]string{
 		"v1", string(request.OrgID), generation, tuple.user, string(request.Action), tuple.relation, tuple.object,
@@ -266,6 +289,28 @@ func (a *CachedSemanticAuthorizer) key(ctx context.Context, request CheckRequest
 	digest := sha256.Sum256([]byte(preimage))
 	key := "inari:fga:pep:v2:decision:org:" + organizationScope(request.OrgID) + ":" + generation + ":" + fmt.Sprintf("%x", digest)
 	return key, true
+}
+
+func (a *CachedSemanticAuthorizer) generation(ctx context.Context, orgID OrgID) (string, bool) {
+	key := organizationGenerationKey(orgID)
+	generation, hit, err := a.cache.Get(ctx, key)
+	if err != nil {
+		a.failOpen(ctx, metrics.OpGet, err)
+		return "", false
+	}
+	if hit && isSemanticGenerationToken(generation) {
+		return generation, true
+	}
+	generation, err = generateSemanticGeneration(a.newGeneration)
+	if err != nil {
+		a.failOpen(ctx, metrics.OpSet, err)
+		return "", false
+	}
+	if err := a.cache.Set(ctx, key, generation, 0); err != nil {
+		a.failOpen(ctx, metrics.OpSet, err)
+		return "", false
+	}
+	return generation, true
 }
 
 func (a *CachedSemanticAuthorizer) failOpen(ctx context.Context, op string, err error) {
@@ -281,6 +326,19 @@ func organizationScope(orgID OrgID) string {
 
 func organizationGenerationKey(orgID OrgID) string {
 	return "inari:fga:pep:v2:gen:org:" + organizationScope(orgID)
+}
+
+func (s *InvalidatingStore) rotateGeneration(ctx context.Context, key string) {
+	generation, err := generateSemanticGeneration(s.newGeneration)
+	if err == nil {
+		err = s.cache.Set(ctx, key, generation, 0)
+	}
+	if err != nil {
+		metrics.RecordCacheOp(ctx, metrics.CachePEP, s.backend, metrics.OpSet, metrics.ResultError)
+		slog.Warn("authz: semantic pep cache invalidation failed (fail-open; TTL bounds staleness)", "error", err)
+		return
+	}
+	metrics.RecordInvalidation(ctx, metrics.CachePEP)
 }
 
 // WriteTuplesForOrganization writes one V2 organization batch and invalidates only that organization.
@@ -315,7 +373,7 @@ func (s *InvalidatingStore) writeOrganization(ctx context.Context, orgID OrgID, 
 	if err != nil {
 		return err
 	}
-	s.bumpScope(ctx, organizationGenerationKey(orgID))
+	s.rotateGeneration(ctx, organizationGenerationKey(orgID))
 	return nil
 }
 
@@ -348,7 +406,7 @@ func (s *InvalidatingStore) writePlatformBreakGlass(ctx context.Context, tuples 
 	if err != nil {
 		return err
 	}
-	s.bumpScope(ctx, platformBreakGlassGenerationKey)
+	s.rotateGeneration(ctx, platformBreakGlassGenerationKey)
 	return nil
 }
 

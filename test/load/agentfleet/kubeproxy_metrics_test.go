@@ -100,6 +100,7 @@ func TestKubeproxyMetricScrapeRejectsInvalidContracts(t *testing.T) {
 		{name: "raw method", body: strings.Replace(validKubeproxyScrape(), `http_request_method="_OTHER"`, `http_request_method="PROPFIND"`, 1)},
 		{name: "identity label", body: strings.Replace(validKubeproxyScrape(), `direction="upstream"`, `cluster_id="raw-cluster"`, 1)},
 		{name: "wrong resource", body: strings.Replace(validKubeproxyScrape(), `service_name="inari-kubeproxy"`, `service_name="inari-server"`, 1)},
+		{name: "inconsistent resource identity", body: strings.Replace(validKubeproxyScrape(), `service_instance_id="pod-a"`, `service_instance_id="pod-b"`, 1)},
 		{name: "legacy family", body: validKubeproxyScrape() + "# TYPE inari_kubeproxy_connections_total counter\ninari_kubeproxy_connections_total{" + kubeproxyFixtureResource + `,result="open"} 1
 `},
 	} {

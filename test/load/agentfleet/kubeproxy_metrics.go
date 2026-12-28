@@ -219,6 +219,9 @@ func parseKubeproxyMetricScrape(body io.Reader) (*KubeproxyMetricEvidence, error
 					if value == "" {
 						return nil, fmt.Errorf("agentfleet: %s resource label %s is empty", name, labelName)
 					}
+					if previous, exists := evidence.ResourceIdentity[labelName]; exists && previous != value {
+						return nil, fmt.Errorf("agentfleet: inconsistent kubeproxy resource label %s = %q, previously %q", labelName, value, previous)
+					}
 					evidence.ResourceIdentity[labelName] = value
 					continue
 				}

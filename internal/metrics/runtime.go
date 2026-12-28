@@ -226,6 +226,12 @@ func (AgentGatewayMetrics) SessionEvent(ctx context.Context, operation, result s
 	attrs := metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result))
 	agentSessionEvents.Add(ctx, 1, attrs)
 }
+func (m AgentGatewayMetrics) GlobalSessions(_ context.Context, count int64, valid bool) {
+	m.sessions.PublishGlobal(count, valid)
+}
+func (m AgentGatewayMetrics) LocalSessions(_ context.Context, count int) {
+	m.sessions.PublishLocal(count)
+}
 func (AgentGatewayMetrics) SessionRenewal(ctx context.Context, renewed, lost int, duration time.Duration, err error) {
 	result := operationResult(err)
 	agentRenewalOperations.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))

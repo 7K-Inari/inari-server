@@ -99,15 +99,23 @@ func TestUnregisterStaleHandleKeepsCurrent(t *testing.T) {
 
 type recordingRenewStore struct {
 	sessionStore
-	calls   int
-	ids     []string
-	renewed []agentSession
+	calls      int
+	batchCalls int
+	ids        []string
+	renewed    []agentSession
+	current    map[string]agentSession
+	batchErr   error
 }
 
 func (s *recordingRenewStore) RenewOwned(_ context.Context, _ string, ids []string, _ time.Duration) ([]agentSession, error) {
 	s.calls++
 	s.ids = append([]string(nil), ids...)
 	return s.renewed, nil
+}
+
+func (s *recordingRenewStore) CurrentBatch(_ context.Context, clusterIDs []string) (map[string]agentSession, error) {
+	s.batchCalls++
+	return s.current, s.batchErr
 }
 
 func TestRenewSessionsUsesOneSetBasedCallAndDrainsLostGeneration(t *testing.T) {
@@ -119,6 +127,9 @@ func TestRenewSessionsUsesOneSetBasedCallAndDrainsLostGeneration(t *testing.T) {
 	gw.renewSessions(context.Background())
 	if store.calls != 1 || len(store.ids) != 2 {
 		t.Fatalf("renewal calls/IDs = %d/%d, want one call for two sessions", store.calls, len(store.ids))
+	}
+	if store.batchCalls != 1 {
+		t.Fatalf("lost-generation reconciliation queries = %d, want one batch", store.batchCalls)
 	}
 	select {
 	case <-h1.done:

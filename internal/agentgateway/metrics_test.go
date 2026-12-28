@@ -32,6 +32,9 @@ type recordingGatewayMetrics struct {
 }
 
 func (*recordingGatewayMetrics) SessionEvent(context.Context, string, string)                   {}
+func (*recordingGatewayMetrics) GlobalSessions(context.Context, int64, bool)                    {}
+func (*recordingGatewayMetrics) LocalSessions(context.Context, int)                             {}
+func (*recordingGatewayMetrics) OwnershipConvergence(context.Context, time.Duration, error)     {}
 func (*recordingGatewayMetrics) SessionRenewal(context.Context, int, int, time.Duration, error) {}
 func (*recordingGatewayMetrics) ListenerEvent(context.Context, string)                          {}
 func (*recordingGatewayMetrics) CommandEvent(context.Context, string, string)                   {}

@@ -38,7 +38,11 @@ type Config struct {
 	SessionTTL           time.Duration
 	SessionRenewInterval time.Duration
 	SessionRenewJitter   time.Duration
-	ListenerReconnectMax time.Duration
+	// SessionMetricsInterval/Timeout bound the single per-pod DB snapshot
+	// poll. They are internal configuration/test seams, not deployment knobs.
+	SessionMetricsInterval time.Duration
+	SessionMetricsTimeout  time.Duration
+	ListenerReconnectMax   time.Duration
 	// OIDCIssuerURL is advertised to agents at registration.
 	OIDCIssuerURL string
 	// CurrentAgentVersion is the control plane's supported agent version
@@ -99,6 +103,12 @@ func (c *Config) withDefaults() Config {
 	}
 	if out.SessionRenewJitter < 0 {
 		out.SessionRenewJitter = 0
+	}
+	if out.SessionMetricsInterval <= 0 {
+		out.SessionMetricsInterval = 15 * time.Second
+	}
+	if out.SessionMetricsTimeout <= 0 {
+		out.SessionMetricsTimeout = 5 * time.Second
 	}
 	if out.ListenerReconnectMax <= 0 {
 		out.ListenerReconnectMax = 5 * time.Second

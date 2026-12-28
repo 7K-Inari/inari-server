@@ -67,6 +67,8 @@ func TestStaleReleaseAndRenewalCannotClobberReplacement(t *testing.T) {
 
 func TestLostSessionNotificationRecoversOnRenewal(t *testing.T) {
 	r := newRig(t, false)
+	metrics := &sessionRecordingMetrics{}
+	r.gw.WithMetrics(metrics)
 	clusterID := activeClusterForSessions(t, r)
 	r.gw.cfg.SessionRenewInterval = 20 * time.Millisecond
 	r.gw.cfg.SessionRenewJitter = 0
@@ -90,6 +92,10 @@ func TestLostSessionNotificationRecoversOnRenewal(t *testing.T) {
 	case <-hA.done:
 	case <-time.After(time.Second):
 		t.Fatal("notification loss did not converge on the set-based renewal pass")
+	}
+	observations := waitForOwnershipObservations(t, metrics, 1)
+	if len(observations) != 1 || observations[0].err != nil || observations[0].duration < 0 {
+		t.Fatalf("renewal-fallback ownership observations = %+v, want one successful eviction", observations)
 	}
 }
 

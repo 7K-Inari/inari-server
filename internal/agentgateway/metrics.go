@@ -15,6 +15,9 @@ import (
 // become metric labels.
 type Metrics interface {
 	SessionEvent(ctx context.Context, operation, result string)
+	GlobalSessions(ctx context.Context, count int64, valid bool)
+	LocalSessions(ctx context.Context, count int)
+	OwnershipConvergence(ctx context.Context, duration time.Duration, err error)
 	SessionRenewal(ctx context.Context, renewed, lost int, duration time.Duration, err error)
 	ListenerEvent(ctx context.Context, result string)
 	CommandEvent(ctx context.Context, operation, result string)
@@ -106,6 +109,24 @@ func ObservationInterceptor(m Metrics) connect.ServerInterceptor {
 func (g *Gateway) sessionEvent(ctx context.Context, operation, result string) {
 	if g.metrics != nil {
 		g.metrics.SessionEvent(ctx, operation, result)
+	}
+}
+
+func (g *Gateway) globalSessions(ctx context.Context, count int64, valid bool) {
+	if g.metrics != nil {
+		g.metrics.GlobalSessions(ctx, count, valid)
+	}
+}
+
+func (g *Gateway) localSessions(ctx context.Context, count int) {
+	if g.metrics != nil {
+		g.metrics.LocalSessions(ctx, count)
+	}
+}
+
+func (g *Gateway) ownershipConvergence(ctx context.Context, duration time.Duration, err error) {
+	if g.metrics != nil {
+		g.metrics.OwnershipConvergence(ctx, duration, err)
 	}
 }
 

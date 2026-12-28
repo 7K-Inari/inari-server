@@ -22,6 +22,7 @@ import (
 
 	connect "connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	io_prometheus_client "github.com/prometheus/client_model/go"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
@@ -30,6 +31,7 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/db"
+	controlmetrics "github.com/7K-Inari/inari-server/internal/metrics"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -586,6 +588,114 @@ func waitOutbox(t *testing.T, database *db.DB, n int) []types.OutboxEvent {
 			t.Fatalf("outbox never reached %d rows; got %v", n, events)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestProxyTelemetryEndToEnd(t *testing.T) {
+	database := setupInfra(t)
+	metricsHandler, metricsShutdown, err := controlmetrics.New(controlmetrics.Config{
+		ServiceName: "inari-kubeproxy", ServiceVersion: "4.2.0-test", ServiceInstanceID: "pod-it",
+		DeploymentEnvironment: "ci", RuntimeMetricsEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var telemetry *Metrics
+	srv, sessions := startProxy(t, database, func(p *ProxyConfig, s *ServerConfig) {
+		telemetry, err = NewMetrics(s.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Metrics = telemetry
+		s.Metrics = telemetry
+		s.Heartbeat.telemetry = telemetry
+	})
+	t.Cleanup(func() {
+		if telemetry != nil {
+			_ = telemetry.Close()
+		}
+		_ = metricsShutdown(context.Background())
+	})
+	saw := make(chan http.Header, 1)
+	upstream := fakeAPIServer(t, saw)
+	defer upstream.Close()
+	agent := startFakeAgent(t, srv.URL, upstream)
+	defer func() {
+		if !agent.closed.Load() {
+			agent.close()
+		}
+	}()
+	waitForSession(t, sessions, "c1")
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/tenants/acme/clusters/c1/proxy/api/v1/namespaces", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	var families map[string]*io_prometheus_client.MetricFamily
+	requestDeadline := time.Now().Add(5 * time.Second)
+	for {
+		families = scrapeKubeproxyFamilies(t, metricsHandler)
+		family := families["inari_kubeproxy_request_duration_seconds"]
+		if family != nil && len(family.Metric) > 0 {
+			break
+		}
+		if time.Now().After(requestDeadline) {
+			t.Fatal("request duration observation did not arrive after response completion")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := kubeproxyHistogramCount(t, families["inari_kubeproxy_request_duration_seconds"], map[string]string{
+		"http_request_method": "GET", "http_route": kubeproxyProxyRoute, "result": "success",
+	}); got != 1 {
+		t.Errorf("request duration observations = %d, want 1", got)
+	}
+	if got := kubeproxyHistogramCount(t, families["inari_kubeproxy_connection_open_duration_seconds"], map[string]string{"result": "success", "reason": "none"}); got != 1 {
+		t.Errorf("open duration observations = %d, want 1", got)
+	}
+	if got := kubeproxyGauge(t, families, "inari_kubeproxy_tunnel_sessions_active"); got != 1 {
+		t.Errorf("active sessions = %v, want 1", got)
+	}
+	if got := kubeproxyGauge(t, families, "inari_kubeproxy_connections_active"); got != 0 {
+		t.Errorf("active connections after response = %v, want 0", got)
+	}
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_tunnel_session_events_total"], map[string]string{"event": "register", "result": "success"}); got != 1 {
+		t.Errorf("session register events = %v, want 1", got)
+	}
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_connection_events_total"], map[string]string{"event": "open", "result": "success", "reason": "none"}); got != 1 {
+		t.Errorf("open events = %v, want 1", got)
+	}
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_connection_events_total"], map[string]string{"event": "close", "result": "success", "reason": "none"}); got != 1 {
+		t.Errorf("close events = %v, want 1", got)
+	}
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_relayed_bytes_total"], map[string]string{"direction": "downstream"}); got <= 0 {
+		t.Errorf("downstream relayed bytes = %v, want >0", got)
+	}
+	if family := families["inari_kubeproxy_tunnel_heartbeat_failures_total"]; family != nil {
+		t.Errorf("successful heartbeat writes produced failures: %+v", family.Metric)
+	}
+
+	agent.close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		families = scrapeKubeproxyFamilies(t, metricsHandler)
+		if kubeproxyGauge(t, families, "inari_kubeproxy_tunnel_sessions_active") == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("session gauge did not drain after stream close")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_tunnel_session_events_total"], map[string]string{"event": "unregister", "result": "success"}); got != 1 {
+		t.Errorf("session unregister events = %v, want 1", got)
 	}
 }
 

@@ -57,6 +57,23 @@ func TestKubeproxyTelemetryComposition(t *testing.T) {
 	}
 }
 
+func TestBoundedTelemetryShutdownComposition(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	lifecycle, err := os.ReadFile("lifecycle.go")
+	if err == nil {
+		source += string(lifecycle)
+	}
+	for _, want := range []string{"waitForKubeproxyShutdown(", "proxyMetrics.Close", "metricsShutdown(shutdownCtx)"} {
+		if !strings.Contains(source, want) {
+			t.Errorf("bounded telemetry shutdown composition missing %q", want)
+		}
+	}
+}
+
 func TestKubeproxyImageInjectsVersionMetadata(t *testing.T) {
 	raw, err := os.ReadFile("../../deploy/docker/Dockerfile")
 	if err != nil {

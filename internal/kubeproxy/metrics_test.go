@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -499,5 +500,188 @@ func TestCurrentStateUsesLiveRegistriesNotLifecycleEvents(t *testing.T) {
 	sessions.Unregister(second)
 	if got := kubeproxyGauge(t, scrapeKubeproxyFamilies(t, handler), "inari_kubeproxy_tunnel_sessions_active"); got != 0 {
 		t.Fatalf("active sessions after unregister = %v, want 0", got)
+	}
+}
+
+func metricTimeSeries(family *io_prometheus_client.MetricFamily) int {
+	series := 0
+	for _, metric := range family.Metric {
+		switch family.GetType() {
+		case io_prometheus_client.MetricType_HISTOGRAM:
+			series += len(metric.GetHistogram().Bucket) + 2 // buckets including +Inf, plus sum/count
+		case io_prometheus_client.MetricType_SUMMARY:
+			series += len(metric.GetSummary().Quantile) + 2
+		default:
+			series++
+		}
+	}
+	return series
+}
+
+func TestKubeproxyRuntimeAndActualSeriesBudget(t *testing.T) {
+	handler, telemetry, _ := newKubeproxyTelemetry(t)
+	observer := any(telemetry).(interface {
+		observeRequest(context.Context, string, string, string, string, time.Duration)
+		observeOpen(context.Context, string, string, time.Duration)
+		recordConnectionEvent(context.Context, string, string, string)
+		recordRelayedBytes(context.Context, string, int)
+		recordSessionEvent(context.Context, string, string)
+		recordHeartbeatFailure(context.Context, string)
+	})
+	ctx := context.Background()
+	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodHead, "PROPFIND"}
+	routes := []string{kubeproxyProxyRoute, kubeproxyTunnelRoute, "/raw/private/path"}
+	outcomes := []struct{ result, errorType string }{
+		{"success", "none"}, {"error", "none"}, {"error", "internal"},
+		{"error", "deadline_exceeded"}, {"error", "unavailable"}, {"error", "timeout"},
+		{"error", "canceled"}, {"error", "other"},
+	}
+	for _, method := range methods {
+		for _, route := range routes {
+			for _, outcome := range outcomes {
+				observer.observeRequest(ctx, method, route, outcome.result, outcome.errorType, time.Millisecond)
+			}
+		}
+	}
+	observer.observeOpen(ctx, "success", "none", time.Millisecond)
+	for _, reason := range []string{"byte_cap_exceeded", "no_tunnel", "max_lifetime", "shutdown", "recv_error", "send_error", "other"} {
+		observer.observeOpen(ctx, "error", reason, time.Millisecond)
+	}
+	for _, event := range []string{"open", "close", "byte_cap_exceeded", "no_tunnel"} {
+		for _, result := range []string{"success", "error"} {
+			for _, reason := range []string{"none", "byte_cap_exceeded", "no_tunnel", "max_lifetime", "shutdown", "recv_error", "send_error", "other"} {
+				observer.recordConnectionEvent(ctx, event, result, reason)
+			}
+		}
+	}
+	observer.recordRelayedBytes(ctx, "upstream", 1)
+	observer.recordRelayedBytes(ctx, "downstream", 1)
+	for _, event := range []string{"register", "unregister"} {
+		for _, result := range []string{"success", "error"} {
+			observer.recordSessionEvent(ctx, event, result)
+		}
+	}
+	for _, reason := range []string{"timeout", "write_failed", "session_closed", "other"} {
+		observer.recordHeartbeatFailure(ctx, reason)
+	}
+
+	families := scrapeKubeproxyFamilies(t, handler)
+	custom, runtime := 0, 0
+	for name, family := range families {
+		series := metricTimeSeries(family)
+		switch {
+		case strings.HasPrefix(name, "go_") || strings.HasPrefix(name, "process_"):
+			runtime += series
+		case strings.HasPrefix(name, "inari_kubeproxy_"):
+			custom += series
+		default:
+			continue
+		}
+		for _, metric := range family.Metric {
+			labels := map[string]string{}
+			for _, label := range metric.Label {
+				labels[label.GetName()] = label.GetValue()
+			}
+			for key, want := range map[string]string{
+				"service_name": "inari-kubeproxy", "service_version": "4.2.0-test",
+				"service_instance_id": "pod-uid-123", "deployment_environment_name": "ci",
+			} {
+				if labels[key] != want {
+					t.Errorf("%s resource label %s = %q, want %q", name, key, labels[key], want)
+				}
+			}
+		}
+	}
+	if runtime == 0 || runtime > 256 {
+		t.Errorf("Go/process runtime series = %d, want 1..256", runtime)
+	}
+	if total := custom + runtime; total > 5000 {
+		t.Errorf("actual kubeproxy series = custom %d + runtime %d = %d, exceeds 5000", custom, runtime, total)
+	} else {
+		t.Logf("actual kubeproxy series budget: custom=%d runtime=%d total=%d", custom, runtime, total)
+	}
+	for _, name := range []string{"go_goroutines", "process_cpu_seconds_total"} {
+		if families[name] == nil {
+			t.Errorf("standard runtime family %s is missing", name)
+		}
+	}
+	for name := range families {
+		if strings.HasPrefix(name, "inari_kubeproxy_") && strings.HasSuffix(name, "_ratio") {
+			t.Errorf("canonical gauge was emitted with a ratio suffix: %s", name)
+		}
+	}
+}
+
+func TestByteCapEventIsOnceAndDoesNotCountRelayedBytes(t *testing.T) {
+	handler, telemetry, _ := newKubeproxyTelemetry(t)
+	mux := newConnMux("c1", 150)
+	mux.telemetry = telemetry
+	mux.alloc("conn-1")
+	mux.route(frameMsg("conn-1", 100))
+	mux.route(frameMsg("conn-1", 100))
+	mux.route(frameMsg("conn-1", 100))
+	families := scrapeKubeproxyFamilies(t, handler)
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_connection_events_total"], map[string]string{
+		"event": "byte_cap_exceeded", "result": "error", "reason": "byte_cap_exceeded",
+	}); got != 1 {
+		t.Errorf("byte-cap events = %v, want exactly 1", got)
+	}
+	if family := families["inari_kubeproxy_relayed_bytes_total"]; family != nil {
+		t.Errorf("unwritten cap-limited frames counted as relayed bytes: %+v", family.Metric)
+	}
+}
+
+type partialResultWriter struct {
+	n   int
+	err error
+}
+
+func (w partialResultWriter) Write(p []byte) (int, error) {
+	return min(w.n, len(p)), w.err
+}
+
+func TestDownstreamBytesUseActualSuccessfulWriteCount(t *testing.T) {
+	handler, telemetry, _ := newKubeproxyTelemetry(t)
+	writeErr := errors.New("client disconnected")
+	n, err := writeDownstream(partialResultWriter{n: 3, err: writeErr}, []byte("abcdef"), telemetry)
+	if n != 3 || !errors.Is(err, writeErr) {
+		t.Fatalf("partial write = %d, %v; want 3, %v", n, err, writeErr)
+	}
+	if _, err := writeDownstream(partialResultWriter{n: 0, err: writeErr}, []byte("ignored"), telemetry); !errors.Is(err, writeErr) {
+		t.Fatalf("failed write error = %v, want %v", err, writeErr)
+	}
+	families := scrapeKubeproxyFamilies(t, handler)
+	if got := kubeproxyCounter(t, families["inari_kubeproxy_relayed_bytes_total"], map[string]string{"direction": "downstream"}); got != 3 {
+		t.Errorf("downstream bytes = %v, want only the 3 successfully written bytes", got)
+	}
+}
+
+func TestCurrentStateRemainsConsistentUnderConcurrency(t *testing.T) {
+	handler, telemetry, sessions := newKubeproxyTelemetry(t)
+	session := newSession(context.Background(), "c1", func(*tunnelv2.TunnelMessage) error { return nil }, 0)
+	sessions.Register(session)
+	var wg sync.WaitGroup
+	for worker := 0; worker < 16; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				id := fmt.Sprintf("%d-%d", worker, i)
+				session.mux.alloc(id)
+				session.mux.remove(id)
+				session.mux.remove(id)
+			}
+		}(worker)
+	}
+	for i := 0; i < 20; i++ {
+		_ = scrapeKubeproxyFamilies(t, handler)
+	}
+	wg.Wait()
+	families := scrapeKubeproxyFamilies(t, handler)
+	if got := kubeproxyGauge(t, families, "inari_kubeproxy_connections_active"); got != 0 {
+		t.Errorf("active connections after concurrent cleanup = %v, want 0", got)
+	}
+	if got := telemetry.liveConnections.Load(); got != 0 {
+		t.Errorf("authoritative live count = %d, want 0", got)
 	}
 }

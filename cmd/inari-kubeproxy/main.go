@@ -105,7 +105,24 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = metricsShutdown(context.Background()) }()
+	sessions := kubeproxy.NewSessionRegistry()
+	var proxyMetrics *kubeproxy.Metrics
+	cleanupOnReturn := true
+	defer func() {
+		if !cleanupOnReturn {
+			return
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer cancel()
+		if proxyMetrics != nil {
+			_ = proxyMetrics.Close()
+		}
+		_ = metricsShutdown(shutdownCtx)
+	}()
+	proxyMetrics, err = kubeproxy.NewMetrics(sessions)
+	if err != nil {
+		return err
+	}
 
 	// Runtime feature flags (kill-switch v2): DB-backed OpenFeature provider
 	// (direct Postgres read — kubeproxy has no NATS); an explicitly SET
@@ -121,12 +138,6 @@ func run() error {
 		}
 		flags = featureflags.NewResolver(openfeature.NewClient(featureflags.ProviderDomain), nil)
 	}
-	sessions := kubeproxy.NewSessionRegistry()
-	proxyMetrics, err := kubeproxy.NewMetrics(sessions)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = proxyMetrics.Close() }()
 
 	proxy := kubeproxy.NewProxyHandler(kubeproxy.ProxyConfig{
 		Flags:       flags,
@@ -192,13 +203,7 @@ func run() error {
 		}
 	}()
 
-	var serveErr error
-	select {
-	case serveErr = <-errCh:
-	case <-ctx.Done():
-	}
-	sessions.CloseAll("shutdown")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-	return errors.Join(serveErr, srv.Shutdown(shutdownCtx), metricsServer.Shutdown(shutdownCtx))
+	shutdownErr := waitForKubeproxyShutdown(ctx, srv, metricsServer, sessions, proxyMetrics, metricsShutdown, errCh, cfg.ShutdownTimeout)
+	cleanupOnReturn = false
+	return shutdownErr
 }

@@ -101,6 +101,7 @@ func (a *fgaAuthorizer) ListObjects(ctx context.Context, user, relation, objectT
 // OpenFGAStore implements Store against a running OpenFGA server.
 type OpenFGAStore struct {
 	client       *client.OpenFgaClient
+	storeName    string
 	modelID      string
 	modelVersion string
 }
@@ -108,22 +109,34 @@ type OpenFGAStore struct {
 // NewOpenFGAStore connects to OpenFGA, ensures the named store exists, and
 // writes the v1 authorization model idempotently.
 func NewOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGAStore, error) {
-	return newOpenFGAStore(ctx, apiURL, storeName, true)
+	return newOpenFGAStore(ctx, apiURL, storeName, true, releaseModelV1)
 }
 
 // OpenExistingOpenFGAStore selects an existing store and compatible model without
 // creating either. It is intended for read-only maintenance and verification.
 func OpenExistingOpenFGAStore(ctx context.Context, apiURL, storeName string) (*OpenFGAStore, error) {
-	return newOpenFGAStore(ctx, apiURL, storeName, false)
+	return newOpenFGAStore(ctx, apiURL, storeName, false, releaseModelV1)
 }
 
-func newOpenFGAStore(ctx context.Context, apiURL, storeName string, bootstrap bool) (*OpenFGAStore, error) {
+// NewOpenFGAStoreV2 connects to OpenFGA, ensures the named shared store exists,
+// and selects or creates only the exact pinned V2 authorization model.
+func NewOpenFGAStoreV2(ctx context.Context, apiURL, storeName string) (*OpenFGAStore, error) {
+	return newOpenFGAStore(ctx, apiURL, storeName, true, releaseModelV2)
+}
+
+// OpenExistingOpenFGAStoreV2 selects an existing shared store and exact pinned V2
+// model without creating either.
+func OpenExistingOpenFGAStoreV2(ctx context.Context, apiURL, storeName string) (*OpenFGAStore, error) {
+	return newOpenFGAStore(ctx, apiURL, storeName, false, releaseModelV2)
+}
+
+func newOpenFGAStore(ctx context.Context, apiURL, storeName string, bootstrap bool, release authorizationModelRelease) (*OpenFGAStore, error) {
 	c, err := client.NewSdkClient(&client.ClientConfiguration{ApiUrl: apiURL})
 	if err != nil {
 		return nil, fmt.Errorf("authz: sdk client: %w", err)
 	}
-	s := &OpenFGAStore{client: c}
-	if err := ValidateModelV1Release(); err != nil {
+	s := &OpenFGAStore{client: c, storeName: storeName, modelVersion: release.version}
+	if err := release.validate(); err != nil {
 		return nil, err
 	}
 	if err := s.selectStore(ctx, storeName, bootstrap); err != nil {

@@ -39,6 +39,7 @@ CREATE TABLE teams (
     role_id             UUID NOT NULL REFERENCES roles(id),
     keycloak_group_path TEXT NOT NULL UNIQUE,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at          TIMESTAMPTZ,
     UNIQUE (org_id, name),
     UNIQUE (id, org_id),
     UNIQUE (id, role_id, org_id),
@@ -1029,6 +1030,386 @@ CREATE TABLE resource_target_grants (
 );
 
 CREATE INDEX resource_target_grants_team_idx ON resource_target_grants (team_id);
+
+-- W2 resource-oriented IAM desired state is additive. Legacy role, membership,
+-- grant, and visibility objects above remain untouched until their consumers
+-- are rewritten by the approved downstream cleanup.
+CREATE TABLE organization_members (
+    org_id     TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    removed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, user_id)
+);
+
+CREATE TABLE team_memberships (
+    org_id  TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    team_id UUID NOT NULL,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (org_id, team_id, user_id),
+    CONSTRAINT team_memberships_team_org_fkey FOREIGN KEY (team_id, org_id)
+        REFERENCES teams(id, org_id) ON DELETE CASCADE,
+    CONSTRAINT team_memberships_member_org_fkey FOREIGN KEY (org_id, user_id)
+        REFERENCES organization_members(org_id, user_id) ON DELETE CASCADE
+);
+
+CREATE TABLE iam_policies (
+    id                        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id                    TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name                      TEXT NOT NULL,
+    display_name              TEXT NOT NULL DEFAULT '',
+    description               TEXT NOT NULL DEFAULT '',
+    origin                    TEXT NOT NULL CHECK (origin IN ('default','custom')),
+    default_definition_version BIGINT,
+    active_version            BIGINT NOT NULL DEFAULT 1 CHECK (active_version > 0),
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at                TIMESTAMPTZ,
+    UNIQUE (org_id, id),
+    UNIQUE (org_id, name),
+    CONSTRAINT iam_policies_origin_metadata CHECK (
+        (origin = 'default' AND default_definition_version IS NOT NULL AND default_definition_version > 0)
+        OR (origin = 'custom' AND default_definition_version IS NULL)
+    )
+);
+
+CREATE TABLE iam_policy_versions (
+    org_id             TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    policy_id          UUID NOT NULL,
+    version            BIGINT NOT NULL CHECK (version > 0),
+    document           JSONB NOT NULL CHECK (jsonb_typeof(document) = 'object'),
+    raw_document       TEXT,
+    raw_format         TEXT NOT NULL DEFAULT '' CHECK (raw_format IN ('','json','yaml')),
+    content_hash       TEXT NOT NULL CHECK (content_hash ~ '^sha256:[0-9a-f]{64}$'),
+    resolution_hash    TEXT NOT NULL DEFAULT '',
+    source_generations JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(source_generations) = 'object'),
+    actor              TEXT NOT NULL DEFAULT '',
+    source             TEXT NOT NULL DEFAULT '',
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, policy_id, version),
+    CONSTRAINT iam_policy_versions_document_org_fkey FOREIGN KEY (policy_id, org_id)
+        REFERENCES iam_policies(id, org_id) ON DELETE CASCADE
+);
+
+ALTER TABLE iam_policies ADD CONSTRAINT iam_policies_active_version_fkey
+    FOREIGN KEY (org_id, id, active_version)
+    REFERENCES iam_policy_versions(org_id, policy_id, version)
+    DEFERRABLE INITIALLY DEFERRED;
+
+CREATE TABLE iam_roles (
+    id                        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id                    TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name                      TEXT NOT NULL,
+    display_name              TEXT NOT NULL DEFAULT '',
+    description               TEXT NOT NULL DEFAULT '',
+    origin                    TEXT NOT NULL CHECK (origin IN ('default','custom')),
+    default_definition_version BIGINT,
+    active_version            BIGINT NOT NULL DEFAULT 1 CHECK (active_version > 0),
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at                TIMESTAMPTZ,
+    UNIQUE (org_id, id),
+    UNIQUE (org_id, name),
+    CONSTRAINT iam_roles_origin_metadata CHECK (
+        (origin = 'default' AND default_definition_version IS NOT NULL AND default_definition_version > 0)
+        OR (origin = 'custom' AND default_definition_version IS NULL)
+    )
+);
+
+CREATE TABLE iam_role_versions (
+    org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    role_id      UUID NOT NULL,
+    version      BIGINT NOT NULL CHECK (version > 0),
+    document     JSONB NOT NULL CHECK (jsonb_typeof(document) = 'object'),
+    raw_document TEXT,
+    raw_format   TEXT NOT NULL DEFAULT '' CHECK (raw_format IN ('','json','yaml')),
+    content_hash TEXT NOT NULL CHECK (content_hash ~ '^sha256:[0-9a-f]{64}$'),
+    actor        TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, role_id, version),
+    CONSTRAINT iam_role_versions_document_org_fkey FOREIGN KEY (role_id, org_id)
+        REFERENCES iam_roles(id, org_id) ON DELETE CASCADE
+);
+
+ALTER TABLE iam_roles ADD CONSTRAINT iam_roles_active_version_fkey
+    FOREIGN KEY (org_id, id, active_version)
+    REFERENCES iam_role_versions(org_id, role_id, version)
+    DEFERRABLE INITIALLY DEFERRED;
+
+CREATE TABLE iam_role_version_policy_refs (
+    org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    role_id      UUID NOT NULL,
+    role_version BIGINT NOT NULL,
+    policy_id    UUID NOT NULL,
+    PRIMARY KEY (org_id, role_id, role_version, policy_id),
+    CONSTRAINT iam_role_version_policy_refs_version_fkey FOREIGN KEY (org_id, role_id, role_version)
+        REFERENCES iam_role_versions(org_id, role_id, version) ON DELETE CASCADE,
+    CONSTRAINT iam_role_version_policy_refs_policy_org_fkey FOREIGN KEY (policy_id, org_id)
+        REFERENCES iam_policies(id, org_id) ON DELETE CASCADE
+);
+
+CREATE TABLE iam_role_bindings (
+    id                        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id                    TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name                      TEXT NOT NULL,
+    display_name              TEXT NOT NULL DEFAULT '',
+    description               TEXT NOT NULL DEFAULT '',
+    origin                    TEXT NOT NULL CHECK (origin IN ('default','custom')),
+    default_definition_version BIGINT,
+    active_version            BIGINT NOT NULL DEFAULT 1 CHECK (active_version > 0),
+    active                    BOOLEAN NOT NULL DEFAULT true,
+    deactivated_at            TIMESTAMPTZ,
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at                TIMESTAMPTZ,
+    UNIQUE (org_id, id),
+    UNIQUE (org_id, name),
+    CONSTRAINT iam_role_bindings_origin_metadata CHECK (
+        (origin = 'default' AND default_definition_version IS NOT NULL AND default_definition_version > 0)
+        OR (origin = 'custom' AND default_definition_version IS NULL)
+    ),
+    CONSTRAINT iam_role_bindings_active_state CHECK (
+        (active AND deactivated_at IS NULL) OR (NOT active AND deactivated_at IS NOT NULL)
+    )
+);
+
+CREATE TABLE iam_role_binding_versions (
+    org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    binding_id   UUID NOT NULL,
+    version      BIGINT NOT NULL CHECK (version > 0),
+    role_id      UUID NOT NULL,
+    document     JSONB NOT NULL CHECK (jsonb_typeof(document) = 'object'),
+    raw_document TEXT,
+    raw_format   TEXT NOT NULL DEFAULT '' CHECK (raw_format IN ('','json','yaml')),
+    content_hash TEXT NOT NULL CHECK (content_hash ~ '^sha256:[0-9a-f]{64}$'),
+    actor        TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, binding_id, version),
+    CONSTRAINT iam_role_binding_versions_binding_org_fkey FOREIGN KEY (binding_id, org_id)
+        REFERENCES iam_role_bindings(id, org_id) ON DELETE CASCADE,
+    CONSTRAINT iam_role_binding_versions_role_org_fkey FOREIGN KEY (role_id, org_id)
+        REFERENCES iam_roles(id, org_id)
+);
+
+ALTER TABLE iam_role_bindings ADD CONSTRAINT iam_role_bindings_active_version_fkey
+    FOREIGN KEY (org_id, id, active_version)
+    REFERENCES iam_role_binding_versions(org_id, binding_id, version)
+    DEFERRABLE INITIALLY DEFERRED;
+
+CREATE TABLE iam_role_binding_version_teams (
+    org_id          TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    binding_id      UUID NOT NULL,
+    binding_version BIGINT NOT NULL,
+    team_id         UUID NOT NULL,
+    PRIMARY KEY (org_id, binding_id, binding_version, team_id),
+    CONSTRAINT iam_role_binding_version_teams_version_fkey FOREIGN KEY (org_id, binding_id, binding_version)
+        REFERENCES iam_role_binding_versions(org_id, binding_id, version) ON DELETE CASCADE,
+    CONSTRAINT iam_role_binding_version_teams_team_org_fkey FOREIGN KEY (team_id, org_id)
+        REFERENCES teams(id, org_id)
+);
+
+CREATE TABLE iam_role_binding_version_users (
+    org_id          TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    binding_id      UUID NOT NULL,
+    binding_version BIGINT NOT NULL,
+    user_id         TEXT NOT NULL,
+    PRIMARY KEY (org_id, binding_id, binding_version, user_id),
+    CONSTRAINT iam_role_binding_version_users_version_fkey FOREIGN KEY (org_id, binding_id, binding_version)
+        REFERENCES iam_role_binding_versions(org_id, binding_id, version) ON DELETE CASCADE,
+    CONSTRAINT iam_role_binding_version_users_member_org_fkey FOREIGN KEY (org_id, user_id)
+        REFERENCES organization_members(org_id, user_id)
+);
+
+CREATE TABLE iam_resource_policies (
+    id                        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id                    TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    name                      TEXT NOT NULL,
+    display_name              TEXT NOT NULL DEFAULT '',
+    description               TEXT NOT NULL DEFAULT '',
+    ownership                 TEXT NOT NULL CHECK (ownership IN ('organization','platform')),
+    origin                    TEXT NOT NULL CHECK (origin IN ('default','custom')),
+    default_definition_version BIGINT,
+    active_version            BIGINT NOT NULL DEFAULT 1 CHECK (active_version > 0),
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at                TIMESTAMPTZ,
+    UNIQUE (org_id, id),
+    UNIQUE (org_id, name),
+    CONSTRAINT iam_resource_policies_origin_metadata CHECK (
+        (origin = 'default' AND ownership = 'organization' AND default_definition_version IS NOT NULL AND default_definition_version > 0)
+        OR (origin = 'custom' AND default_definition_version IS NULL)
+    )
+);
+
+CREATE TABLE iam_resource_policy_versions (
+    org_id              TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    resource_policy_id  UUID NOT NULL,
+    version             BIGINT NOT NULL CHECK (version > 0),
+    document            JSONB NOT NULL CHECK (jsonb_typeof(document) = 'object'),
+    raw_document        TEXT,
+    raw_format          TEXT NOT NULL DEFAULT '' CHECK (raw_format IN ('','json','yaml')),
+    content_hash        TEXT NOT NULL CHECK (content_hash ~ '^sha256:[0-9a-f]{64}$'),
+    resolution_hash     TEXT NOT NULL DEFAULT '',
+    source_generations  JSONB NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(source_generations) = 'object'),
+    actor               TEXT NOT NULL DEFAULT '',
+    source              TEXT NOT NULL DEFAULT '',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, resource_policy_id, version),
+    CONSTRAINT iam_resource_policy_versions_document_org_fkey FOREIGN KEY (resource_policy_id, org_id)
+        REFERENCES iam_resource_policies(id, org_id) ON DELETE CASCADE
+);
+
+ALTER TABLE iam_resource_policies ADD CONSTRAINT iam_resource_policies_active_version_fkey
+    FOREIGN KEY (org_id, id, active_version)
+    REFERENCES iam_resource_policy_versions(org_id, resource_policy_id, version)
+    DEFERRABLE INITIALLY DEFERRED;
+
+CREATE TABLE iam_resource_policy_version_clusters (
+    org_id                   TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    resource_policy_id       UUID NOT NULL,
+    resource_policy_version  BIGINT NOT NULL,
+    cluster_id               TEXT NOT NULL,
+    PRIMARY KEY (org_id, resource_policy_id, resource_policy_version, cluster_id),
+    CONSTRAINT iam_resource_policy_version_clusters_version_fkey
+        FOREIGN KEY (org_id, resource_policy_id, resource_policy_version)
+        REFERENCES iam_resource_policy_versions(org_id, resource_policy_id, version) ON DELETE CASCADE,
+    CONSTRAINT iam_resource_policy_version_clusters_cluster_org_fkey FOREIGN KEY (cluster_id, org_id)
+        REFERENCES clusters(id, org_id) ON DELETE CASCADE
+);
+
+CREATE TABLE iam_policy_sets (
+    org_id     TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+    revision   BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE iam_projection_status (
+    org_id                    TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+    desired_policy_revision   BIGINT NOT NULL DEFAULT 0 CHECK (desired_policy_revision >= 0),
+    applied_policy_revision   BIGINT NOT NULL DEFAULT 0 CHECK (applied_policy_revision >= 0),
+    desired_document_hash     TEXT NOT NULL DEFAULT '',
+    applied_document_hash     TEXT NOT NULL DEFAULT '',
+    desired_selector_hash     TEXT NOT NULL DEFAULT '',
+    applied_selector_hash     TEXT NOT NULL DEFAULT '',
+    desired_publication_hash  TEXT NOT NULL DEFAULT '',
+    applied_publication_hash  TEXT NOT NULL DEFAULT '',
+    state                     TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','reconciling','converged','failed')),
+    retry_count               BIGINT NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    last_attempt_at           TIMESTAMPTZ,
+    last_success_at           TIMESTAMPTZ,
+    last_error                TEXT NOT NULL DEFAULT '',
+    lock_owner                TEXT NOT NULL DEFAULT '',
+    lock_token                UUID,
+    lock_acquired_at          TIMESTAMPTZ,
+    lock_expires_at           TIMESTAMPTZ,
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT iam_projection_status_revision_order CHECK (applied_policy_revision <= desired_policy_revision),
+    CONSTRAINT iam_projection_status_lock_fields CHECK (
+        (lock_token IS NULL AND lock_owner = '' AND lock_acquired_at IS NULL AND lock_expires_at IS NULL)
+        OR (lock_token IS NOT NULL AND lock_owner <> '' AND lock_acquired_at IS NOT NULL AND lock_expires_at IS NOT NULL)
+    )
+);
+
+CREATE TABLE cluster_access_grants (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id         TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    cluster_id     TEXT NOT NULL,
+    team_id        UUID NOT NULL,
+    profile        TEXT NOT NULL CHECK (profile IN ('admin','operator','editor','viewer')),
+    state          TEXT NOT NULL DEFAULT 'proposed' CHECK (state IN ('proposed','confirmed','deactivated')),
+    revision       BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
+    proposed_by    TEXT NOT NULL DEFAULT '',
+    confirmed_by   TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    confirmed_at   TIMESTAMPTZ,
+    deactivated_at TIMESTAMPTZ,
+    UNIQUE (org_id, id),
+    UNIQUE (org_id, cluster_id, team_id),
+    CONSTRAINT cluster_access_grants_cluster_org_fkey FOREIGN KEY (cluster_id, org_id)
+        REFERENCES clusters(id, org_id) ON DELETE CASCADE,
+    CONSTRAINT cluster_access_grants_team_org_fkey FOREIGN KEY (team_id, org_id)
+        REFERENCES teams(id, org_id) ON DELETE CASCADE,
+    CONSTRAINT cluster_access_grants_state_fields CHECK (
+        (state = 'proposed' AND confirmed_by IS NULL AND confirmed_at IS NULL AND deactivated_at IS NULL)
+        OR (state = 'confirmed' AND confirmed_by IS NOT NULL AND confirmed_at IS NOT NULL AND deactivated_at IS NULL)
+        OR (state = 'deactivated' AND deactivated_at IS NOT NULL)
+    )
+);
+
+-- +goose StatementBegin
+CREATE FUNCTION reject_active_iam_organization_deletion() RETURNS trigger AS $$
+BEGIN
+    IF OLD.status NOT IN ('deleting','deleted') AND EXISTS (
+        SELECT 1 FROM iam_policy_sets WHERE org_id = OLD.id
+    ) THEN
+        RAISE EXCEPTION 'active organization % has IAM desired state', OLD.id;
+    END IF;
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION reject_iam_version_mutation() RETURNS trigger AS $$
+BEGIN
+    -- Cascading organization deletion removes the parent before child triggers
+    -- run. The parent trigger above rejects active deletion; a missing parent
+    -- here is therefore the approved cascade, as is an explicitly deleting row.
+    IF TG_OP = 'DELETE' AND NOT EXISTS (
+        SELECT 1 FROM organizations WHERE id = OLD.org_id AND status NOT IN ('deleting','deleted')
+    ) THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION protect_iam_default_document() RETURNS trigger AS $$
+BEGIN
+    IF OLD.origin = 'default' AND EXISTS (
+        SELECT 1 FROM organizations WHERE id = OLD.org_id AND status = 'active'
+    ) THEN
+        RAISE EXCEPTION '% default documents are deletion-protected', TG_TABLE_NAME;
+    END IF;
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+CREATE TRIGGER organizations_reject_active_iam_deletion BEFORE DELETE ON organizations
+    FOR EACH ROW EXECUTE FUNCTION reject_active_iam_organization_deletion();
+CREATE TRIGGER iam_policies_protect_default BEFORE DELETE ON iam_policies
+    FOR EACH ROW EXECUTE FUNCTION protect_iam_default_document();
+CREATE TRIGGER iam_policy_versions_immutable BEFORE UPDATE OR DELETE ON iam_policy_versions
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
+CREATE TRIGGER iam_roles_protect_default BEFORE DELETE ON iam_roles
+    FOR EACH ROW EXECUTE FUNCTION protect_iam_default_document();
+CREATE TRIGGER iam_role_versions_immutable BEFORE UPDATE OR DELETE ON iam_role_versions
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
+CREATE TRIGGER iam_role_version_policy_refs_immutable BEFORE UPDATE OR DELETE ON iam_role_version_policy_refs
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
+CREATE TRIGGER iam_role_bindings_protect_default BEFORE DELETE ON iam_role_bindings
+    FOR EACH ROW EXECUTE FUNCTION protect_iam_default_document();
+CREATE TRIGGER iam_role_binding_versions_immutable BEFORE UPDATE OR DELETE ON iam_role_binding_versions
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
+CREATE TRIGGER iam_role_binding_version_teams_immutable BEFORE UPDATE OR DELETE ON iam_role_binding_version_teams
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
+CREATE TRIGGER iam_role_binding_version_users_immutable BEFORE UPDATE OR DELETE ON iam_role_binding_version_users
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
+CREATE TRIGGER iam_resource_policies_protect_default BEFORE DELETE ON iam_resource_policies
+    FOR EACH ROW EXECUTE FUNCTION protect_iam_default_document();
+CREATE TRIGGER iam_resource_policy_versions_immutable BEFORE UPDATE OR DELETE ON iam_resource_policy_versions
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
+CREATE TRIGGER iam_resource_policy_version_clusters_immutable BEFORE UPDATE OR DELETE ON iam_resource_policy_version_clusters
+    FOR EACH ROW EXECUTE FUNCTION reject_iam_version_mutation();
 
 CREATE TABLE deployment_plans (
     id TEXT PRIMARY KEY,

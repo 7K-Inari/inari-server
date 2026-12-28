@@ -22,7 +22,7 @@ func TestBoundedBatchCheckAgainstOpenFGA(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orgID := "org:acme"
+	orgID := OrgID("org:acme")
 	organization := organizationResource(orgID)
 	relation := modelV2Relation(t, "catalog.items.read", "catalog_item")
 	var candidates []ResourceRef

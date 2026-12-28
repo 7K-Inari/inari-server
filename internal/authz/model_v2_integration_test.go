@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/testutil"
-	"github.com/openfga/go-sdk/client"
 )
 
 func modelV2IntegrationEndpoint(t testing.TB) string {
@@ -31,35 +30,26 @@ func modelV2IntegrationEndpoint(t testing.TB) string {
 
 func newModelV2IntegrationStore(t testing.TB, ctx context.Context) *OpenFGAStore {
 	t.Helper()
-	if err := ValidateModelV2Release(); err != nil {
-		t.Fatal(err)
-	}
-	sdk, err := client.NewSdkClient(&client.ClientConfiguration{ApiUrl: modelV2IntegrationEndpoint(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, err := sdk.CreateStore(ctx).Body(client.ClientCreateStoreRequest{
-		Name: fmt.Sprintf("model-v2-%d", time.Now().UnixNano()),
-	}).Execute()
+	storeName := fmt.Sprintf("model-v2-%d", time.Now().UnixNano())
+	started := time.Now()
+	store, err := NewOpenFGAStoreV2(ctx, modelV2IntegrationEndpoint(t), storeName)
 	if err != nil {
 		t.Fatalf("create isolated V2 store: %v", err)
 	}
-	if err := sdk.SetStoreId(created.Id); err != nil {
-		t.Fatal(err)
+	if store.AuthorizationModelVersion() != ModelV2Version {
+		t.Fatalf("selected release = %q, want %q", store.AuthorizationModelVersion(), ModelV2Version)
 	}
-	model, err := ModelV2()
+	if err := store.Ping(ctx); err != nil {
+		t.Fatalf("ping selected V2 model: %v", err)
+	}
+	opened, err := OpenExistingOpenFGAStoreV2(ctx, modelV2IntegrationEndpoint(t), storeName)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reopen existing V2 store: %v", err)
 	}
-	started := time.Now()
-	createdModel, err := sdk.WriteAuthorizationModel(ctx).Body(model).Execute()
-	if err != nil {
-		t.Fatalf("write canonical V2 model: %v", err)
+	if opened.AuthorizationModelID() != store.AuthorizationModelID() {
+		t.Fatalf("read-only model ID = %q, want %q", opened.AuthorizationModelID(), store.AuthorizationModelID())
 	}
-	if err := sdk.SetAuthorizationModelId(createdModel.AuthorizationModelId); err != nil {
-		t.Fatal(err)
-	}
-	readBack, err := sdk.ReadAuthorizationModel(ctx).Execute()
+	readBack, err := store.client.ReadAuthorizationModel(ctx).Execute()
 	if err != nil {
 		t.Fatalf("read back canonical V2 model: %v", err)
 	}
@@ -81,8 +71,8 @@ func newModelV2IntegrationStore(t testing.TB, ctx context.Context) *OpenFGAStore
 	if golden.Version != ModelV2Version || golden.SHA256 != actualDigest || ModelV2Version != "v2-sha256-"+actualDigest {
 		t.Fatalf("V2 read-back digest = %s, golden = %s / %s", actualDigest, golden.Version, golden.SHA256)
 	}
-	t.Logf("V2 model write/read-back completed in %s; model ID %s; sha256 %s", time.Since(started), createdModel.AuthorizationModelId, actualDigest)
-	return &OpenFGAStore{client: sdk, modelID: createdModel.AuthorizationModelId, modelVersion: ModelV2Version}
+	t.Logf("V2 model write/read-back completed in %s; model ID %s; sha256 %s", time.Since(started), store.AuthorizationModelID(), actualDigest)
+	return store
 }
 
 func modelV2Object(t testing.TB, resource ResourceRef) string {
@@ -134,8 +124,8 @@ func deleteModelV2Tuples(t testing.TB, ctx context.Context, store *OpenFGAStore,
 	}
 }
 
-func organizationResource(orgID string) ResourceRef {
-	return ResourceRef{OrgID: orgID, Kind: "organization", ID: strings.TrimPrefix(orgID, "org:")}
+func organizationResource(orgID OrgID) ResourceRef {
+	return ResourceRef{OrgID: orgID, Kind: "organization", ID: strings.TrimPrefix(string(orgID), "org:")}
 }
 
 func structuralParentTuple(t testing.TB, resource, parent ResourceRef) Tuple {
@@ -148,7 +138,7 @@ func TestModelV2CanonicalRelationsAgainstOpenFGA(t *testing.T) {
 	defer cancel()
 	store := newModelV2IntegrationStore(t, ctx)
 	registry := CanonicalActionRegistry()
-	orgID := "org:acme"
+	orgID := OrgID("org:acme")
 	alice := "user:alice"
 
 	t.Run("every identity action and resource", func(t *testing.T) {
@@ -309,7 +299,7 @@ func TestModelV2PublicationAgainstOpenFGA(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	store := newModelV2IntegrationStore(t, ctx)
-	orgID := "org:acme"
+	orgID := OrgID("org:acme")
 	organization := organizationResource(orgID)
 	clusterA := ResourceRef{OrgID: orgID, Kind: "cluster", ID: "publication-a"}
 	clusterB := ResourceRef{OrgID: orgID, Kind: "cluster", ID: "publication-b"}

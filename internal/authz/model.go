@@ -21,6 +21,36 @@ const ModelV2Version = "v2-sha256-c8581e6986a90e041e9e88da47a5a6a45fafbd8f348d4c
 
 const modelVersionPrefix = "v1-sha256-"
 
+const modelV2VersionPrefix = "v2-sha256-"
+
+type authorizationModelRelease struct {
+	version  string
+	prefix   string
+	validate func() error
+	model    func() (client.ClientWriteAuthorizationModelRequest, error)
+}
+
+var (
+	releaseModelV1 = authorizationModelRelease{
+		version: ModelV1Version, prefix: modelVersionPrefix, validate: ValidateModelV1Release,
+		model: func() (client.ClientWriteAuthorizationModelRequest, error) { return ModelV1(), nil },
+	}
+	releaseModelV2 = authorizationModelRelease{
+		version: ModelV2Version, prefix: modelV2VersionPrefix, validate: ValidateModelV2Release, model: ModelV2,
+	}
+)
+
+func authorizationModelReleaseForVersion(version string) (authorizationModelRelease, error) {
+	switch version {
+	case ModelV1Version:
+		return releaseModelV1, nil
+	case ModelV2Version:
+		return releaseModelV2, nil
+	default:
+		return authorizationModelRelease{}, fmt.Errorf("authz: unknown authorization model release %q", version)
+	}
+}
+
 // ModelExport is the deterministic, inspectable release document.
 type ModelExport struct {
 	Version string                                      `json:"version"`
@@ -397,10 +427,18 @@ func requestFromAuthorizationModel(model openfga.AuthorizationModel) client.Clie
 }
 
 func (s *OpenFGAStore) selectModel(ctx context.Context, create bool) error {
-	if err := ValidateModelV1Release(); err != nil {
+	release, err := authorizationModelReleaseForVersion(s.modelVersion)
+	if err != nil {
 		return err
 	}
-	expected, err := modelContentDigest(ModelV1())
+	if err := release.validate(); err != nil {
+		return err
+	}
+	model, err := release.model()
+	if err != nil {
+		return err
+	}
+	expected, err := modelContentDigest(model)
 	if err != nil {
 		return err
 	}
@@ -432,14 +470,14 @@ func (s *OpenFGAStore) selectModel(ctx context.Context, create bool) error {
 	if len(matchingIDs) > 0 {
 		sort.Strings(matchingIDs)
 		s.modelID = matchingIDs[0]
-		s.modelVersion = ModelV1Version
+		s.modelVersion = release.version
 		return s.client.SetAuthorizationModelId(s.modelID)
 	}
 	if !create {
 		return fmt.Errorf("authz: compatible authorization model not found")
 	}
 
-	response, err := s.client.WriteAuthorizationModel(ctx).Body(ModelV1()).Execute()
+	response, err := s.client.WriteAuthorizationModel(ctx).Body(model).Execute()
 	if err != nil {
 		return fmt.Errorf("authz: create pinned authorization model: %w", err)
 	}
@@ -461,7 +499,7 @@ func (s *OpenFGAStore) selectModel(ctx context.Context, create bool) error {
 		return fmt.Errorf("authz: unexpected model drift after create: got content hash %s, want %s", actual, expected)
 	}
 	s.modelID = response.AuthorizationModelId
-	s.modelVersion = ModelV1Version
+	s.modelVersion = release.version
 	return nil
 }
 
@@ -470,6 +508,21 @@ func (s *OpenFGAStore) selectModel(ctx context.Context, create bool) error {
 func (s *OpenFGAStore) Ping(ctx context.Context) error {
 	if s.modelID == "" {
 		return fmt.Errorf("authz: no authorization model selected")
+	}
+	release, err := authorizationModelReleaseForVersion(s.modelVersion)
+	if err != nil {
+		return err
+	}
+	if err := release.validate(); err != nil {
+		return err
+	}
+	model, err := release.model()
+	if err != nil {
+		return err
+	}
+	expected, err := modelContentDigest(model)
+	if err != nil {
+		return err
 	}
 	response, err := s.client.ReadAuthorizationModel(ctx).Execute()
 	if err != nil {
@@ -482,12 +535,8 @@ func (s *OpenFGAStore) Ping(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	expected, err := modelContentDigest(ModelV1())
-	if err != nil {
-		return err
-	}
-	if actual != expected || s.modelVersion != ModelV1Version || !strings.HasPrefix(ModelV1Version, modelVersionPrefix) {
-		return fmt.Errorf("authz: selected model is incompatible with release %s", ModelV1Version)
+	if actual != expected || !strings.HasPrefix(release.version, release.prefix) {
+		return fmt.Errorf("authz: selected model is incompatible with release %s", release.version)
 	}
 	return nil
 }

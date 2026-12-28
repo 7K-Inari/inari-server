@@ -73,7 +73,7 @@ func modelV2BenchmarkDatasetFor(b *testing.B, organizations int) *modelV2Benchma
 		allTuples[tuple] = struct{}{}
 	}
 	for organizationIndex := 0; organizationIndex < organizations; organizationIndex++ {
-		orgID := fmt.Sprintf("org:bench-%02d", organizationIndex)
+		orgID := OrgID(fmt.Sprintf("org:bench-%02d", organizationIndex))
 		organization := organizationResource(orgID)
 		orgObject := modelV2Object(b, organization)
 		userID := fmt.Sprintf("bench-%02d-team-0-user-00", organizationIndex)

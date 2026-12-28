@@ -137,16 +137,18 @@ func run() error {
 		Audit:       audit.NewStore(),
 		MaxLifetime: cfg.MaxTunnelLifetime,
 		OpenTimeout: cfg.OpenResultTimeout,
+		Metrics:     proxyMetrics,
 	})
 
 	router, err := kubeproxy.NewServer(kubeproxy.ServerConfig{
 		Proxy:     proxy,
 		Flags:     flags,
 		Sessions:  sessions,
-		Heartbeat: kubeproxy.NewHeartbeatWriter(database.Pool, hostname),
+		Heartbeat: kubeproxy.NewHeartbeatWriter(database.Pool, hostname, proxyMetrics),
 		AgentAuth: agentValidator,
 		ByteCap:   cfg.ConnByteCap,
 		Ready:     database.Ping,
+		Metrics:   proxyMetrics,
 	})
 	if err != nil {
 		return err

@@ -7,8 +7,6 @@ import (
 	"time"
 
 	tunnelv2 "github.com/7K-Inari/inari-api/gen/go/inari/tunnel/v2"
-
-	"github.com/7K-Inari/inari-server/internal/metrics"
 )
 
 // connChanBounds caps buffered agent→proxy messages per connection; a slow
@@ -39,9 +37,10 @@ type proxyConn struct {
 	bytesIn  atomic.Int64 // user → agent
 	bytesOut atomic.Int64 // agent → user
 
-	closed  chan struct{}
-	once    sync.Once
-	reasonV atomic.Value // string
+	closed      chan struct{}
+	once        sync.Once
+	byteCapOnce sync.Once
+	reasonV     atomic.Value // string
 }
 
 func (c *proxyConn) close(reason string) {
@@ -59,12 +58,20 @@ func (c *proxyConn) CloseReason() string {
 	return ""
 }
 
+func (c *proxyConn) byteCapExceeded(ctx context.Context, telemetry *Metrics) {
+	c.byteCapOnce.Do(func() {
+		telemetry.recordConnectionEvent(ctx, "byte_cap_exceeded", "error", "byte_cap_exceeded")
+	})
+	c.close(CloseReasonByteCapExceeded)
+}
+
 // connMux routes tunnel messages between the session stream and per-connID
 // proxy handlers.
 type connMux struct {
 	clusterID string
 	byteCap   int64 // per-conn total byte cap; 0 = unlimited
 	conns     sync.Map
+	telemetry *Metrics
 }
 
 func newConnMux(clusterID string, byteCap int64) *connMux {
@@ -78,7 +85,13 @@ func (m *connMux) alloc(id string) *proxyConn {
 		fromAgent: make(chan *tunnelv2.TunnelMessage, connChanBounds),
 		closed:    make(chan struct{}),
 	}
-	m.conns.Store(id, c)
+	actual, loaded := m.conns.LoadOrStore(id, c)
+	if loaded {
+		return actual.(*proxyConn)
+	}
+	if m.telemetry != nil {
+		m.telemetry.liveConnections.Add(1)
+	}
 	return c
 }
 
@@ -89,7 +102,11 @@ func (m *connMux) get(id string) *proxyConn {
 	return nil
 }
 
-func (m *connMux) remove(id string) { m.conns.Delete(id) }
+func (m *connMux) remove(id string) {
+	if _, loaded := m.conns.LoadAndDelete(id); loaded && m.telemetry != nil {
+		m.telemetry.liveConnections.Add(-1)
+	}
+}
 
 // countIn accounts user→agent bytes; returns false when the per-conn byte
 // cap is exceeded (the caller closes the conn).
@@ -111,8 +128,7 @@ func (m *connMux) route(msg *tunnelv2.TunnelMessage) {
 	}
 	if f := msg.GetFrame(); f != nil {
 		if m.byteCap > 0 && c.bytesOut.Add(int64(len(f.GetData()))) > m.byteCap {
-			metrics.RecordKubeproxyConn(context.Background(), metrics.KubeproxyByteCapExceeded)
-			c.close(CloseReasonByteCapExceeded)
+			c.byteCapExceeded(context.Background(), m.telemetry)
 			return
 		}
 		if m.byteCap <= 0 {

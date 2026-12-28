@@ -1045,7 +1045,7 @@ func (s *Store) RenewProjectionLock(ctx context.Context, lease ProjectionLease, 
 	if err := validateProjectionLeaseInput(lease.OrgID, lease.Owner, ttl); err != nil || lease.Token == "" {
 		return ProjectionLease{}, ErrProjectionLockLost
 	}
-	var renewed ProjectionLease = lease
+	renewed := lease
 	err := s.database.Pool.QueryRow(ctx, `UPDATE iam_projection_status SET lock_expires_at=now()+($4 * interval '1 millisecond'),updated_at=now()
 		WHERE org_id=$1 AND lock_owner=$2 AND lock_token::text=$3 AND lock_expires_at>now() RETURNING lock_expires_at`,
 		lease.OrgID, lease.Owner, lease.Token, ttl.Milliseconds()).Scan(&renewed.ExpiresAt)

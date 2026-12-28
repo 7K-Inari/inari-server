@@ -5,10 +5,7 @@ package iam
 
 import (
 	"context"
-	"encoding/json"
 	"time"
-
-	"github.com/7K-Inari/inari-server/internal/authz"
 )
 
 // Effect is the decision contributed by a statement.
@@ -345,15 +342,3 @@ type ResourceResolver interface {
 	ResolveIdentityStatement(ctx context.Context, orgID string, statement Statement) (Resolution, error)
 	ResolvePublicationStatement(ctx context.Context, orgID string, statement ResourcePolicyStatement) (Resolution, error)
 }
-
-// canonicalResourceRef is kept private so callers cannot bypass IRN validation.
-func canonicalResourceRef(orgID, kind, id string) (authz.ResourceRef, error) {
-	irn, err := NewIRN(orgID, kind, id)
-	if err != nil {
-		return authz.ResourceRef{}, err
-	}
-	return irn.ResourceRef(orgID)
-}
-
-// canonicalJSON is shared by Store hashing code.
-func canonicalJSON(v any) ([]byte, error) { return json.Marshal(v) }

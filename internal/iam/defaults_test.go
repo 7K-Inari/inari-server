@@ -134,6 +134,28 @@ func TestDefaultDefinitionsMatchApprovedLibrary(t *testing.T) {
 	}
 }
 
+func TestDefaultLibraryCoversEveryIdentityActionExactlyOnce(t *testing.T) {
+	t.Parallel()
+	library, err := DefaultDefinitions("org:org-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, policy := range library.Policies {
+		for _, action := range expandDefaultActions(t, policy) {
+			counts[action]++
+		}
+	}
+	for _, action := range authz.CanonicalActionRegistry().Actions() {
+		if action.Class == authz.ActionClassIdentity && counts[action.ID] != 1 {
+			t.Errorf("identity action %s appears in %d default Policies", action.ID, counts[action.ID])
+		}
+		if action.Class == authz.ActionClassPublication && counts[action.ID] != 0 {
+			t.Errorf("publication action %s leaked into identity defaults", action.ID)
+		}
+	}
+}
+
 func TestDefaultDefinitionsAreDeterministicIndependentAndOrgScoped(t *testing.T) {
 	t.Parallel()
 	first, err := DefaultDefinitions("org:org-a")

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/jackc/pgx/v5"
@@ -853,6 +854,460 @@ func (s *Store) deleteDocument(ctx context.Context, orgID, name string, expected
 		return err
 	})
 	return result, err
+}
+
+func (s *Store) LoadOrganizationSnapshot(ctx context.Context, orgID string) (OrganizationSnapshot, error) {
+	return s.loadOrganizationSnapshot(ctx, orgID, nil)
+}
+
+func (s *Store) loadOrganizationSnapshot(ctx context.Context, orgID string, afterRevisionRead func()) (OrganizationSnapshot, error) {
+	if _, err := organizationToken(orgID); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	tx, err := s.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	snapshot := OrganizationSnapshot{OrgID: orgID}
+	if err := tx.QueryRow(ctx, `SELECT revision FROM iam_policy_sets WHERE org_id=$1`, orgID).Scan(&snapshot.Revision); errors.Is(err, pgx.ErrNoRows) {
+		return OrganizationSnapshot{}, ErrNotFound
+	} else if err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	if afterRevisionRead != nil {
+		afterRevisionRead()
+	}
+	policyRows, err := tx.Query(ctx, `SELECT h.id,v.document,h.origin,h.active_version,v.content_hash,v.resolution_hash
+		FROM iam_policies h JOIN iam_policy_versions v ON v.org_id=h.org_id AND v.policy_id=h.id AND v.version=h.active_version
+		WHERE h.org_id=$1 AND h.deleted_at IS NULL ORDER BY h.name`, orgID)
+	if err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	for policyRows.Next() {
+		var item StoredPolicy
+		var document []byte
+		var origin string
+		if err := policyRows.Scan(&item.ID, &document, &origin, &item.ActiveVersion, &item.ContentHash, &item.ResolutionHash); err != nil {
+			policyRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		item.Origin = Origin(origin)
+		if err := json.Unmarshal(document, &item.Policy); err != nil {
+			policyRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		snapshot.Policies = append(snapshot.Policies, item)
+	}
+	policyRows.Close()
+	if err := policyRows.Err(); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	roleRows, err := tx.Query(ctx, `SELECT h.id,v.document,h.origin,h.active_version,v.content_hash
+		FROM iam_roles h JOIN iam_role_versions v ON v.org_id=h.org_id AND v.role_id=h.id AND v.version=h.active_version
+		WHERE h.org_id=$1 AND h.deleted_at IS NULL ORDER BY h.name`, orgID)
+	if err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	for roleRows.Next() {
+		var item StoredRole
+		var document []byte
+		var origin string
+		if err := roleRows.Scan(&item.ID, &document, &origin, &item.ActiveVersion, &item.ContentHash); err != nil {
+			roleRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		item.Origin = Origin(origin)
+		if err := json.Unmarshal(document, &item.Role); err != nil {
+			roleRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		snapshot.Roles = append(snapshot.Roles, item)
+	}
+	roleRows.Close()
+	if err := roleRows.Err(); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	bindingRows, err := tx.Query(ctx, `SELECT h.id,v.document,h.origin,h.active_version,h.active,v.content_hash
+		FROM iam_role_bindings h JOIN iam_role_binding_versions v ON v.org_id=h.org_id AND v.binding_id=h.id AND v.version=h.active_version
+		WHERE h.org_id=$1 AND h.deleted_at IS NULL AND h.active ORDER BY h.name`, orgID)
+	if err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	for bindingRows.Next() {
+		var item StoredRoleBinding
+		var document []byte
+		var origin string
+		if err := bindingRows.Scan(&item.ID, &document, &origin, &item.ActiveVersion, &item.Active, &item.ContentHash); err != nil {
+			bindingRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		item.Origin = Origin(origin)
+		if err := json.Unmarshal(document, &item.Binding); err != nil {
+			bindingRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		snapshot.RoleBindings = append(snapshot.RoleBindings, item)
+	}
+	bindingRows.Close()
+	if err := bindingRows.Err(); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	resourceRows, err := tx.Query(ctx, `SELECT h.id,v.document,h.ownership,h.origin,h.active_version,v.content_hash,v.resolution_hash
+		FROM iam_resource_policies h JOIN iam_resource_policy_versions v ON v.org_id=h.org_id AND v.resource_policy_id=h.id AND v.version=h.active_version
+		WHERE h.org_id=$1 AND h.deleted_at IS NULL ORDER BY h.name`, orgID)
+	if err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	for resourceRows.Next() {
+		var item StoredResourcePolicy
+		var document []byte
+		var origin, ownership string
+		if err := resourceRows.Scan(&item.ID, &document, &ownership, &origin, &item.ActiveVersion, &item.ContentHash, &item.ResolutionHash); err != nil {
+			resourceRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		item.Origin = Origin(origin)
+		item.Ownership = ResourceOwnership(ownership)
+		if err := json.Unmarshal(document, &item.Policy); err != nil {
+			resourceRows.Close()
+			return OrganizationSnapshot{}, err
+		}
+		snapshot.ResourcePolicies = append(snapshot.ResourcePolicies, item)
+	}
+	resourceRows.Close()
+	if err := resourceRows.Err(); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	return snapshot, nil
+}
+
+func (s *Store) GetProjectionStatus(ctx context.Context, orgID string) (ProjectionStatus, error) {
+	var status ProjectionStatus
+	var state, lockOwner string
+	var lockToken *string
+	err := s.database.Pool.QueryRow(ctx, `SELECT org_id,desired_policy_revision,applied_policy_revision,
+		desired_document_hash,applied_document_hash,desired_selector_hash,applied_selector_hash,
+		desired_publication_hash,applied_publication_hash,state,retry_count,last_attempt_at,last_success_at,
+		last_error,lock_owner,lock_token,lock_acquired_at,lock_expires_at,created_at,updated_at
+		FROM iam_projection_status WHERE org_id=$1`, orgID).Scan(
+		&status.OrgID, &status.DesiredPolicyRevision, &status.AppliedPolicyRevision,
+		&status.DesiredDocumentHash, &status.AppliedDocumentHash, &status.DesiredSelectorHash, &status.AppliedSelectorHash,
+		&status.DesiredPublicationHash, &status.AppliedPublicationHash, &state, &status.RetryCount, &status.LastAttemptAt,
+		&status.LastSuccessAt, &status.LastError, &lockOwner, &lockToken, &status.LockAcquiredAt, &status.LockExpiresAt,
+		&status.CreatedAt, &status.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProjectionStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return ProjectionStatus{}, err
+	}
+	status.State = ProjectionState(state)
+	status.LockOwner = lockOwner
+	if lockToken != nil {
+		status.LockToken = *lockToken
+	}
+	return status, nil
+}
+
+func (s *Store) AcquireProjectionLock(ctx context.Context, orgID, owner string, ttl time.Duration) (ProjectionLease, error) {
+	if err := validateProjectionLeaseInput(orgID, owner, ttl); err != nil {
+		return ProjectionLease{}, err
+	}
+	var lease ProjectionLease
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		var currentOwner string
+		var currentToken *string
+		var expiresAt *time.Time
+		err := tx.QueryRow(ctx, `SELECT lock_owner,lock_token,lock_expires_at FROM iam_projection_status WHERE org_id=$1 FOR UPDATE`, orgID).Scan(&currentOwner, &currentToken, &expiresAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if currentToken != nil && expiresAt != nil && expiresAt.After(time.Now()) {
+			return fmt.Errorf("%w: projection lock is held by %s", ErrConflict, currentOwner)
+		}
+		lease = ProjectionLease{OrgID: orgID, Owner: owner}
+		return tx.QueryRow(ctx, `UPDATE iam_projection_status SET lock_owner=$2,lock_token=gen_random_uuid(),
+			lock_acquired_at=now(),lock_expires_at=now()+($3 * interval '1 millisecond'),
+			state='reconciling',last_attempt_at=now(),updated_at=now() WHERE org_id=$1
+			RETURNING lock_token,lock_expires_at`, orgID, owner, ttl.Milliseconds()).Scan(&lease.Token, &lease.ExpiresAt)
+	})
+	return lease, err
+}
+
+func (s *Store) RenewProjectionLock(ctx context.Context, lease ProjectionLease, ttl time.Duration) (ProjectionLease, error) {
+	if err := validateProjectionLeaseInput(lease.OrgID, lease.Owner, ttl); err != nil || lease.Token == "" {
+		return ProjectionLease{}, ErrProjectionLockLost
+	}
+	var renewed ProjectionLease = lease
+	err := s.database.Pool.QueryRow(ctx, `UPDATE iam_projection_status SET lock_expires_at=now()+($4 * interval '1 millisecond'),updated_at=now()
+		WHERE org_id=$1 AND lock_owner=$2 AND lock_token::text=$3 AND lock_expires_at>now() RETURNING lock_expires_at`,
+		lease.OrgID, lease.Owner, lease.Token, ttl.Milliseconds()).Scan(&renewed.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProjectionLease{}, ErrProjectionLockLost
+	}
+	return renewed, err
+}
+
+func (s *Store) ReleaseProjectionLock(ctx context.Context, lease ProjectionLease) error {
+	tag, err := s.database.Pool.Exec(ctx, `UPDATE iam_projection_status SET lock_owner='',lock_token=NULL,lock_acquired_at=NULL,lock_expires_at=NULL,
+		state=CASE WHEN desired_policy_revision=applied_policy_revision THEN 'converged' ELSE 'pending' END,updated_at=now()
+		WHERE org_id=$1 AND lock_owner=$2 AND lock_token::text=$3 AND lock_expires_at>now()`, lease.OrgID, lease.Owner, lease.Token)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrProjectionLockLost
+	}
+	return nil
+}
+
+func (s *Store) RecordProjectionConverged(ctx context.Context, lease ProjectionLease, revision int64, documentHash, selectorHash, publicationHash string) error {
+	return s.withTx(ctx, func(tx pgx.Tx) error {
+		status, err := lockProjectionForLease(ctx, tx, lease)
+		if err != nil {
+			return err
+		}
+		if status.DesiredPolicyRevision != revision || status.DesiredDocumentHash != documentHash || status.DesiredSelectorHash != selectorHash || status.DesiredPublicationHash != publicationHash {
+			return ErrStaleRevision
+		}
+		tag, err := tx.Exec(ctx, `UPDATE iam_projection_status SET applied_policy_revision=desired_policy_revision,
+			applied_document_hash=desired_document_hash,applied_selector_hash=desired_selector_hash,applied_publication_hash=desired_publication_hash,
+			state='converged',retry_count=0,last_success_at=now(),last_error='',lock_owner='',lock_token=NULL,lock_acquired_at=NULL,lock_expires_at=NULL,updated_at=now()
+			WHERE org_id=$1 AND lock_owner=$2 AND lock_token::text=$3`, lease.OrgID, lease.Owner, lease.Token)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrProjectionLockLost
+		}
+		return nil
+	})
+}
+
+func (s *Store) RecordProjectionFailure(ctx context.Context, lease ProjectionLease, revision int64, message string) error {
+	return s.withTx(ctx, func(tx pgx.Tx) error {
+		status, err := lockProjectionForLease(ctx, tx, lease)
+		if err != nil {
+			return err
+		}
+		if status.DesiredPolicyRevision != revision {
+			return ErrStaleRevision
+		}
+		tag, err := tx.Exec(ctx, `UPDATE iam_projection_status SET state='failed',retry_count=retry_count+1,last_error=$4,
+			lock_owner='',lock_token=NULL,lock_acquired_at=NULL,lock_expires_at=NULL,updated_at=now()
+			WHERE org_id=$1 AND lock_owner=$2 AND lock_token::text=$3`, lease.OrgID, lease.Owner, lease.Token, sanitizeProjectionError(message))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrProjectionLockLost
+		}
+		return nil
+	})
+}
+
+func validateProjectionLeaseInput(orgID, owner string, ttl time.Duration) error {
+	if _, err := organizationToken(orgID); err != nil || strings.TrimSpace(owner) == "" || len(owner) > 256 || ttl < time.Second || ttl > 5*time.Minute {
+		return &ValidationError{Field: "projectionLock", Code: "invalid_lock", Message: "owner and a lease TTL between 1s and 5m are required"}
+	}
+	return nil
+}
+
+func lockProjectionForLease(ctx context.Context, q db.Querier, lease ProjectionLease) (ProjectionStatus, error) {
+	var status ProjectionStatus
+	var expiresAt *time.Time
+	err := q.QueryRow(ctx, `SELECT desired_policy_revision,desired_document_hash,desired_selector_hash,desired_publication_hash,lock_expires_at
+		FROM iam_projection_status WHERE org_id=$1 AND lock_owner=$2 AND lock_token::text=$3 FOR UPDATE`, lease.OrgID, lease.Owner, lease.Token).
+		Scan(&status.DesiredPolicyRevision, &status.DesiredDocumentHash, &status.DesiredSelectorHash, &status.DesiredPublicationHash, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) || expiresAt == nil || !expiresAt.After(time.Now()) {
+		return ProjectionStatus{}, ErrProjectionLockLost
+	}
+	return status, err
+}
+
+func sanitizeProjectionError(message string) string {
+	message = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(message))
+	if len(message) > 4096 {
+		message = message[:4096]
+		for !utf8.ValidString(message) && len(message) > 0 {
+			message = message[:len(message)-1]
+		}
+	}
+	return message
+}
+
+func (s *Store) CreateClusterAccessGrant(ctx context.Context, orgID, clusterID, team string, profile ClusterAccessProfile, actor string) (ClusterAccessGrant, error) {
+	if !validClusterAccessProfile(profile) {
+		return ClusterAccessGrant{}, &ValidationError{Field: "profile", Code: "invalid_profile", Message: "unknown ClusterAccessGrant profile"}
+	}
+	var grant ClusterAccessGrant
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		var clusterExists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clusters WHERE org_id=$1 AND id=$2)`, orgID, clusterID).Scan(&clusterExists); err != nil {
+			return err
+		}
+		if !clusterExists {
+			return fmt.Errorf("%w: cluster %s", ErrInvalidReference, clusterID)
+		}
+		var teamID string
+		err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE org_id=$1 AND name=$2 AND deleted_at IS NULL`, orgID, team).Scan(&teamID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: team %s", ErrInactiveSubject, team)
+		}
+		if err != nil {
+			return err
+		}
+		grant = ClusterAccessGrant{OrgID: orgID, ClusterID: clusterID, TeamID: teamID, Profile: profile, State: GrantProposed, Revision: 1, ProposedBy: actor}
+		return tx.QueryRow(ctx, `INSERT INTO cluster_access_grants(org_id,cluster_id,team_id,profile,proposed_by)
+			VALUES ($1,$2,$3,$4,$5) RETURNING id,created_at,updated_at`, orgID, clusterID, teamID, profile, actor).Scan(&grant.ID, &grant.CreatedAt, &grant.UpdatedAt)
+	})
+	return grant, mapWriteError(err)
+}
+
+func (s *Store) AdjustClusterAccessGrant(ctx context.Context, orgID, id string, profile ClusterAccessProfile, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
+	if !validClusterAccessProfile(profile) {
+		return ClusterAccessGrant{}, &ValidationError{Field: "profile", Code: "invalid_profile", Message: "unknown ClusterAccessGrant profile"}
+	}
+	var result ClusterAccessGrant
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		grant, err := getGrantForUpdate(ctx, tx, orgID, id)
+		if err != nil {
+			return err
+		}
+		if grant.Revision != expectedRevision {
+			return ErrStaleRevision
+		}
+		if grant.State != GrantProposed {
+			return fmt.Errorf("%w: only proposed grants can be adjusted", ErrConflict)
+		}
+		result = grant
+		result.Profile = profile
+		result.Revision++
+		result.ProposedBy = actor
+		return tx.QueryRow(ctx, `UPDATE cluster_access_grants SET profile=$3,proposed_by=$4,revision=revision+1,updated_at=now()
+			WHERE org_id=$1 AND id=$2 RETURNING updated_at`, orgID, id, profile, actor).Scan(&result.UpdatedAt)
+	})
+	return result, err
+}
+
+func (s *Store) ConfirmClusterAccessGrant(ctx context.Context, orgID, id string, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
+	if strings.TrimSpace(actor) == "" {
+		return ClusterAccessGrant{}, &ValidationError{Field: "actor", Code: "required", Message: "confirmation actor is required"}
+	}
+	var result ClusterAccessGrant
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		grant, err := getGrantForUpdate(ctx, tx, orgID, id)
+		if err != nil {
+			return err
+		}
+		if grant.Revision != expectedRevision {
+			return ErrStaleRevision
+		}
+		if grant.State != GrantProposed {
+			return fmt.Errorf("%w: only proposed grants can be confirmed", ErrConflict)
+		}
+		result = grant
+		result.State = GrantConfirmed
+		result.Revision++
+		result.ConfirmedBy = actor
+		var confirmedAt time.Time
+		if err := tx.QueryRow(ctx, `UPDATE cluster_access_grants SET state='confirmed',confirmed_by=$3,confirmed_at=now(),revision=revision+1,updated_at=now()
+			WHERE org_id=$1 AND id=$2 RETURNING confirmed_at,updated_at`, orgID, id, actor).Scan(&confirmedAt, &result.UpdatedAt); err != nil {
+			return err
+		}
+		result.ConfirmedAt = &confirmedAt
+		return nil
+	})
+	return result, err
+}
+
+func (s *Store) DeactivateClusterAccessGrant(ctx context.Context, orgID, id string, expectedRevision int64) (ClusterAccessGrant, error) {
+	var result ClusterAccessGrant
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		grant, err := getGrantForUpdate(ctx, tx, orgID, id)
+		if err != nil {
+			return err
+		}
+		if grant.Revision != expectedRevision {
+			return ErrStaleRevision
+		}
+		if grant.State == GrantDeactivated {
+			return fmt.Errorf("%w: grant is already deactivated", ErrConflict)
+		}
+		result = grant
+		result.State = GrantDeactivated
+		result.Revision++
+		var deactivatedAt time.Time
+		if err := tx.QueryRow(ctx, `UPDATE cluster_access_grants SET state='deactivated',deactivated_at=now(),revision=revision+1,updated_at=now()
+			WHERE org_id=$1 AND id=$2 RETURNING deactivated_at,updated_at`, orgID, id).Scan(&deactivatedAt, &result.UpdatedAt); err != nil {
+			return err
+		}
+		result.DeactivatedAt = &deactivatedAt
+		return nil
+	})
+	return result, err
+}
+
+func (s *Store) ListClusterAccessGrants(ctx context.Context, orgID string) ([]ClusterAccessGrant, error) {
+	rows, err := s.database.Pool.Query(ctx, `SELECT id,org_id,cluster_id,team_id,profile,state,revision,proposed_by,confirmed_by,
+		created_at,updated_at,confirmed_at,deactivated_at FROM cluster_access_grants WHERE org_id=$1 ORDER BY cluster_id,id`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var grants []ClusterAccessGrant
+	for rows.Next() {
+		grant, err := scanClusterAccessGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		grants = append(grants, grant)
+	}
+	return grants, rows.Err()
+}
+
+func validClusterAccessProfile(profile ClusterAccessProfile) bool {
+	return profile == ClusterAccessAdmin || profile == ClusterAccessOperator || profile == ClusterAccessEditor || profile == ClusterAccessViewer
+}
+
+func getGrantForUpdate(ctx context.Context, q db.Querier, orgID, id string) (ClusterAccessGrant, error) {
+	grant, err := scanClusterAccessGrant(q.QueryRow(ctx, `SELECT id,org_id,cluster_id,team_id,profile,state,revision,proposed_by,confirmed_by,
+		created_at,updated_at,confirmed_at,deactivated_at FROM cluster_access_grants WHERE org_id=$1 AND id=$2 FOR UPDATE`, orgID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ClusterAccessGrant{}, ErrNotFound
+	}
+	return grant, err
+}
+
+type rowScanner interface{ Scan(...any) error }
+
+func scanClusterAccessGrant(row rowScanner) (ClusterAccessGrant, error) {
+	var grant ClusterAccessGrant
+	var profile, state string
+	var confirmedBy *string
+	err := row.Scan(&grant.ID, &grant.OrgID, &grant.ClusterID, &grant.TeamID, &profile, &state, &grant.Revision,
+		&grant.ProposedBy, &confirmedBy, &grant.CreatedAt, &grant.UpdatedAt, &grant.ConfirmedAt, &grant.DeactivatedAt)
+	grant.Profile = ClusterAccessProfile(profile)
+	grant.State = ClusterAccessGrantState(state)
+	if confirmedBy != nil {
+		grant.ConfirmedBy = *confirmedBy
+	}
+	return grant, err
 }
 
 func (s *Store) withTx(ctx context.Context, fn func(pgx.Tx) error) error {

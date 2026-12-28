@@ -239,6 +239,14 @@ const (
 	ProjectionFailed      ProjectionState = "failed"
 )
 
+// ProjectionLease is a token-fenced organization projection lock.
+type ProjectionLease struct {
+	OrgID     string    `json:"orgId"`
+	Owner     string    `json:"owner"`
+	Token     string    `json:"-"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
 // ProjectionStatus stores desired/applied revisions and lock fencing metadata.
 type ProjectionStatus struct {
 	OrgID                  string          `json:"orgId"`

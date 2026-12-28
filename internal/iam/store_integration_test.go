@@ -84,6 +84,7 @@ func newIAMStoreFixture(t *testing.T) *iamStoreFixture {
 type fakeResolver struct {
 	err              error
 	invalidResult    bool
+	emptyHash        bool
 	identityCalls    int
 	publicationCalls int
 }
@@ -93,7 +94,11 @@ func (f *fakeResolver) ResolveIdentityStatement(_ context.Context, orgID string,
 	if f.err != nil {
 		return Resolution{}, f.err
 	}
-	return fakeResolution(orgID, statement.Resources, statement.ResourceSelector, f.invalidResult)
+	resolution, err := fakeResolution(orgID, statement.Resources, statement.ResourceSelector, f.invalidResult)
+	if f.emptyHash {
+		resolution.SelectionHash = ""
+	}
+	return resolution, err
 }
 
 func (f *fakeResolver) ResolvePublicationStatement(_ context.Context, orgID string, statement ResourcePolicyStatement) (Resolution, error) {
@@ -101,7 +106,11 @@ func (f *fakeResolver) ResolvePublicationStatement(_ context.Context, orgID stri
 	if f.err != nil {
 		return Resolution{}, f.err
 	}
-	return fakeResolution(orgID, statement.Resources, statement.ResourceSelector, f.invalidResult)
+	resolution, err := fakeResolution(orgID, statement.Resources, statement.ResourceSelector, f.invalidResult)
+	if f.emptyHash {
+		resolution.SelectionHash = ""
+	}
+	return resolution, err
 }
 
 func fakeResolution(orgID string, resources []string, selector *ResourceSelector, invalid bool) (Resolution, error) {
@@ -265,6 +274,28 @@ func TestStoreResolverFailureAndInvalidResultAreAtomic(t *testing.T) {
 			fixture.requireRevision(t, orgID, 0)
 		})
 	}
+}
+
+func TestStoreZeroMatchSelectorRequiresResolverAttestation(t *testing.T) {
+	fixture := newIAMStoreFixture(t)
+	selectorPolicy := func(orgID string) Policy {
+		return Policy{
+			DocumentMeta: DocumentMeta{OrgID: orgID, Name: "dynamic-catalog"},
+			Statements: []Statement{{
+				Sid: "Dynamic", Effect: EffectAllow, Actions: []string{"catalog.items.read"},
+				ResourceSelector: &ResourceSelector{ResourceType: "catalog_item", Source: "curated"},
+			}},
+		}
+	}
+	orgA := fixture.orgs[0]
+	if _, err := fixture.store.ApplyBundle(context.Background(), Bundle{Policies: []Policy{selectorPolicy(orgA)}}, ApplyOptions{ExpectedRevision: 0, Resolver: &fakeResolver{}}); err != nil {
+		t.Fatalf("valid zero-match selector was rejected: %v", err)
+	}
+	orgB := fixture.orgs[1]
+	if _, err := fixture.store.ApplyBundle(context.Background(), Bundle{Policies: []Policy{selectorPolicy(orgB)}}, ApplyOptions{ExpectedRevision: 0, Resolver: &fakeResolver{emptyHash: true}}); !errors.Is(err, ErrResourceResolution) {
+		t.Fatalf("missing selector attestation error = %v", err)
+	}
+	fixture.requireRevision(t, orgB, 0)
 }
 
 func TestStoreRoleBindingOnlyNeedsNoResolverAndRejectsInactiveSubjects(t *testing.T) {

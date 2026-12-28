@@ -654,6 +654,25 @@ func TestDownstreamBytesUseActualSuccessfulWriteCount(t *testing.T) {
 	}
 }
 
+func TestCurrentStateDoesNotCarryAcrossProviderReset(t *testing.T) {
+	_, _, oldSessions := newKubeproxyTelemetry(t)
+	oldSession := newSession(context.Background(), "c1", func(*tunnelv2.TunnelMessage) error { return nil }, 0)
+	oldSessions.Register(oldSession)
+	_ = oldSession.mux.alloc("old-connection")
+	if oldSessions.len() != 1 || oldSession.mux.telemetry.liveConnections.Load() != 1 {
+		t.Fatal("test setup did not create live state in the old provider")
+	}
+
+	handler, _, _ := newKubeproxyTelemetry(t)
+	families := scrapeKubeproxyFamilies(t, handler)
+	if got := kubeproxyGauge(t, families, "inari_kubeproxy_tunnel_sessions_active"); got != 0 {
+		t.Errorf("new provider inherited active sessions = %v, want 0", got)
+	}
+	if got := kubeproxyGauge(t, families, "inari_kubeproxy_connections_active"); got != 0 {
+		t.Errorf("new provider inherited active connections = %v, want 0", got)
+	}
+}
+
 func TestCurrentStateRemainsConsistentUnderConcurrency(t *testing.T) {
 	handler, telemetry, sessions := newKubeproxyTelemetry(t)
 	session := newSession(context.Background(), "c1", func(*tunnelv2.TunnelMessage) error { return nil }, 0)

@@ -2,7 +2,11 @@ package agentgateway
 
 import (
 	"context"
+	"errors"
+	"io"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +18,25 @@ import (
 	"github.com/7K-Inari/inari-server/internal/addons"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
+
+type syncObservation struct {
+	kind     string
+	scope    string
+	duration time.Duration
+	err      error
+}
+
+func (m *sessionRecordingMetrics) Sync(_ context.Context, kind string, duration time.Duration, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.syncs = append(m.syncs, syncObservation{kind: kind, scope: "gateway", duration: duration, err: err})
+}
+
+func (m *sessionRecordingMetrics) syncSnapshot() []syncObservation {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]syncObservation(nil), m.syncs...)
+}
 
 func testSession(checksum string) *session {
 	return (&Gateway{}).newSession(&types.Cluster{
@@ -383,9 +406,14 @@ func TestAckUnknownIDStillCompletes(t *testing.T) {
 
 // fakeCapsIngestor fakes the capabilityIngestor seam for session tests.
 type fakeCapsIngestor struct {
-	chunks    [][]types.CapabilityItem
-	ingests   []types.CapabilityIngest
-	finalized []finalizeCall
+	chunks          [][]types.CapabilityItem
+	ingests         []types.CapabilityIngest
+	finalized       []finalizeCall
+	ingestChunkErr  error
+	finalizeErr     error
+	finalizeEntered chan struct{}
+	finalizeProceed chan struct{}
+	finalizeOnce    sync.Once
 }
 
 type finalizeCall struct {
@@ -401,12 +429,22 @@ func (f *fakeCapsIngestor) Ingest(_ context.Context, _, _ string, upd types.Capa
 
 func (f *fakeCapsIngestor) IngestChunk(_ context.Context, _, _ string, items []types.CapabilityItem) (int, error) {
 	f.chunks = append(f.chunks, items)
-	return len(items), nil
+	return len(items), f.ingestChunkErr
 }
 
-func (f *fakeCapsIngestor) FinalizeSync(_ context.Context, _, _ string, keep []types.CapabilityItem, stateChecksum string, upserted int) (int, error) {
+func (f *fakeCapsIngestor) FinalizeSync(ctx context.Context, _, _ string, keep []types.CapabilityItem, stateChecksum string, upserted int) (int, error) {
 	f.finalized = append(f.finalized, finalizeCall{keep: keep, checksum: stateChecksum, upserted: upserted})
-	return 0, nil
+	if f.finalizeEntered != nil {
+		f.finalizeOnce.Do(func() { close(f.finalizeEntered) })
+	}
+	if f.finalizeProceed != nil {
+		select {
+		case <-f.finalizeProceed:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	return 0, f.finalizeErr
 }
 
 func capUpdateEvent(t *testing.T, fullSync bool, checksum string, caps ...*agentv1.Capability) *agentv1.Event {
@@ -440,6 +478,180 @@ func keepNames(items []types.CapabilityItem) map[string]int {
 // Framed full sync: chunks upsert incrementally, but reconciliation
 // (delete-missing) and the checksum commit wait for the empty terminal
 // chunk — an abandoned replay never deletes live capabilities.
+type syncStream struct {
+	requests []*agentv1.ConnectRequest
+	reads    int
+	sendErr  error
+}
+
+func (s *syncStream) Receive() (*agentv1.ConnectRequest, error) {
+	if s.reads >= len(s.requests) {
+		return nil, io.EOF
+	}
+	request := s.requests[s.reads]
+	s.reads++
+	return request, nil
+}
+
+func (s *syncStream) Send(*agentv1.ConnectResponse) error { return s.sendErr }
+
+func gatewayHandshakeEvent(t *testing.T, lastSeen string) *agentv1.ConnectRequest {
+	t.Helper()
+	payload, err := anypb.New(&agentv1.HandshakeRequest{ContractVersion: "inari.agent.v1", LastSeenStateChecksum: lastSeen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &agentv1.ConnectRequest{Event: &agentv1.Event{Type: "inari.agent.handshake.v1", Payload: payload}}
+}
+
+func capabilityRequest(event *agentv1.Event) *agentv1.ConnectRequest {
+	return &agentv1.ConnectRequest{Event: event}
+}
+
+func newSyncObservedSession(metrics *sessionRecordingMetrics, caps capabilityIngestor) *session {
+	gateway := &Gateway{
+		cfg:   Config{PingInterval: time.Hour, CommandPollInterval: time.Hour, CommandRetryAfter: time.Hour},
+		queue: &fakeQueue{}, metrics: metrics, caps: caps,
+	}
+	return gateway.newSession(&types.Cluster{ID: "cluster:test", OrgID: "org:test", CapabilityChecksum: "sum-A"})
+}
+
+func TestGatewaySyncWaitsForTerminalFinalize(t *testing.T) {
+	metrics := &sessionRecordingMetrics{}
+	caps := &fakeCapsIngestor{finalizeEntered: make(chan struct{}), finalizeProceed: make(chan struct{})}
+	session := newSyncObservedSession(metrics, caps)
+	stream := &syncStream{requests: []*agentv1.ConnectRequest{
+		gatewayHandshakeEvent(t, "sum-A"),
+		capabilityRequest(capUpdateEvent(t, true, "sum-A")),
+	}}
+	done := make(chan error, 1)
+	go func() { done <- session.run(context.Background(), stream) }()
+	select {
+	case <-caps.finalizeEntered:
+	case <-time.After(time.Second):
+		t.Fatal("terminal FinalizeSync was not entered")
+	}
+	if got := len(metrics.syncSnapshot()); got != 0 {
+		t.Fatalf("sync completed before terminal handling returned: %d samples", got)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(caps.finalizeProceed)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("session did not finish after releasing FinalizeSync")
+	}
+	observations := metrics.syncSnapshot()
+	if len(observations) != 1 || observations[0].kind != "full" || observations[0].scope != "gateway" || observations[0].err != nil {
+		t.Fatalf("gateway sync observations = %+v, want one successful full sync", observations)
+	}
+	if observations[0].duration < 15*time.Millisecond {
+		t.Fatalf("gateway sync duration = %s, want handshake-to-terminal including blocked finalize", observations[0].duration)
+	}
+}
+
+func TestGatewaySyncTerminalErrorsAndEOFAreOnceOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		requests func(*testing.T) []*agentv1.ConnectRequest
+		caps     *fakeCapsIngestor
+	}{
+		{
+			name: "finalize error",
+			requests: func(t *testing.T) []*agentv1.ConnectRequest {
+				return []*agentv1.ConnectRequest{gatewayHandshakeEvent(t, "sum-A"), capabilityRequest(capUpdateEvent(t, true, "sum-A"))}
+			},
+			caps: &fakeCapsIngestor{finalizeErr: errors.New("finalize failed")},
+		},
+		{
+			name: "chunk error",
+			requests: func(t *testing.T) []*agentv1.ConnectRequest {
+				return []*agentv1.ConnectRequest{gatewayHandshakeEvent(t, "sum-A"), capabilityRequest(capUpdateEvent(t, true, "sum-A", capCRD("a")))}
+			},
+			caps: &fakeCapsIngestor{ingestChunkErr: errors.New("chunk failed")},
+		},
+		{
+			name: "EOF before terminal",
+			requests: func(t *testing.T) []*agentv1.ConnectRequest {
+				return []*agentv1.ConnectRequest{gatewayHandshakeEvent(t, "sum-A"), capabilityRequest(capUpdateEvent(t, true, "sum-A", capCRD("a")))}
+			},
+			caps: &fakeCapsIngestor{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metrics := &sessionRecordingMetrics{}
+			session := newSyncObservedSession(metrics, tc.caps)
+			err := session.run(context.Background(), &syncStream{requests: tc.requests(t)})
+			if tc.name == "EOF before terminal" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.name != "EOF before terminal" && err == nil {
+				t.Fatal("terminal capability error was not returned")
+			}
+			observations := metrics.syncSnapshot()
+			if len(observations) != 1 || observations[0].err == nil {
+				t.Fatalf("sync observations = %+v, want exactly one terminal error", observations)
+			}
+		})
+	}
+}
+
+func TestGatewaySyncResyncStartsOnlyAfterPreviousTerminal(t *testing.T) {
+	metrics := &sessionRecordingMetrics{}
+	session := newSyncObservedSession(metrics, &fakeCapsIngestor{})
+	stream := &syncStream{requests: []*agentv1.ConnectRequest{
+		gatewayHandshakeEvent(t, "sum-A"),
+		capabilityRequest(capUpdateEvent(t, true, "sum-A")),
+		{Event: evWithSeq(agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_PONG), 5)},
+		{Event: evWithSeq(agentv1.EventTypeString(agentv1.EventType_EVENT_TYPE_PONG), 9)},
+		capabilityRequest(capUpdateEvent(t, false, "sum-B", capCRD("incremental"))),
+	}}
+	if err := session.run(context.Background(), stream); err != nil {
+		t.Fatal(err)
+	}
+	observations := metrics.syncSnapshot()
+	if len(observations) != 2 {
+		t.Fatalf("sync observations = %+v, want completed full plus interrupted resync", observations)
+	}
+	if observations[0].kind != "full" || observations[0].err != nil || observations[1].kind != "resync" || observations[1].err == nil {
+		t.Fatalf("sync sequence = %+v, want full/success then resync/error", observations)
+	}
+}
+
+func TestGatewayHandshakeResyncKindStartsAfterSuccessfulResponse(t *testing.T) {
+	metrics := &sessionRecordingMetrics{}
+	session := newSyncObservedSession(metrics, &fakeCapsIngestor{})
+	stream := &syncStream{requests: []*agentv1.ConnectRequest{
+		gatewayHandshakeEvent(t, "stale"),
+		capabilityRequest(capUpdateEvent(t, true, "sum-A")),
+	}}
+	if err := session.run(context.Background(), stream); err != nil {
+		t.Fatal(err)
+	}
+	observations := metrics.syncSnapshot()
+	if len(observations) != 1 || observations[0].kind != "resync" || observations[0].err != nil {
+		t.Fatalf("handshake resync observations = %+v, want one successful resync", observations)
+	}
+}
+
+func TestGatewaySyncDoesNotStartOnFailedHandshakeSend(t *testing.T) {
+	metrics := &sessionRecordingMetrics{}
+	session := newSyncObservedSession(metrics, &fakeCapsIngestor{})
+	stream := &syncStream{
+		requests: []*agentv1.ConnectRequest{gatewayHandshakeEvent(t, "sum-A")},
+		sendErr:  errors.New("handshake send failed"),
+	}
+	if err := session.run(context.Background(), stream); err == nil {
+		t.Fatal("failed handshake Send unexpectedly succeeded")
+	}
+	if got := len(metrics.syncSnapshot()); got != 0 {
+		t.Fatalf("failed handshake response started %d gateway sync samples", got)
+	}
+}
+
 func TestSessionChunkedFullSyncFinalizesOnTerminalChunk(t *testing.T) {
 	caps := &fakeCapsIngestor{}
 	s := (&Gateway{caps: caps}).newSession(&types.Cluster{ID: "cluster:test", OrgID: "org:test"})

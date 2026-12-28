@@ -24,6 +24,7 @@ type Metrics interface {
 	CommandDuration(ctx context.Context, operation, result string, duration time.Duration)
 	CommandRoundtrip(ctx context.Context, operation, result, stage string, duration time.Duration)
 	CommandBatch(ctx context.Context, size int)
+	Sync(ctx context.Context, syncKind string, duration time.Duration, err error)
 	Registration(ctx context.Context, operation string, duration time.Duration, err error)
 	StreamEstablish(ctx context.Context, duration time.Duration, err error)
 }
@@ -158,5 +159,11 @@ func (g *Gateway) commandRoundtrip(ctx context.Context, operation, result, stage
 func (g *Gateway) commandBatch(ctx context.Context, size int) {
 	if g.metrics != nil {
 		g.metrics.CommandBatch(ctx, size)
+	}
+}
+
+func (g *Gateway) gatewaySync(ctx context.Context, syncKind string, duration time.Duration, err error) {
+	if g.metrics != nil {
+		g.metrics.Sync(ctx, syncKind, duration, err)
 	}
 }

@@ -172,16 +172,17 @@ func TestSamePodOwnershipConvergenceEndsAtActualEviction(t *testing.T) {
 	default:
 		t.Fatal("replacement did not evict the stale handle")
 	}
-	if len(metrics.ownership) != 1 {
-		t.Fatalf("ownership observations = %d, want exactly one replacement", len(metrics.ownership))
+	observations := waitForOwnershipObservations(t, metrics, 1)
+	if len(observations) != 1 {
+		t.Fatalf("ownership observations = %d, want exactly one replacement", len(observations))
 	}
-	observation := metrics.ownership[0]
+	observation := observations[0]
 	if observation.err != nil || observation.duration < 40*time.Millisecond {
 		t.Fatalf("ownership observation = %+v, want success from replacement created_at", observation)
 	}
 	gateway.evictSession(first, "shutdown")
-	if len(metrics.ownership) != 1 {
-		t.Fatal("duplicate/late eviction emitted another ownership sample")
+	if got := len(metrics.ownershipSnapshot()); got != 1 {
+		t.Fatalf("duplicate/late eviction emitted another ownership sample: %d", got)
 	}
 }
 

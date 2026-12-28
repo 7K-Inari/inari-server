@@ -219,7 +219,7 @@ func parseServiceMetricScrape(endpointID string, body io.Reader) (ServiceEndpoin
 
 func summarizeDirectedServiceMetrics(endpoints []ServiceEndpointEvidence, databaseCount int64) DirectedServiceMetricEvidence {
 	summary := DirectedServiceMetricEvidence{Endpoints: append([]ServiceEndpointEvidence(nil), endpoints...), DatabaseCount: databaseCount}
-	var byEndpoint map[string]ServiceEndpointEvidence = map[string]ServiceEndpointEvidence{}
+	byEndpoint := map[string]ServiceEndpointEvidence{}
 	for _, endpoint := range endpoints {
 		byEndpoint[endpoint.EndpointID] = endpoint
 	}

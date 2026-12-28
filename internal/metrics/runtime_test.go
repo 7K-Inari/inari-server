@@ -203,7 +203,7 @@ func TestPoolMetricsCountersUseDeltasAndResets(t *testing.T) {
 	assertCounters(19, 3.25, 6, 1)
 }
 
-func TestCanonicalW3HistogramContracts(t *testing.T) {
+func TestCanonicalMetricContract(t *testing.T) {
 	h := newTestMetricsHandler(t)
 	adapter := any(AgentGatewayMetrics{})
 	domain, ok := adapter.(interface {
@@ -304,6 +304,35 @@ func TestOutboxDeliveryLastSuccessOnlyAdvancesForDeliveredRegisteredHandlers(t *
 	families = scrapeMetricFamilies(t, h)
 	if got := len(families["inari_outbox_delivery_last_success_timestamp_seconds"].Metric); got != 1 {
 		t.Fatalf("last-success series count = %d, want one registered handler", got)
+	}
+}
+
+func TestOutboxLastSuccessNeverRegressesAndResetsWithProvider(t *testing.T) {
+	h := newTestMetricsHandler(t)
+	ctx := context.Background()
+	recordOutboxLastSuccess(ctx, "notifications", 100)
+	recordOutboxLastSuccess(ctx, "notifications", 99)
+	var wg sync.WaitGroup
+	for timestamp := int64(101); timestamp <= 200; timestamp++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			recordOutboxLastSuccess(ctx, "notifications", timestamp)
+		}()
+	}
+	wg.Wait()
+	families := scrapeMetricFamilies(t, h)
+	if got := families["inari_outbox_delivery_last_success_timestamp_seconds"].Metric[0].Gauge.GetValue(); got != 200 {
+		t.Fatalf("concurrent last-success timestamp = %v, want monotonic maximum 200", got)
+	}
+
+	resetHandler := newTestMetricsHandler(t)
+	if family := scrapeMetricFamilies(t, resetHandler)["inari_outbox_delivery_last_success_timestamp_seconds"]; family != nil {
+		t.Fatalf("provider reset retained last-success samples: %+v", family)
+	}
+	recordOutboxLastSuccess(ctx, "notifications", 5)
+	if got := scrapeMetricFamilies(t, resetHandler)["inari_outbox_delivery_last_success_timestamp_seconds"].Metric[0].Gauge.GetValue(); got != 5 {
+		t.Fatalf("fresh provider last-success = %v, want 5", got)
 	}
 }
 

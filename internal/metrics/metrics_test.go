@@ -92,6 +92,45 @@ func TestAgentSessionSnapshotsAreObservableAndInvalidGlobalIsOmitted(t *testing.
 	}
 }
 
+func TestAgentSessionInvalidationNeverPublishesValidZero(t *testing.T) {
+	state := &AgentSessionMetricsState{}
+	state.PublishGlobal(7, true)
+	start := make(chan struct{})
+	done := make(chan struct{})
+	fail := make(chan string, 1)
+	go func() {
+		defer close(done)
+		<-start
+		for range 100000 {
+			state.PublishGlobal(7, true)
+			state.PublishGlobal(0, false)
+		}
+	}()
+	go func() {
+		<-start
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				if count, valid := state.globalSnapshot(); valid && count == 0 {
+					select {
+					case fail <- "valid zero exposed during DB invalidation":
+					default:
+					}
+					return
+				}
+			}
+		}
+	}()
+	close(start)
+	select {
+	case problem := <-fail:
+		t.Fatal(problem)
+	case <-done:
+	}
+}
+
 func TestStandardRuntimeCollectorsAreServerOptInAndWithinReserve(t *testing.T) {
 	plain := newTestMetricsHandler(t)
 	plainFamilies := scrapeMetricFamilies(t, plain)
@@ -142,6 +181,9 @@ func TestStandardRuntimeCollectorsAreServerOptInAndWithinReserve(t *testing.T) {
 	}
 	if series == 0 || series > 512 {
 		t.Fatalf("standard runtime series = %d, want 1..512", series)
+	}
+	if total := series + 2477; total > 5000 {
+		t.Fatalf("runtime plus catalog custom estimate = %d series, exceeds 5000", total)
 	}
 }
 

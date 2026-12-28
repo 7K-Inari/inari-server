@@ -64,6 +64,9 @@ var (
 )
 
 func initializeRuntimeInstruments() {
+	outboxLastSuccessMu.Lock()
+	outboxLastSuccessSeconds = map[string]int64{}
+	outboxLastSuccessMu.Unlock()
 	outboxDeliveryOutcomes, _ = meter.Int64Counter("inari.outbox.delivery.outcomes")
 	outboxDeliveryDuration, _ = meter.Float64Histogram("inari.outbox.delivery.duration", metric.WithUnit("s"))
 	outboxDeliveryLastSuccess, _ = meter.Float64Gauge("inari.outbox.delivery.last_success_timestamp", metric.WithUnit("s"))
@@ -122,10 +125,13 @@ func operationResult(err error) string {
 
 // AgentSessionMetricsState holds scrape-safe snapshots. The gateway publishes
 // DB state from its bounded polling loop; observable callbacks only read atomics.
+type agentSessionGlobalSnapshot struct {
+	count int64
+}
+
 type AgentSessionMetricsState struct {
-	global      atomic.Int64
-	globalValid atomic.Bool
-	local       atomic.Int64
+	global atomic.Pointer[agentSessionGlobalSnapshot]
+	local  atomic.Int64
 }
 
 // PublishGlobal replaces the cluster-wide DB snapshot. Invalid snapshots are
@@ -137,8 +143,11 @@ func (s *AgentSessionMetricsState) PublishGlobal(count int64, valid bool) {
 	if count < 0 {
 		count = 0
 	}
-	s.global.Store(count)
-	s.globalValid.Store(valid)
+	if !valid {
+		s.global.Store(nil)
+		return
+	}
+	s.global.Store(&agentSessionGlobalSnapshot{count: count})
 }
 
 // PublishLocal replaces the exact process-local registry length.
@@ -156,7 +165,11 @@ func (s *AgentSessionMetricsState) globalSnapshot() (int64, bool) {
 	if s == nil {
 		return 0, false
 	}
-	return s.global.Load(), s.globalValid.Load()
+	snapshot := s.global.Load()
+	if snapshot == nil {
+		return 0, false
+	}
+	return snapshot.count, true
 }
 
 func (s *AgentSessionMetricsState) localSnapshot() int64 {
@@ -165,6 +178,11 @@ func (s *AgentSessionMetricsState) localSnapshot() int64 {
 	}
 	return s.local.Load()
 }
+
+var (
+	outboxLastSuccessMu      sync.Mutex
+	outboxLastSuccessSeconds = map[string]int64{}
+)
 
 var registeredOutboxHandlers = map[string]struct{}{
 	"authz-tuple-writer": {}, "resource-target-authz": {}, "notifications": {},
@@ -184,12 +202,25 @@ func IsRegisteredOutboxHandler(handler string) bool {
 // OutboxMetrics adapts the worker's narrow telemetry interface.
 type OutboxMetrics struct{}
 
+func recordOutboxLastSuccess(ctx context.Context, handler string, unixSeconds int64) {
+	if !IsRegisteredOutboxHandler(handler) {
+		return
+	}
+	outboxLastSuccessMu.Lock()
+	defer outboxLastSuccessMu.Unlock()
+	if unixSeconds <= outboxLastSuccessSeconds[handler] {
+		return
+	}
+	outboxDeliveryLastSuccess.Record(ctx, float64(unixSeconds), metric.WithAttributes(attribute.String("handler", handler)))
+	outboxLastSuccessSeconds[handler] = unixSeconds
+}
+
 func (OutboxMetrics) RecordDelivery(ctx context.Context, handler string, outcome audit.DeliveryOutcome, duration time.Duration) {
 	attrs := metric.WithAttributes(attribute.String("handler", handler), attribute.String("outcome", string(outcome)))
 	outboxDeliveryOutcomes.Add(ctx, 1, attrs)
 	outboxDeliveryDuration.Record(ctx, duration.Seconds(), attrs)
-	if outcome == audit.OutcomeDelivered && IsRegisteredOutboxHandler(handler) {
-		outboxDeliveryLastSuccess.Record(ctx, float64(time.Now().Unix()), metric.WithAttributes(attribute.String("handler", handler)))
+	if outcome == audit.OutcomeDelivered {
+		recordOutboxLastSuccess(ctx, handler, time.Now().Unix())
 	}
 }
 func (OutboxMetrics) RecordRetry(ctx context.Context, handler string, reason audit.RetryReason) {

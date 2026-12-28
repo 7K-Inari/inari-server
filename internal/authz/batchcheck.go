@@ -18,9 +18,9 @@ const (
 // BatchCheckRequest is one identity decision over a bounded candidate page.
 // Candidates must already be canonical, same-organization, and publication-filtered.
 type BatchCheckRequest struct {
-	OrgID        string
+	OrgID        OrgID
 	Subject      Subject
-	Action       string
+	Action       Action
 	ResourceKind string
 	Candidates   []ResourceRef
 }
@@ -127,7 +127,7 @@ func (b *BoundedBatchChecker) BatchCheck(ctx context.Context, request BatchCheck
 }
 
 func validateBatchCheckRequest(request BatchCheckRequest) (string, string, []string, error) {
-	if err := validateOrganizationID(request.OrgID); err != nil {
+	if err := validateOrganizationID(string(request.OrgID)); err != nil {
 		return "", "", nil, err
 	}
 	user, err := request.Subject.OpenFGAUser()
@@ -137,7 +137,7 @@ func validateBatchCheckRequest(request BatchCheckRequest) (string, string, []str
 	if request.Subject.OrgID != request.OrgID {
 		return "", "", nil, fmt.Errorf("authz: BatchCheck subject organization %q does not match request %q", request.Subject.OrgID, request.OrgID)
 	}
-	relation, err := CanonicalActionRegistry().IdentityRelation(request.Action, request.ResourceKind)
+	relation, err := CanonicalActionRegistry().IdentityRelation(string(request.Action), request.ResourceKind)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("authz: invalid BatchCheck action: %w", err)
 	}

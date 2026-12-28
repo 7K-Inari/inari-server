@@ -30,7 +30,7 @@ func TestOrganizationStoreResolverRejectsInvalidInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, orgID := range []string{"", "acme", "organization:acme", "org:", "org:acme:other", "org:acme/other"} {
-		if store, err := resolver.StoreForOrganization(orgID); err == nil {
+		if store, err := resolver.StoreForOrganization(OrgID(orgID)); err == nil {
 			t.Errorf("invalid organization %q resolved to %+v", orgID, store)
 		}
 	}

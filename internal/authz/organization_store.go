@@ -16,8 +16,8 @@ func NewOrganizationStoreResolver(shared *OpenFGAStore) (*OrganizationStoreResol
 }
 
 // StoreForOrganization resolves one validated organization without creating a store.
-func (r *OrganizationStoreResolver) StoreForOrganization(orgID string) (*OpenFGAStore, error) {
-	if err := validateOrganizationID(orgID); err != nil {
+func (r *OrganizationStoreResolver) StoreForOrganization(orgID OrgID) (*OpenFGAStore, error) {
+	if err := validateOrganizationID(string(orgID)); err != nil {
 		return nil, err
 	}
 	if r == nil || r.shared == nil {

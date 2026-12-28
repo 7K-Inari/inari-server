@@ -324,13 +324,13 @@ func (r Registry) IdentityRelation(actionID, resourceKind string) (string, error
 
 // Subject is a typed same-organization user subject.
 type Subject struct {
-	OrgID  string
+	OrgID  OrgID
 	UserID string
 }
 
 // OpenFGAUser validates and renders the canonical user string.
 func (s Subject) OpenFGAUser() (string, error) {
-	if err := validateOrganizationID(s.OrgID); err != nil {
+	if err := validateOrganizationID(string(s.OrgID)); err != nil {
 		return "", err
 	}
 	if err := validateCanonicalID(s.UserID, false); err != nil {
@@ -341,14 +341,14 @@ func (s Subject) OpenFGAUser() (string, error) {
 
 // ResourceRef is a typed canonical resource, never a raw client object string.
 type ResourceRef struct {
-	OrgID string
+	OrgID OrgID
 	Kind  string
 	ID    string
 }
 
 // OpenFGAObject validates and renders the canonical object string.
 func (r ResourceRef) OpenFGAObject() (string, error) {
-	if err := validateOrganizationID(r.OrgID); err != nil {
+	if err := validateOrganizationID(string(r.OrgID)); err != nil {
 		return "", err
 	}
 	resource, ok := CanonicalActionRegistry().LookupResource(r.Kind)
@@ -358,7 +358,7 @@ func (r ResourceRef) OpenFGAObject() (string, error) {
 	if err := validateCanonicalID(r.ID, true); err != nil {
 		return "", fmt.Errorf("authz: invalid %s object ID: %w", r.Kind, err)
 	}
-	if r.Kind == "organization" && r.ID != strings.TrimPrefix(r.OrgID, "org:") {
+	if r.Kind == "organization" && r.ID != strings.TrimPrefix(string(r.OrgID), "org:") {
 		return "", fmt.Errorf("authz: organization object %q does not match %q", r.ID, r.OrgID)
 	}
 	return resource.OpenFGAType + ":" + r.ID, nil
@@ -392,7 +392,7 @@ func (e PublicationEdge) Validate() error {
 	if !allowed {
 		return fmt.Errorf("authz: %s is not a publication parent of %s", e.Parent.Kind, e.Resource.Kind)
 	}
-	if e.Parent.Kind == "organization" && e.Parent.ID != strings.TrimPrefix(e.Resource.OrgID, "org:") {
+	if e.Parent.Kind == "organization" && e.Parent.ID != strings.TrimPrefix(string(e.Resource.OrgID), "org:") {
 		return fmt.Errorf("authz: organization publication parent %q does not match %q", e.Parent.ID, e.Resource.OrgID)
 	}
 	return nil

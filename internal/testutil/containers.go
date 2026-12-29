@@ -25,6 +25,7 @@ var (
 	pgShared    *SharedPG
 	pgErr       error
 	redisOnce   sync.Once
+	redisMu     sync.Mutex
 	redisCtr    testcontainers.Container
 	redisAddr   string
 	redisErr    error
@@ -128,9 +129,12 @@ func quoteIdent(name string) string {
 	return string(out)
 }
 
-// SharedRedis starts (once per test binary) a shared redis:7-alpine
-// container and returns its "host:port" address.
+// SharedRedis starts a shared redis:7-alpine container and returns its
+// "host:port" address. Subsequent calls return the same instance unless
+// KillSharedRedis explicitly retires it.
 func SharedRedis(ctx context.Context) (string, error) {
+	redisMu.Lock()
+	defer redisMu.Unlock()
 	redisOnce.Do(func() {
 		ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 			ContainerRequest: testcontainers.ContainerRequest{
@@ -157,13 +161,28 @@ func SharedRedis(ctx context.Context) (string, error) {
 }
 
 // KillSharedRedis terminates the shared Redis container. It exists for
-// outage-simulation tests; TerminateShared tolerates an already-terminated
-// container.
+// outage-simulation tests. A later SharedRedis call starts a replacement;
+// clients holding the old endpoint continue to observe the outage.
 func KillSharedRedis(ctx context.Context) error {
+	redisMu.Lock()
+	defer redisMu.Unlock()
 	if redisCtr == nil {
 		return errors.New("testutil: shared redis not started")
 	}
-	return redisCtr.Terminate(ctx)
+	if err := redisCtr.Terminate(ctx); err != nil {
+		return err
+	}
+	resetSharedRedisLocked()
+	return nil
+}
+
+// resetSharedRedisLocked clears the retired container and its cached startup
+// result. The caller must hold redisMu so no Once.Do can race with the reset.
+func resetSharedRedisLocked() {
+	redisCtr = nil
+	redisAddr = ""
+	redisErr = nil
+	redisOnce = sync.Once{}
 }
 
 // SharedOpenFGA starts (once per test binary) a shared openfga/openfga
@@ -245,12 +264,17 @@ func TerminateShared(ctx context.Context) error {
 		}
 		keepPgContainer = nil
 	}
+	redisMu.Lock()
 	if redisCtr != nil {
-		if err := redisCtr.Terminate(ctx); err != nil && firstErr == nil {
+		err := redisCtr.Terminate(ctx)
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		redisCtr = nil
+		if err == nil {
+			resetSharedRedisLocked()
+		}
 	}
+	redisMu.Unlock()
 	if fgaCtr != nil {
 		if err := fgaCtr.Terminate(ctx); err != nil && firstErr == nil {
 			firstErr = err

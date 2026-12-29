@@ -605,6 +605,7 @@ type Service struct {
 	planLimits     planlimits.PlanLimitsProvider
 	limitEvaluator planlimits.Evaluator
 	metering       planlimits.MeteringEventEmitter
+	iamDefaults    IAMDefaultsSeeder
 }
 
 func NewService(d *db.DB, idp IdentityProvider, store *Store, auditStore *audit.Store) *Service {
@@ -785,6 +786,10 @@ func (s *Service) createTenant(ctx context.Context, actor, creatorUserID, slug, 
 			}); err != nil {
 				return err
 			}
+		}
+		// All stable team IDs exist before RoleBinding subject resolution.
+		if err := s.seedIAMDefaults(ctx, tx, org.ID); err != nil {
+			return fmt.Errorf("tenancy: seed IAM defaults: %w", err)
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: org.ID, Actor: actor, Action: "tenant.created", ObjectType: "organization", ObjectID: org.ID,

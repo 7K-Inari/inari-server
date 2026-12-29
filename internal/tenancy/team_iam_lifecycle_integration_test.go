@@ -78,11 +78,15 @@ func TestTeamRetirementIgnoresDeactivatedGrantAndPreservesClusterHistory(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := iamStore.CreateClusterAccessGrant(ctx, org.ID, "cluster-a", proposedTeam.Name, iam.ClusterAccessViewer, "user-1"); err != nil {
+	proposed, err := iamStore.CreateClusterAccessGrant(ctx, org.ID, "cluster-a", proposedTeam.Name, iam.ClusterAccessViewer, "user-1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", proposedTeam.Name); err != nil {
 		t.Fatalf("proposed grant blocked retirement: %v", err)
+	}
+	if _, err := iamStore.ConfirmClusterAccessGrant(ctx, org.ID, proposed.ID, 1, "user-1"); !errors.Is(err, iam.ErrInactiveSubject) {
+		t.Fatalf("confirmation after team retirement error = %v, want ErrInactiveSubject", err)
 	}
 }
 

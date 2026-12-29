@@ -25,7 +25,7 @@ func TestLifecycleLastAdminAndDirectBindingRestoration(t *testing.T) {
 	binding := RoleBinding{
 		DocumentMeta: DocumentMeta{OrgID: orgID, Name: "direct-alice-admin"},
 		RoleRef:      "admin",
-		Subjects:     []Subject{{Kind: SubjectUser, Name: "user-a"}},
+		Subjects:     []Subject{{Kind: SubjectUser, Name: "user-a"}, {Kind: SubjectTeam, Name: "org-admins"}},
 	}
 	if _, err := fixture.store.ApplyBundle(ctx, Bundle{RoleBindings: []RoleBinding{binding}}, ApplyOptions{ExpectedRevision: 1, Actor: "root", Source: "test"}); err != nil {
 		t.Fatal(err)

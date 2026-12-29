@@ -72,6 +72,14 @@ func TestSQLResourceResolverLiveDiscoveryOwnershipAndSelectors(t *testing.T) {
 		t.Fatalf("whole-type discovery publication = %+v, want only exact same-org usable-cluster capability", publication.Attestations)
 	}
 
+	clustered, err := resolver.ResolvePublicationSelection(ctx, "org:acme", ResourcePolicyStatement{Sid: "PublishCluster", Effect: EffectAllow, Action: "catalog.items.publish", Resources: []string{NewWholeTypeIRN("org:acme", "catalog_item")}, ClusterIDs: []string{"cluster-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clustered.Clusters) != 1 || clustered.Clusters[0].Resource.ResourceID != "cluster-a" || clustered.Clusters[0].Parent == nil || clustered.Clusters[0].Parent.ID != "acme" {
+		t.Fatalf("publication cluster attestations = %+v, want exact cluster-a with organization parent", clustered.Clusters)
+	}
+
 	otherIRN, err := NewIRN("org:acme", "catalog_item", "discovered/cluster-b/crd/Widget.example.io")
 	if err != nil {
 		t.Fatal(err)

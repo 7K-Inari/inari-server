@@ -106,6 +106,7 @@ type Compilation struct {
 	Relationships     []authz.Tuple            `json:"relationships"`
 	Provenance        []RelationshipProvenance `json:"provenance"`
 	Dependencies      []Dependency             `json:"dependencies"`
+	Publications      []PublicationDecision    `json:"publications"`
 	DocumentHash      string                   `json:"documentHash"`
 	ResourceHash      string                   `json:"resourceHash"`
 	SelectorHash      string                   `json:"selectorHash"`
@@ -173,9 +174,13 @@ func (c *Compiler) CompileResolved(input ResolvedOrganization) (Compilation, err
 		compiler: c, input: input,
 		tuples: map[authz.Tuple]struct{}{}, provenance: map[RelationshipProvenance]struct{}{},
 		dependencies: map[string]dependencyAccumulator{}, resources: map[string]ResourceAttestation{},
-		selections: map[string]string{}, generations: map[string]string{},
+		publications: map[publicationKey]*PublicationDecision{},
+		selections:   map[string]string{}, generations: map[string]string{},
 	}
 	if err := builder.compileIdentity(); err != nil {
+		return Compilation{}, err
+	}
+	if err := builder.compilePublications(); err != nil {
 		return Compilation{}, err
 	}
 	return builder.finish()
@@ -193,6 +198,7 @@ type compilationBuilder struct {
 	provenance   map[RelationshipProvenance]struct{}
 	dependencies map[string]dependencyAccumulator
 	resources    map[string]ResourceAttestation
+	publications map[publicationKey]*PublicationDecision
 	selections   map[string]string
 	generations  map[string]string
 	work         int
@@ -482,37 +488,42 @@ func (b *compilationBuilder) recordResolution(key string, selection statementSel
 		b.generations[key+"/"+source] = generation
 	}
 	for _, attestation := range resolved.Attestations {
-		irn := attestation.Resource.IRN
-		if previous, exists := b.resources[irn]; exists && !reflect.DeepEqual(previous, attestation) {
-			return fmt.Errorf("%w: conflicting attestations for %s", ErrInvalidCompilation, irn)
-		}
-		b.resources[irn] = attestation
-		if attestation.Parent != nil {
-			child, err := ParseIRN(irn)
-			if err != nil {
-				return err
-			}
-			childRef, err := child.ResourceRef(b.input.Snapshot.OrgID)
-			if err != nil {
-				return err
-			}
-			childObject, err := childRef.OpenFGAObject()
-			if err != nil {
-				return err
-			}
-			if attestation.Parent.OrgID != authz.OrgID(b.input.Snapshot.OrgID) {
-				return fmt.Errorf("%w: structural parent crosses organizations", ErrInvalidCompilation)
-			}
-			parentObject, err := attestation.Parent.OpenFGAObject()
-			if err != nil {
-				return err
-			}
-			if err := b.addTuple(authz.Tuple{User: parentObject, Relation: authz.RelationParent, Object: childObject}); err != nil {
-				return err
-			}
+		if err := b.recordAttestation(attestation); err != nil {
+			return err
 		}
 	}
 	return b.addWork(1 + len(resolved.Attestations))
+}
+
+func (b *compilationBuilder) recordAttestation(attestation ResourceAttestation) error {
+	irn := attestation.Resource.IRN
+	if previous, exists := b.resources[irn]; exists && !reflect.DeepEqual(previous, attestation) {
+		return fmt.Errorf("%w: conflicting attestations for %s", ErrInvalidCompilation, irn)
+	}
+	b.resources[irn] = attestation
+	if attestation.Parent == nil {
+		return nil
+	}
+	child, err := ParseIRN(irn)
+	if err != nil {
+		return err
+	}
+	childRef, err := child.ResourceRef(b.input.Snapshot.OrgID)
+	if err != nil {
+		return err
+	}
+	childObject, err := childRef.OpenFGAObject()
+	if err != nil {
+		return err
+	}
+	if attestation.Parent.OrgID != authz.OrgID(b.input.Snapshot.OrgID) {
+		return fmt.Errorf("%w: structural parent crosses organizations", ErrInvalidCompilation)
+	}
+	parentObject, err := attestation.Parent.OpenFGAObject()
+	if err != nil {
+		return err
+	}
+	return b.addTuple(authz.Tuple{User: parentObject, Relation: authz.RelationParent, Object: childObject})
 }
 
 func (b *compilationBuilder) finish() (Compilation, error) {
@@ -571,16 +582,31 @@ func (b *compilationBuilder) finish() (Compilation, error) {
 	if err != nil {
 		return Compilation{}, err
 	}
+	publications := make([]PublicationDecision, 0, len(b.publications))
+	publicationEdges := make([]string, 0, len(b.publications))
+	for _, decision := range b.publications {
+		publications = append(publications, *decision)
+		if decision.Edge != nil {
+			publicationEdges = append(publicationEdges, decision.Edge.User+"\x00"+decision.Edge.Relation+"\x00"+decision.Edge.Object)
+		}
+	}
+	sort.Slice(publications, func(i, j int) bool {
+		if publications[i].Resource.ID != publications[j].Resource.ID {
+			return publications[i].Resource.ID < publications[j].Resource.ID
+		}
+		return publications[i].Parent.ID < publications[j].Parent.ID
+	})
+	sort.Strings(publicationEdges)
 	publicationHash, err := canonicalHash(struct {
 		Version string   `json:"version"`
 		Edges   []string `json:"edges"`
-	}{"iam-publication-v1", []string{}})
+	}{"iam-publication-v1", publicationEdges})
 	if err != nil {
 		return Compilation{}, err
 	}
 	return Compilation{
 		OrgID: b.input.Snapshot.OrgID, Revision: b.input.Snapshot.Revision,
-		Relationships: authz.CanonicalTuples(tuples), Provenance: provenance, Dependencies: dependencies,
+		Relationships: authz.CanonicalTuples(tuples), Provenance: provenance, Dependencies: dependencies, Publications: publications,
 		DocumentHash: documentHash, ResourceHash: resourceHash, SelectorHash: selectorHash, PublicationHash: publicationHash,
 		SourceGenerations: b.generations,
 	}, nil

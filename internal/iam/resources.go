@@ -46,6 +46,7 @@ type SubjectSnapshot struct {
 type StatementResolution struct {
 	Selection    statementSelection
 	Attestations []ResourceAttestation
+	Clusters     []ResourceAttestation
 	Resolution   Resolution
 }
 
@@ -125,10 +126,16 @@ func (r *SQLResourceResolver) ResolvePublicationSelection(ctx context.Context, o
 	if selection.ResourceType != "catalog_item" && selection.ResourceType != "template" {
 		return StatementResolution{}, fmt.Errorf("%w: publication kind %s is unsupported", ErrResourceResolution, selection.ResourceType)
 	}
-	if err := r.resolvePublicationClusters(ctx, orgID, statement.ClusterIDs); err != nil {
+	clusters, err := r.resolvePublicationClusters(ctx, orgID, statement.ClusterIDs)
+	if err != nil {
 		return StatementResolution{}, err
 	}
-	return r.resolveCatalogSelection(ctx, orgID, selection)
+	resolved, err := r.resolveCatalogSelection(ctx, orgID, selection)
+	if err != nil {
+		return StatementResolution{}, err
+	}
+	resolved.Clusters = clusters
+	return resolved, nil
 }
 
 func finishStatementResolution(orgID string, selection statementSelection, attestations []ResourceAttestation) (StatementResolution, error) {
@@ -470,18 +477,33 @@ func matchesCatalogSelector(selector *ResourceSelector, attestation ResourceAtte
 	return true
 }
 
-func (r *SQLResourceResolver) resolvePublicationClusters(ctx context.Context, orgID string, clusterIDs []string) error {
+func (r *SQLResourceResolver) resolvePublicationClusters(ctx context.Context, orgID string, clusterIDs []string) ([]ResourceAttestation, error) {
+	organization, err := organizationToken(orgID)
+	if err != nil {
+		return nil, err
+	}
+	clusters := make([]ResourceAttestation, 0, len(clusterIDs))
 	for _, clusterID := range clusterIDs {
-		var state string
-		err := r.querier.QueryRow(ctx, `SELECT state FROM clusters WHERE org_id=$1 AND id=$2`, orgID, clusterID).Scan(&state)
+		var storedID, state string
+		err := r.querier.QueryRow(ctx, `SELECT id,state FROM clusters WHERE org_id=$1 AND id=$2`, orgID, clusterID).Scan(&storedID, &state)
 		if err != nil {
-			return fmt.Errorf("%w: publication cluster %s", ErrResourceNotFound, clusterID)
+			return nil, fmt.Errorf("%w: publication cluster %s", ErrResourceNotFound, clusterID)
 		}
 		if !usableClusterState(state) {
-			return fmt.Errorf("%w: publication cluster %s is %s", ErrResourceResolution, clusterID, state)
+			return nil, fmt.Errorf("%w: publication cluster %s is %s", ErrResourceResolution, clusterID, state)
 		}
+		canonicalID := strings.TrimPrefix(storedID, "cluster:")
+		irn, err := NewIRN(orgID, "cluster", canonicalID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid publication cluster identity", ErrResourceResolution)
+		}
+		parent := authz.ResourceRef{OrgID: authz.OrgID(orgID), Kind: "organization", ID: organization}
+		clusters = append(clusters, ResourceAttestation{
+			Resource: ResolvedResource{IRN: irn.String(), ResourceType: "cluster", ResourceID: canonicalID, Organization: organization},
+			StoredID: storedID, Ownership: OwnershipOrganization, ClusterID: canonicalID, Parent: &parent,
+		})
 	}
-	return nil
+	return clusters, nil
 }
 
 func usableClusterState(state string) bool {

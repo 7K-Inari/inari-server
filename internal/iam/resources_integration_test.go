@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -37,9 +36,8 @@ func TestSQLResourceResolverCatalogOwnershipLifecycleAndBounds(t *testing.T) {
 		{ID: "template:go-service", Source: types.CatalogSourceTemplate, SourceID: "templates", Name: "go-service", SourceGeneration: 3, SnapshotPresent: true},
 		{ID: "core/absent", Source: types.CatalogSourceCurated, SourceID: "core", Name: "absent", SourceGeneration: 7, SnapshotPresent: false},
 	}
-	store := catalog.NewStore()
 	for _, item := range items {
-		if err := store.UpsertItem(ctx, database.Pool, item); err != nil {
+		if err := upsertCatalogItemFixture(ctx, database.Pool, item); err != nil {
 			t.Fatal(err)
 		}
 	}

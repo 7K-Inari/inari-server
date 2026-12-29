@@ -4,13 +4,42 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
-	"github.com/7K-Inari/inari-server/internal/catalog"
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
+
+// upsertCatalogItemFixture mirrors catalog.Store.UpsertItem's ownership and
+// lifecycle mapping without introducing a catalog -> orgauth -> tenancy test
+// import cycle. It is test-only; production resolver/store code is unchanged.
+func upsertCatalogItemFixture(ctx context.Context, q db.Querier, item *types.CatalogItem) error {
+	var capabilityRef any
+	if item.CapabilityRef != nil {
+		raw, err := json.Marshal(item.CapabilityRef)
+		if err != nil {
+			return err
+		}
+		capabilityRef = raw
+	}
+	var orgID any
+	if item.OrgID != "" {
+		orgID = item.OrgID
+	}
+	policy := item.ApprovalPolicy
+	if policy == "" {
+		policy = types.ApprovalPolicyAuto
+	}
+	_, err := q.Exec(ctx, `INSERT INTO catalog_items
+		(id,org_id,source,source_id,trust_tier,unsigned,name,display_name,description,category,capability_ref,oci_ref,approval_policy,source_fingerprint,source_generation,snapshot_present)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		item.ID, orgID, item.Source, item.SourceID, item.TrustTier, item.Unsigned, item.Name, item.DisplayName, item.Description, item.Category,
+		capabilityRef, item.OCIRef, policy, item.SourceFingerprint, item.SourceGeneration, item.SnapshotPresent || item.SourceID == "")
+	return err
+}
 
 func TestSQLResourceResolverRejectsAmbiguousInventory(t *testing.T) {
 	ctx := context.Background()
@@ -33,13 +62,12 @@ func TestSQLResourceResolverRejectsAmbiguousInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	store := catalog.NewStore()
 	for _, item := range []*types.CatalogItem{
 		{ID: "core/widget", Source: types.CatalogSourceCurated, Name: "first", SnapshotPresent: true},
 		{ID: "core:widget", Source: types.CatalogSourceCurated, Name: "second", SnapshotPresent: true},
 		{ID: "discovered:bad", Source: types.CatalogSourceDiscovered, Name: "bad", SnapshotPresent: true},
 	} {
-		if err := store.UpsertItem(ctx, database.Pool, item); err != nil {
+		if err := upsertCatalogItemFixture(ctx, database.Pool, item); err != nil {
 			t.Fatal(err)
 		}
 	}

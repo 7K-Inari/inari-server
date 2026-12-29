@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -35,10 +34,9 @@ func BenchmarkSQLResourceResolverCatalogSelector(b *testing.B) {
 	if _, err := database.Pool.Exec(ctx, `INSERT INTO organizations(id,slug,display_name,keycloak_org_id) VALUES('org:acme','acme','Acme','kc-acme')`); err != nil {
 		b.Fatal(err)
 	}
-	store := catalog.NewStore()
 	for index := range 128 {
 		item := &types.CatalogItem{ID: fmt.Sprintf("core/item-%03d", index), Source: types.CatalogSourceCurated, SourceID: "core", Name: "item", SourceGeneration: 1, SnapshotPresent: true}
-		if err := store.UpsertItem(ctx, database.Pool, item); err != nil {
+		if err := upsertCatalogItemFixture(ctx, database.Pool, item); err != nil {
 			b.Fatal(err)
 		}
 	}

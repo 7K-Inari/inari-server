@@ -6,7 +6,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -31,7 +30,7 @@ func TestSQLResourceResolverInventoryKindsAndTypedSelectors(t *testing.T) {
 		}
 	}
 	item := &types.CatalogItem{ID: "core/widget", Source: types.CatalogSourceCurated, Name: "widget", CapabilityRef: &types.CapabilityRef{Kind: types.CapabilityKindCRD, Group: "example.io", Name: "Widget"}, SnapshotPresent: true}
-	if err := catalog.NewStore().UpsertItem(ctx, database.Pool, item); err != nil {
+	if err := upsertCatalogItemFixture(ctx, database.Pool, item); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `INSERT INTO resource_instances(id,org_id,cluster_id,catalog_item_id,version,spec,state,generation) VALUES

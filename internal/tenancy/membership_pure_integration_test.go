@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 func TestPureMembershipProjectionForCreatorAndInvitation(t *testing.T) {
@@ -42,4 +44,57 @@ func TestPureMembershipProjectionForCreatorAndInvitation(t *testing.T) {
 	}
 	assertMembershipCounts("user-2", 1, 1, 0)
 	assertMembershipCounts("user-1", 1, 2, 0)
+}
+
+func TestSyncTeamMembersUsesCanonicalTeamScopeAndPureProjection(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	org, teams, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := svc.CreateTenant(ctx, "user-1", "other", "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var developers types.Team
+	for _, team := range teams {
+		if team.Name == tenancy.DevelopersTeamName {
+			developers = team
+		}
+	}
+	ref := authz.TeamGroupRef{TeamID: developers.ID, OrgID: other.ID, RoleID: developers.RoleID, GroupPath: developers.KeycloakGroupPath}
+	if err := svc.SyncTeamMembers(ctx, ref, []*types.User{{ID: "user-2", Email: "user-2@example.com"}}); err == nil {
+		t.Fatal("cross-organization raw team reference was accepted")
+	}
+
+	ref.OrgID = org.ID
+	if err := svc.SyncTeamMembers(ctx, ref, []*types.User{{ID: "user-2", Email: "user-2@example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	var active, teamRows, legacy int
+	if err := database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM organization_members WHERE org_id=$1 AND user_id='user-2' AND removed_at IS NULL),
+		(SELECT count(*) FROM team_memberships WHERE org_id=$1 AND team_id=$2 AND user_id='user-2'),
+		(SELECT count(*) FROM memberships WHERE org_id=$1 AND user_id='user-2')`, org.ID, developers.ID).
+		Scan(&active, &teamRows, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if active != 1 || teamRows != 1 || legacy != 0 {
+		t.Fatalf("after sync = active:%d team:%d legacy:%d, want 1/1/0", active, teamRows, legacy)
+	}
+
+	if err := svc.SyncTeamMembers(ctx, ref, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM organization_members WHERE org_id=$1 AND user_id='user-2' AND removed_at IS NULL),
+		(SELECT count(*) FROM team_memberships WHERE org_id=$1 AND team_id=$2 AND user_id='user-2')`, org.ID, developers.ID).
+		Scan(&active, &teamRows); err != nil {
+		t.Fatal(err)
+	}
+	if active != 1 || teamRows != 0 {
+		t.Fatalf("after stale team convergence = active:%d team:%d, want 1/0", active, teamRows)
+	}
 }

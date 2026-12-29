@@ -876,6 +876,19 @@ func (s *Store) loadOrganizationSnapshot(ctx context.Context, orgID string, afte
 		return OrganizationSnapshot{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	snapshot, err := s.readOrganizationSnapshot(ctx, tx, orgID, afterRevisionRead)
+	if err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+	return snapshot, nil
+}
+
+// readOrganizationSnapshot reads through the caller's already established
+// transaction. Lifecycle guardrails use this after taking the org row lock.
+func (s *Store) readOrganizationSnapshot(ctx context.Context, tx pgx.Tx, orgID string, afterRevisionRead func()) (OrganizationSnapshot, error) {
 	snapshot := OrganizationSnapshot{OrgID: orgID}
 	if err := tx.QueryRow(ctx, `SELECT revision FROM iam_policy_sets WHERE org_id=$1`, orgID).Scan(&snapshot.Revision); errors.Is(err, pgx.ErrNoRows) {
 		return OrganizationSnapshot{}, ErrNotFound
@@ -984,9 +997,6 @@ func (s *Store) loadOrganizationSnapshot(ctx context.Context, orgID string, afte
 	}
 	resourceRows.Close()
 	if err := resourceRows.Err(); err != nil {
-		return OrganizationSnapshot{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return OrganizationSnapshot{}, err
 	}
 	return snapshot, nil

@@ -65,9 +65,10 @@ func (s *Service) AddMember(ctx context.Context, actor, slug, teamName, userID s
 		// The unique PK serializes concurrent adds: exactly one tx inserts the
 		// row, and only that tx emits audit + outbox. This keeps OpenFGA safe
 		// from duplicate membership tuples (which would stall the dispatcher).
-		inserted, err := s.store.AddMembership(ctx, tx, &types.Membership{
-			UserID: userID, OrgID: org.ID, TeamID: team.ID, RoleID: team.RoleID,
-		})
+		if _, err := s.store.UpsertOrganizationMember(ctx, tx, org.ID, userID); err != nil {
+			return err
+		}
+		inserted, err := s.store.AddTeamMembership(ctx, tx, org.ID, team.ID, userID)
 		if err != nil {
 			return err
 		}
@@ -76,12 +77,12 @@ func (s *Service) AddMember(ctx context.Context, actor, slug, teamName, userID s
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: org.ID, Actor: actor, Action: "membership.added", ObjectType: "user", ObjectID: userID,
-			Payload: []byte(fmt.Sprintf(`{"teamId":%q,"team":%q,"role":%q}`, team.ID, team.Name, team.RoleName)),
+			Payload: []byte(fmt.Sprintf(`{"teamId":%q,"team":%q}`, team.ID, team.Name)),
 		}); err != nil {
 			return err
 		}
-		return audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, types.MembershipPayload{
-			OrgID: org.ID, TeamID: team.ID, UserID: userID, RoleID: team.RoleID,
+		return audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, membershipEventPayload{
+			OrgID: org.ID, TeamID: team.ID, UserID: userID,
 		})
 	})
 }

@@ -308,6 +308,58 @@ func (s *Store) UpsertUser(ctx context.Context, q db.Querier, u *types.User) err
 // AddMembership inserts a membership row, reporting whether a row was
 // actually inserted (false on conflict). Callers use the flag to emit
 // outbox events exactly once even under concurrent adds.
+// membershipEventPayload is the pure membership contract shared with the
+// existing V1 tuple writer. Legacy RoleID remains only in the old shared type.
+type membershipEventPayload struct {
+	OrgID  string `json:"orgId"`
+	TeamID string `json:"teamId"`
+	UserID string `json:"userId"`
+}
+
+// UpsertOrganizationMember activates an organization member and reports whether
+// the active row was inserted or reactivated. Rejoining never changes IAM
+// RoleBinding lifecycle state.
+func (s *Store) UpsertOrganizationMember(ctx context.Context, q db.Querier, orgID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `INSERT INTO organization_members(org_id,user_id) VALUES ($1,$2)
+		ON CONFLICT (org_id,user_id) DO UPDATE SET removed_at=NULL,updated_at=now()
+		WHERE organization_members.removed_at IS NOT NULL`, orgID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// AddTeamMembership inserts one pure team membership and reports whether it
+// changed. The composite foreign keys enforce canonical organization scope.
+func (s *Store) AddTeamMembership(ctx context.Context, q db.Querier, orgID, teamID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `INSERT INTO team_memberships(org_id,team_id,user_id) VALUES ($1,$2,$3)
+		ON CONFLICT (org_id,team_id,user_id) DO NOTHING`, orgID, teamID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// RemoveTeamMembership deletes one current team membership.
+func (s *Store) RemoveTeamMembership(ctx context.Context, q db.Querier, orgID, teamID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `DELETE FROM team_memberships WHERE org_id=$1 AND team_id=$2 AND user_id=$3`, orgID, teamID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// RemoveOrganizationMember soft-removes the organization row so immutable
+// direct-user RoleBinding versions retain their historical FK target.
+func (s *Store) RemoveOrganizationMember(ctx context.Context, q db.Querier, orgID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `UPDATE organization_members SET removed_at=now(),updated_at=now()
+		WHERE org_id=$1 AND user_id=$2 AND removed_at IS NULL`, orgID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *Store) AddMembership(ctx context.Context, q db.Querier, m *types.Membership) (bool, error) {
 	const sql = `INSERT INTO memberships (user_id, org_id, team_id, role_id) VALUES ($1,$2,$3,$4)
 	             ON CONFLICT (user_id, org_id, role_id) DO NOTHING`
@@ -816,10 +868,11 @@ func (s *Service) createTenant(ctx context.Context, actor, creatorUserID, slug, 
 			if err := s.store.UpsertUser(ctx, tx, &types.User{ID: creatorUserID}); err != nil {
 				return err
 			}
+			if _, err := s.store.UpsertOrganizationMember(ctx, tx, org.ID, creatorUserID); err != nil {
+				return err
+			}
 			for _, j := range joins {
-				if _, err := s.store.AddMembership(ctx, tx, &types.Membership{
-					UserID: creatorUserID, OrgID: org.ID, TeamID: j.team.ID, RoleID: j.team.RoleID,
-				}); err != nil {
+				if _, err := s.store.AddTeamMembership(ctx, tx, org.ID, j.team.ID, creatorUserID); err != nil {
 					return err
 				}
 				if err := s.audit.Record(ctx, tx, &types.AuditEvent{
@@ -827,8 +880,8 @@ func (s *Service) createTenant(ctx context.Context, actor, creatorUserID, slug, 
 				}); err != nil {
 					return err
 				}
-				if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, types.MembershipPayload{
-					OrgID: org.ID, TeamID: j.team.ID, UserID: creatorUserID, RoleID: j.team.RoleID,
+				if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, membershipEventPayload{
+					OrgID: org.ID, TeamID: j.team.ID, UserID: creatorUserID,
 				}); err != nil {
 					return err
 				}

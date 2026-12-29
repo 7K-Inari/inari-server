@@ -27,7 +27,15 @@ func (s *Store) CreateDeleteGroupIntent(ctx context.Context, q db.Querier, inten
 	}
 	return q.QueryRow(ctx, `INSERT INTO keycloak_lifecycle_intents
 		(kind,org_id,subject_id,resource_path,expected_resource_id,payload)
-		VALUES ('delete_group',$1,$2,$3,$4,'{}') RETURNING id`,
+		VALUES ('delete_group',$1,$2,$3,$4,'{}')
+		ON CONFLICT (kind,subject_id) DO UPDATE SET
+		  org_id=EXCLUDED.org_id,resource_path=EXCLUDED.resource_path,
+		  expected_resource_id=EXCLUDED.expected_resource_id,payload='{}',
+		  state='pending',attempts=0,next_attempt_at=now(),claim_token=NULL,
+		  leased_by=NULL,lease_expires_at=NULL,last_error='',created_at=now(),
+		  updated_at=now(),completed_at=NULL
+		WHERE keycloak_lifecycle_intents.state='completed'
+		RETURNING id`,
 		intent.OrgID, intent.SubjectID, intent.ResourcePath, intent.ExpectedResourceID).Scan(&intent.ID)
 }
 

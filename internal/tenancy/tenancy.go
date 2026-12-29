@@ -201,9 +201,15 @@ func (s *Store) ListOrganizations(ctx context.Context, q db.Querier) ([]types.Or
 }
 
 func (s *Store) CreateTeam(ctx context.Context, q db.Querier, team *types.Team) error {
-	const sql = `INSERT INTO teams (org_id, name, role_id, keycloak_group_path) VALUES ($1,$2,$3,$4) RETURNING id, created_at`
+	// A soft-retired row is reactivated with its stable ID so immutable IAM
+	// history remains attached. An active name conflict changes nothing.
+	const sql = `INSERT INTO teams (org_id, name, role_id, keycloak_group_path) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (org_id,name) DO UPDATE SET role_id=EXCLUDED.role_id,
+		  keycloak_group_path=EXCLUDED.keycloak_group_path,deleted_at=NULL
+		WHERE teams.deleted_at IS NOT NULL
+		RETURNING id, created_at`
 	err := q.QueryRow(ctx, sql, team.OrgID, team.Name, team.RoleID, team.KeycloakGroupPath).Scan(&team.ID, &team.CreatedAt)
-	if db.IsUniqueViolation(err) {
+	if db.IsUniqueViolation(err) || errors.Is(err, pgx.ErrNoRows) {
 		return ErrTeamNameTaken
 	}
 	return err
@@ -225,7 +231,7 @@ const teamJoin = ` FROM teams t JOIN roles r ON r.id = t.role_id`
 // UpdateTeamDisplayName updates a team's mutable display name and returns
 // the updated record (name and keycloak_group_path are immutable, ADR-0007).
 func (s *Store) UpdateTeamDisplayName(ctx context.Context, q db.Querier, orgID, name, displayName string) (*types.Team, error) {
-	const sql = `UPDATE teams SET display_name = $3 WHERE org_id = $1 AND name = $2
+	const sql = `UPDATE teams SET display_name = $3 WHERE org_id = $1 AND name = $2 AND deleted_at IS NULL
 	             RETURNING id, org_id, name, display_name, role_id, keycloak_group_path, created_at`
 	var t types.Team
 	err := q.QueryRow(ctx, sql, orgID, name, displayName).
@@ -239,10 +245,10 @@ func (s *Store) UpdateTeamDisplayName(ctx context.Context, q db.Querier, orgID, 
 	return &t, nil
 }
 
-// DeleteTeam removes a team row and returns the deleted record for audit
-// payloads; membership rows cascade away via FK.
+// DeleteTeam soft-retires a team so immutable IAM versions retain their
+// historical team reference. Current membership is removed explicitly.
 func (s *Store) DeleteTeam(ctx context.Context, q db.Querier, orgID, name string) (*types.Team, error) {
-	const sql = `DELETE FROM teams WHERE org_id = $1 AND name = $2
+	const sql = `UPDATE teams SET deleted_at=now() WHERE org_id=$1 AND name=$2 AND deleted_at IS NULL
 	             RETURNING id, org_id, name, display_name, role_id, keycloak_group_path, created_at`
 	var t types.Team
 	err := q.QueryRow(ctx, sql, orgID, name).Scan(&t.ID, &t.OrgID, &t.Name, &t.DisplayName, &t.RoleID, &t.KeycloakGroupPath, &t.CreatedAt)
@@ -256,14 +262,14 @@ func (s *Store) DeleteTeam(ctx context.Context, q db.Querier, orgID, name string
 }
 
 func (s *Store) ListTeams(ctx context.Context, q db.Querier, orgID string) ([]types.Team, error) {
-	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 ORDER BY t.name`
+	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 AND t.deleted_at IS NULL ORDER BY t.name`
 	return s.scanTeams(ctx, q, sql, orgID)
 }
 
 // ListAllTeams returns every team across all orgs (the authz org-team
 // reconciler enumerates team groups without an org scope).
 func (s *Store) ListAllTeams(ctx context.Context, q db.Querier) ([]types.Team, error) {
-	const sql = `SELECT ` + teamColumns + teamJoin + ` ORDER BY t.org_id, t.name`
+	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.deleted_at IS NULL ORDER BY t.org_id, t.name`
 	return s.scanTeams(ctx, q, sql)
 }
 
@@ -272,7 +278,7 @@ func (s *Store) ListAllTeams(ctx context.Context, q db.Querier) ([]types.Team, e
 // resurrect tuples the teardown is retracting (ADR-0006).
 func (s *Store) ListActiveTeams(ctx context.Context, q db.Querier) ([]types.Team, error) {
 	const sql = `SELECT ` + teamColumns + teamJoin + ` JOIN organizations o ON o.id = t.org_id
-	             WHERE o.status = 'active' ORDER BY t.org_id, t.name`
+	             WHERE o.status = 'active' AND t.deleted_at IS NULL ORDER BY t.org_id, t.name`
 	return s.scanTeams(ctx, q, sql)
 }
 
@@ -347,6 +353,12 @@ func (s *Store) RemoveTeamMembership(ctx context.Context, q db.Querier, orgID, t
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// DeleteTeamMemberships removes only current memberships for a retired team.
+func (s *Store) DeleteTeamMemberships(ctx context.Context, q db.Querier, orgID, teamID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM team_memberships WHERE org_id=$1 AND team_id=$2`, orgID, teamID)
+	return err
 }
 
 // RemoveOrganizationMember soft-removes the organization row so immutable
@@ -539,7 +551,7 @@ func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query s
 
 // GetTeamByName resolves a team within an org.
 func (s *Store) GetTeamByName(ctx context.Context, q db.Querier, orgID, name string) (*types.Team, error) {
-	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 AND t.name = $2`
+	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 AND t.name = $2 AND t.deleted_at IS NULL`
 	var t types.Team
 	err := q.QueryRow(ctx, sql, orgID, name).Scan(&t.ID, &t.OrgID, &t.Name, &t.DisplayName, &t.RoleID, &t.RoleName, &t.KeycloakGroupPath, &t.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1097,6 +1109,13 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 	return team, nil
 }
 
+// CreatePureTeam creates a team without exposing caller-selected role
+// assignment. The built-in viewer association is private V1 storage
+// compatibility only; no IAM document or RoleBinding is changed.
+func (s *Service) CreatePureTeam(ctx context.Context, actor, slug, name string) (*types.Team, error) {
+	return s.CreateTeam(ctx, actor, slug, name, authz.BuiltinRoleViewer)
+}
+
 // EnsureTeam returns the named team, creating it (Keycloak group + DB row
 // + audit/outbox) bound to the named org role when missing — the scaffold
 // binding-rbac seam (M8.W4, plan §6): component maintainer teams follow
@@ -1189,6 +1208,13 @@ func resourceTargetGrantsForTeam(ctx context.Context, q db.Querier, teamID strin
 	return out, rows.Err()
 }
 
+// deleteResourceTargetGrantsForTeam preserves the existing V1 retraction now
+// that team retirement no longer hard-cascades legacy grants.
+func deleteResourceTargetGrantsForTeam(ctx context.Context, q db.Querier, teamID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM resource_target_grants WHERE team_id=$1`, teamID)
+	return err
+}
+
 // DeleteTeam removes a non-default team: membership rows, the DB row, and
 // the Keycloak group. The outbox team.deleted event retracts the team's
 // org permission tuples from OpenFGA. The admin guardrail is re-checked
@@ -1228,6 +1254,13 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 	if err != nil {
 		return err
 	}
+	lifecycle, err := s.iamLifecycle()
+	if err != nil {
+		return err
+	}
+	if err := lifecycle.ValidateTeamRetirement(ctx, s.db.Pool, org.ID, existing.ID); err != nil {
+		return err
+	}
 	resolver, ok := s.idp.(groupIDResolver)
 	if !ok {
 		return errors.New("tenancy: identity provider cannot resolve group ids")
@@ -1245,12 +1278,21 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
 			return err
 		}
+		if err := lifecycle.ValidateTeamRetirement(ctx, tx, org.ID, existing.ID); err != nil {
+			return err
+		}
 		targetGrants, err := resourceTargetGrantsForTeam(ctx, tx, existing.ID)
 		if err != nil {
 			return err
 		}
 		deleted, err = s.store.DeleteTeam(ctx, tx, org.ID, name)
 		if err != nil {
+			return err
+		}
+		if err := deleteResourceTargetGrantsForTeam(ctx, tx, existing.ID); err != nil {
+			return err
+		}
+		if err := s.store.DeleteTeamMemberships(ctx, tx, org.ID, existing.ID); err != nil {
 			return err
 		}
 		ok, err := s.store.AdminGuardrailHolds(ctx, tx, org.ID)

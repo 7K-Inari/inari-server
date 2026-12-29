@@ -233,7 +233,9 @@ func (s *Store) GrantAllows(ctx context.Context, q db.Querier, orgID, subject st
 	subject = strings.TrimPrefix(subject, "user:")
 	const sql = `SELECT DISTINCT g.target_id FROM resource_target_grants g
 		JOIN resource_targets rt ON rt.id=g.target_id AND rt.org_id=$1
-		JOIN memberships m ON m.team_id=g.team_id AND m.org_id=rt.org_id AND m.user_id=$2
+		JOIN organization_members om ON om.org_id=rt.org_id AND om.user_id=$2 AND om.removed_at IS NULL
+		JOIN team_memberships tm ON tm.org_id=rt.org_id AND tm.team_id=g.team_id AND tm.user_id=om.user_id
+		JOIN teams t ON t.org_id=rt.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
 		WHERE g.target_id=ANY($3) AND (
 			($4='view' AND g.relation IN ('view','use','provision')) OR
 			($4='use' AND g.relation='use') OR

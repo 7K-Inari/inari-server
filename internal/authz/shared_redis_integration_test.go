@@ -1,37 +1,29 @@
 //go:build integration
 
-package testutil
+package authz
 
 import (
 	"context"
 	"testing"
 	"time"
 
+	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/redis/go-redis/v9"
 )
 
 func TestSharedRedisReacquiresAfterKill(t *testing.T) {
 	ctx := context.Background()
-	endpoint, err := SharedRedis(ctx)
+	endpoint, err := testutil.SharedRedis(ctx)
 	if err != nil {
 		t.Skipf("testcontainers unavailable: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := TerminateShared(context.Background()); err != nil {
-			t.Errorf("TerminateShared: %v", err)
-		}
-		if err := TerminateShared(context.Background()); err != nil {
-			t.Errorf("second TerminateShared: %v", err)
-		}
-	})
-
 	original := newSharedRedisTestClient(endpoint)
 	t.Cleanup(func() { _ = original.Close() })
 	if err := original.Ping(ctx).Err(); err != nil {
 		t.Fatalf("ping original shared Redis: %v", err)
 	}
 
-	if err := KillSharedRedis(ctx); err != nil {
+	if err := testutil.KillSharedRedis(ctx); err != nil {
 		t.Fatalf("KillSharedRedis: %v", err)
 	}
 	outageCtx, cancelOutage := context.WithTimeout(ctx, 2*time.Second)
@@ -40,7 +32,7 @@ func TestSharedRedisReacquiresAfterKill(t *testing.T) {
 		t.Fatal("original Redis client still pings after KillSharedRedis, want an outage")
 	}
 
-	replacementEndpoint, err := SharedRedis(ctx)
+	replacementEndpoint, err := testutil.SharedRedis(ctx)
 	if err != nil {
 		t.Fatalf("SharedRedis after KillSharedRedis: %v", err)
 	}
@@ -59,15 +51,10 @@ func TestSharedRedisReacquiresAfterKill(t *testing.T) {
 
 func TestSharedRedisConcurrentReacquisition(t *testing.T) {
 	ctx := context.Background()
-	if _, err := SharedRedis(ctx); err != nil {
+	if _, err := testutil.SharedRedis(ctx); err != nil {
 		t.Skipf("testcontainers unavailable: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := TerminateShared(context.Background()); err != nil {
-			t.Errorf("TerminateShared: %v", err)
-		}
-	})
-	if err := KillSharedRedis(ctx); err != nil {
+	if err := testutil.KillSharedRedis(ctx); err != nil {
 		t.Fatalf("KillSharedRedis: %v", err)
 	}
 
@@ -81,7 +68,7 @@ func TestSharedRedisConcurrentReacquisition(t *testing.T) {
 	for range callers {
 		go func() {
 			<-start
-			endpoint, err := SharedRedis(ctx)
+			endpoint, err := testutil.SharedRedis(ctx)
 			if err == nil {
 				client := newSharedRedisTestClient(endpoint)
 				err = client.Ping(ctx).Err()

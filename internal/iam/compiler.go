@@ -699,3 +699,156 @@ func identityResolutionKey(policyName, sid string) string {
 func publicationResolutionKey(policyName, sid string) string {
 	return "ResourcePolicy\x00" + policyName + "\x00" + sid
 }
+
+// AccessQuery identifies one typed explanation request over compiled desired state.
+type AccessQuery struct {
+	Subject   authz.Subject
+	TeamIDs   []string
+	Action    authz.Action
+	Resource  authz.ResourceRef
+	ClusterID string
+}
+
+// ExplanationReason classifies a desired-state access outcome.
+type ExplanationReason string
+
+const (
+	ExplanationAllow        ExplanationReason = "allow"
+	ExplanationDefaultDeny  ExplanationReason = "default_deny"
+	ExplanationExplicitDeny ExplanationReason = "explicit_deny"
+	ExplanationUnpublished  ExplanationReason = "unpublished"
+)
+
+// Explanation retains the complete identity and publication decision evidence.
+type Explanation struct {
+	Allowed         bool                     `json:"allowed"`
+	Reason          ExplanationReason        `json:"reason"`
+	IdentityAllows  []RelationshipProvenance `json:"identityAllows,omitempty"`
+	IdentityDenies  []RelationshipProvenance `json:"identityDenies,omitempty"`
+	Publications    []PublicationDecision    `json:"publications,omitempty"`
+	DocumentHash    string                   `json:"documentHash"`
+	SelectorHash    string                   `json:"selectorHash"`
+	PublicationHash string                   `json:"publicationHash"`
+}
+
+// Explain reports desired-state access with composition and publication provenance.
+func (c Compilation) Explain(query AccessQuery) (Explanation, error) {
+	explanation := Explanation{DocumentHash: c.DocumentHash, SelectorHash: c.SelectorHash, PublicationHash: c.PublicationHash}
+	if query.Subject.OrgID != authz.OrgID(c.OrgID) || query.Resource.OrgID != authz.OrgID(c.OrgID) {
+		return explanation, fmt.Errorf("%w: explanation subject and resource must match compilation organization", ErrInvalidCompilation)
+	}
+	user, err := query.Subject.OpenFGAUser()
+	if err != nil {
+		return explanation, err
+	}
+	object, err := query.Resource.OpenFGAObject()
+	if err != nil {
+		return explanation, err
+	}
+	relation, err := authz.CanonicalActionRegistry().IdentityRelation(string(query.Action), query.Resource.Kind)
+	if err != nil {
+		return explanation, err
+	}
+	principals := map[string]struct{}{user: {}}
+	for _, teamID := range query.TeamIDs {
+		if !validCanonicalID(teamID, false) {
+			return explanation, fmt.Errorf("%w: malformed explanation team ID", ErrInvalidCompilation)
+		}
+		principals[authz.TeamMemberUserset(teamID)] = struct{}{}
+	}
+	organizationObject := authz.OrgObject(c.OrgID)
+	inherited := object == organizationObject || c.hasParentPath(object, organizationObject)
+	for _, provenance := range c.Provenance {
+		if provenance.Chain.Action != string(query.Action) {
+			continue
+		}
+		if _, ok := principals[provenance.Relationship.User]; !ok {
+			continue
+		}
+		if provenance.Relationship.Object != object && !(inherited && provenance.Relationship.Object == organizationObject) {
+			continue
+		}
+		switch provenance.Relationship.Relation {
+		case "allow_" + relation:
+			explanation.IdentityAllows = append(explanation.IdentityAllows, provenance)
+		case "deny_" + relation:
+			explanation.IdentityDenies = append(explanation.IdentityDenies, provenance)
+		}
+	}
+	publishable := query.Resource.Kind == "catalog_item" || query.Resource.Kind == "template"
+	published := !publishable
+	if publishable {
+		if query.ClusterID != "" && !validCanonicalID(query.ClusterID, false) {
+			return explanation, fmt.Errorf("%w: malformed explanation cluster ID", ErrInvalidCompilation)
+		}
+		for _, decision := range c.Publications {
+			decisionObject, err := decision.Resource.OpenFGAObject()
+			if err != nil || decisionObject != object {
+				continue
+			}
+			matchingPath := decision.Parent.Kind == "organization"
+			if query.ClusterID != "" && decision.Parent.Kind == "cluster" && decision.Parent.ID == query.ClusterID {
+				matchingPath = true
+			}
+			if query.ClusterID == "" && decision.Parent.Kind != "organization" {
+				matchingPath = false
+			}
+			if !matchingPath {
+				continue
+			}
+			explanation.Publications = append(explanation.Publications, decision)
+			published = published || decision.Published
+		}
+	}
+	switch {
+	case len(explanation.IdentityDenies) > 0:
+		explanation.Reason = ExplanationExplicitDeny
+	case len(explanation.IdentityAllows) == 0:
+		explanation.Reason = ExplanationDefaultDeny
+	case !published:
+		explanation.Reason = ExplanationUnpublished
+	default:
+		explanation.Allowed = true
+		explanation.Reason = ExplanationAllow
+	}
+	return explanation, nil
+}
+
+func (c Compilation) hasParentPath(object, organization string) bool {
+	parents := map[string][]string{}
+	for _, tuple := range c.Relationships {
+		if tuple.Relation == authz.RelationParent {
+			parents[tuple.Object] = append(parents[tuple.Object], tuple.User)
+		}
+	}
+	queue := []string{object}
+	seen := map[string]struct{}{object: {}}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, parent := range parents[current] {
+			if parent == organization {
+				return true
+			}
+			if _, ok := seen[parent]; ok {
+				continue
+			}
+			seen[parent] = struct{}{}
+			queue = append(queue, parent)
+		}
+	}
+	return false
+}
+
+// DependenciesForPolicy returns active downstream impact for one Policy.
+func (c Compilation) DependenciesForPolicy(name string) []Dependency {
+	var out []Dependency
+	for _, dependency := range c.Dependencies {
+		if dependency.Policy == name {
+			copy := dependency
+			copy.Subjects = append([]string(nil), dependency.Subjects...)
+			out = append(out, copy)
+		}
+	}
+	return out
+}

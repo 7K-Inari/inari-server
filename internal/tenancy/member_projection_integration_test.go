@@ -4,8 +4,10 @@ package tenancy_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
@@ -253,6 +255,73 @@ func TestSyncTeamMembersConcurrentWithInvite(t *testing.T) {
 	}
 	if rows != 1 {
 		t.Errorf("membership rows for kc-u9 = %d, want exactly 1 after concurrent writers", rows)
+	}
+}
+
+func TestSyncTeamMembersSerializesWithTeamRetirement(t *testing.T) {
+	ctx, database, svc, _, org, ref := setupProjectionTenant(t)
+	lockTx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockTx.Rollback(context.Background()) }()
+	if err := tenancy.NewStore().LockOrgForGuardrail(ctx, lockTx, org.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	syncResult := make(chan error, 1)
+	go func() {
+		syncResult <- svc.SyncTeamMembers(ctx, ref, []*types.User{{ID: "kc-retirement-race"}})
+	}()
+	var syncErr error
+	syncReturned := false
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case syncErr = <-syncResult:
+			syncReturned = true
+		default:
+		}
+		if syncReturned {
+			break
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND pid<>pg_backend_pid()
+			  AND wait_event_type='Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("membership projection did not reach the organization lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Retire the stable team while the projection is serialized behind the
+	// organization lock. Its canonical scope must be re-read after the wait.
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET deleted_at=now() WHERE org_id=$1 AND id=$2`, org.ID, ref.TeamID); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !syncReturned {
+		syncErr = <-syncResult
+	}
+	if !errors.Is(syncErr, tenancy.ErrTeamNotFound) {
+		t.Fatalf("projection across retirement error = %v, want ErrTeamNotFound", syncErr)
+	}
+	var memberships int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM team_memberships
+		WHERE org_id=$1 AND team_id=$2 AND user_id='kc-retirement-race'`, org.ID, ref.TeamID).Scan(&memberships); err != nil {
+		t.Fatal(err)
+	}
+	if memberships != 0 {
+		t.Fatalf("projection left %d memberships on the retired team", memberships)
 	}
 }
 

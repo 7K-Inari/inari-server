@@ -166,6 +166,11 @@ func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userI
 		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
 			return err
 		}
+		current, err := s.store.GetTeamByName(ctx, tx, org.ID, team.Name)
+		if err != nil {
+			return err
+		}
+		team = current
 		if err := lifecycle.AssertTeamMemberRemoval(ctx, tx, org.ID, team.ID, userID); err != nil {
 			return err
 		}

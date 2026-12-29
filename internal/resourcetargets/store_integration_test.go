@@ -174,6 +174,17 @@ func TestGrantAllowsRequiresActivePureOrganizationAndTeamMembership(t *testing.T
 	if allows() {
 		t.Fatal("retired team retained target access")
 	}
+	err := s.SetGrant(ctx, database.Pool, &Grant{TargetID: "target-1", TeamID: teamID, Relation: ActionProvision})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("grant on retired team error = %v, want ErrConflict", err)
+	}
+	var retiredRelation string
+	if err := database.Pool.QueryRow(ctx, `SELECT relation FROM resource_target_grants WHERE target_id='target-1' AND team_id=$1`, teamID).Scan(&retiredRelation); err != nil {
+		t.Fatal(err)
+	}
+	if retiredRelation != string(ActionUse) {
+		t.Fatalf("retired team grant changed to %q, want unchanged %q", retiredRelation, ActionUse)
+	}
 	allowed, err := s.GrantAllows(ctx, database.Pool, "org:other", "alice", []string{"target-1"}, ActionUse)
 	if err != nil || allowed["target-1"] {
 		t.Fatalf("cross-organization fence = %v, %v; want deny", allowed, err)

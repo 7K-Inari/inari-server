@@ -151,12 +151,23 @@ func (s *Store) ClearDefault(ctx context.Context, q db.Querier, orgID, capabilit
 }
 
 func (s *Store) SetGrant(ctx context.Context, q db.Querier, grant *Grant) error {
-	const sql = `INSERT INTO resource_target_grants (target_id, org_id, team_id, relation, created_by)
-		SELECT id, org_id, $2, $3, $4 FROM resource_targets WHERE id = $1
+	// Lock and recheck the active team in the caller's transaction. Retirement
+	// updates the same row before snapshotting grants, so a racing grant either
+	// lands before that snapshot or observes the retired team and writes nothing.
+	const sql = `WITH active_team AS (
+		SELECT id,org_id FROM teams WHERE id=$2 AND deleted_at IS NULL FOR UPDATE
+	)
+	INSERT INTO resource_target_grants (target_id, org_id, team_id, relation, created_by)
+		SELECT rt.id,rt.org_id,$2,$3,$4 FROM resource_targets rt
+		JOIN active_team t ON t.org_id=rt.org_id WHERE rt.id=$1
 		ON CONFLICT (target_id, team_id) DO UPDATE SET relation=EXCLUDED.relation, updated_at=now()
 		RETURNING created_at, updated_at`
-	return q.QueryRow(ctx, sql, grant.TargetID, grant.TeamID, grant.Relation, grant.CreatedBy).
+	err := q.QueryRow(ctx, sql, grant.TargetID, grant.TeamID, grant.Relation, grant.CreatedBy).
 		Scan(&grant.CreatedAt, &grant.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: target or active team not found", ErrConflict)
+	}
+	return err
 }
 
 func (s *Store) GetGrant(ctx context.Context, q db.Querier, orgID, targetID, teamID string) (*Grant, error) {

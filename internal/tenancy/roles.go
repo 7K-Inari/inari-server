@@ -169,8 +169,30 @@ func (s *Store) DeleteRole(ctx context.Context, q db.Querier, orgID, id string) 
 	return nil
 }
 
-// ListTeamIDsForRole returns the IDs of teams bound to a role (drives the
-// role.updated tuple rewrite).
+// ListActiveTeamIDsForRole returns only active teams for role.updated tuple
+// rewrites. Retired stable IDs retain their role FK for history but must not
+// receive fresh V1 organization permissions.
+func (s *Store) ListActiveTeamIDsForRole(ctx context.Context, q db.Querier, roleID string) ([]string, error) {
+	const sql = `SELECT id FROM teams WHERE role_id = $1 AND deleted_at IS NULL ORDER BY name`
+	rows, err := q.Query(ctx, sql, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListTeamIDsForRole returns every current or retired team referencing a role.
+// Role deletion must retain this historical-reference check because the FK
+// still prevents deleting the role row.
 func (s *Store) ListTeamIDsForRole(ctx context.Context, q db.Querier, roleID string) ([]string, error) {
 	const sql = `SELECT id FROM teams WHERE role_id = $1 ORDER BY name`
 	rows, err := q.Query(ctx, sql, roleID)
@@ -414,7 +436,7 @@ func (s *Service) UpdateRole(ctx context.Context, actor, slug, name string, patc
 		if !ok {
 			return ErrAdminGuardrail
 		}
-		teamIDs, err := s.store.ListTeamIDsForRole(ctx, tx, role.ID)
+		teamIDs, err := s.store.ListActiveTeamIDsForRole(ctx, tx, role.ID)
 		if err != nil {
 			return err
 		}

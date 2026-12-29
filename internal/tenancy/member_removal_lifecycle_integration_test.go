@@ -71,6 +71,47 @@ func TestRemoveLastAdminTeamMemberIsRejectedBeforeKeycloak(t *testing.T) {
 	}
 }
 
+func TestRemoveTeamMembershipPreservesSameUsersOtherAdminTeam(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := newFakeIdP()
+	idp.users["user-1"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := svc.CreateTeam(ctx, "user-1", "acme", "backup-admins", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-1", []string{backup.Name}); err != nil {
+		t.Fatal(err)
+	}
+	binding := iam.RoleBinding{
+		DocumentMeta: iam.DocumentMeta{OrgID: org.ID, Name: "backup-admins"},
+		RoleRef:      "admin",
+		Subjects:     []iam.Subject{{Kind: iam.SubjectTeam, Name: backup.Name}},
+	}
+	if _, err := iam.NewStore(database).ApplyBundle(ctx, iam.Bundle{RoleBindings: []iam.RoleBinding{binding}}, iam.ApplyOptions{ExpectedRevision: 1, Actor: "user-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RemoveMember(ctx, "user-1", "acme", "org-admins", "user-1"); err != nil {
+		t.Fatalf("RemoveMember with another admin team for the same user: %v", err)
+	}
+	var orgAdmins, backupAdmins int
+	if err := database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM team_memberships tm JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id
+		 WHERE tm.org_id=$1 AND tm.user_id='user-1' AND t.name='org-admins'),
+		(SELECT count(*) FROM team_memberships WHERE org_id=$1 AND team_id=$2 AND user_id='user-1')`, org.ID, backup.ID).
+		Scan(&orgAdmins, &backupAdmins); err != nil {
+		t.Fatal(err)
+	}
+	if orgAdmins != 0 || backupAdmins != 1 {
+		t.Fatalf("membership after removal = org-admins:%d backup-admins:%d, want 0/1", orgAdmins, backupAdmins)
+	}
+}
+
 func TestConcurrentLastAdminTeamRemovalsHaveOneLoserBeforeKeycloak(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()

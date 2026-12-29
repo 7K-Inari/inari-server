@@ -370,6 +370,16 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
+	retired, err := svc.CreatePureTeam(ctx, "user-1", "acme", "retired-viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteTeam(ctx, "user-1", "acme", retired.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
+		t.Fatal(err)
+	}
 	rec.written, rec.deleted = nil, nil
 
 	// Grant the viewer role deployments.create: the viewers team's tuples
@@ -401,6 +411,12 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 	}
 	if !delRead || !addDeploy {
 		t.Errorf("role.updated tuple rewrite: deleted=%v written=%v", rec.deleted, rec.written)
+	}
+	retiredUserset := authz.TeamMemberUserset(retired.ID)
+	for _, tuple := range append(append([]authz.Tuple(nil), rec.deleted...), rec.written...) {
+		if tuple.User == retiredUserset {
+			t.Fatalf("role update reprojected retired team %s: %+v", retired.ID, tuple)
+		}
 	}
 	_ = org
 }

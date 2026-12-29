@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/iam"
@@ -205,6 +206,13 @@ func TestDeleteTeamRejectsOnlyActiveIAMReferencesBeforeKeycloak(t *testing.T) {
 	if retired != 1 || versions != 1 {
 		t.Fatalf("retirement/history = retired:%d versions:%d, want 1/1", retired, versions)
 	}
+	viewer, err := svc.GetRole(ctx, "acme", "viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tenancy.NewStore().UpdateTeamRole(ctx, database.Pool, team.ID, viewer.ID); !errors.Is(err, tenancy.ErrTeamNotFound) {
+		t.Fatalf("role mapping on retired team error = %v, want ErrTeamNotFound", err)
+	}
 
 	recreated, err := svc.CreatePureTeam(ctx, "user-1", "acme", team.Name)
 	if err != nil {
@@ -226,5 +234,71 @@ func TestDeleteTeamRejectsOnlyActiveIAMReferencesBeforeKeycloak(t *testing.T) {
 	}
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", team.Name); err != nil {
 		t.Fatalf("second retirement: %v", err)
+	}
+}
+
+type groupIDSignalIDP struct {
+	*fakeIdP
+	resolved chan struct{}
+	once     sync.Once
+}
+
+func (f *groupIDSignalIDP) GroupID(ctx context.Context, path string) (string, error) {
+	id, err := f.fakeIdP.GroupID(ctx, path)
+	f.once.Do(func() { close(f.resolved) })
+	return id, err
+}
+
+func TestDeleteTeamEventUsesRoleCurrentAtOrganizationLock(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := &groupIDSignalIDP{fakeIdP: newFakeIdP(), resolved: make(chan struct{})}
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, err := svc.CreatePureTeam(ctx, "user-1", "acme", "temporary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := svc.GetRole(ctx, "acme", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockTx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockTx.Rollback(context.Background()) }()
+	if err := tenancy.NewStore().LockOrgForGuardrail(ctx, lockTx, org.ID); err != nil {
+		t.Fatal(err)
+	}
+	deleteResult := make(chan error, 1)
+	go func() { deleteResult <- svc.DeleteTeam(ctx, "user-1", "acme", team.Name) }()
+	select {
+	case <-idp.resolved:
+	case <-time.After(10 * time.Second):
+		t.Fatal("team deletion did not finish its preflight")
+	}
+	// Simulate a role mapping that commits after DeleteTeam's preflight read
+	// but before its organization-locked transaction begins.
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET role_id=$2 WHERE id=$1`, team.ID, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleteResult; err != nil {
+		t.Fatal(err)
+	}
+	var roleID string
+	if err := database.Pool.QueryRow(ctx, `SELECT payload->>'roleId' FROM outbox
+		WHERE org_id=$1 AND event_type='team.deleted' AND payload->>'teamId'=$2
+		ORDER BY id DESC LIMIT 1`, org.ID, team.ID).Scan(&roleID); err != nil {
+		t.Fatal(err)
+	}
+	if roleID != admin.ID {
+		t.Fatalf("team.deleted roleId = %s, want current admin role %s", roleID, admin.ID)
 	}
 }

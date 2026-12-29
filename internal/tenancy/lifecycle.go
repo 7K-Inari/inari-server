@@ -16,10 +16,11 @@ func (s *Service) iamLifecycle() (*iam.Lifecycle, error) {
 // lifecycle invariant while its consumers are being retired. This is not a
 // request authorization decision or a V1↔V2 translation.
 func (s *Store) assertLegacyAdminAfterRemoval(ctx context.Context, q db.Querier, orgID, userID, teamID string, organizationRemoval bool) error {
-	teamRemoval := ""
+	retainedMembership := "tm.user_id<>$2"
 	args := []any{orgID, userID}
 	if !organizationRemoval {
-		teamRemoval = "AND NOT (tm.user_id=$2 AND tm.team_id=$3)"
+		// Removing one team must not hide the same user's other admin teams.
+		retainedMembership = "(tm.user_id<>$2 OR tm.team_id<>$3)"
 		args = append(args, teamID)
 	}
 	query := `SELECT EXISTS(
@@ -28,7 +29,7 @@ func (s *Store) assertLegacyAdminAfterRemoval(ctx context.Context, q db.Querier,
 		  AND EXISTS (
 		    SELECT 1 FROM team_memberships tm
 		    JOIN organization_members om ON om.org_id=tm.org_id AND om.user_id=tm.user_id AND om.removed_at IS NULL
-		    WHERE tm.org_id=t.org_id AND tm.team_id=t.id AND tm.user_id<>$2 ` + teamRemoval + `
+		    WHERE tm.org_id=t.org_id AND tm.team_id=t.id AND ` + retainedMembership + `
 		  ))`
 	var holds bool
 	if err := q.QueryRow(ctx, query, args...).Scan(&holds); err != nil {

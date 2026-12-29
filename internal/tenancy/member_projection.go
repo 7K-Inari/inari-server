@@ -36,14 +36,26 @@ func (s *Store) ActiveTeamScope(ctx context.Context, q db.Querier, teamID string
 // Group absence never implies organization removal. Rejoining through this path
 // can reactivate organization_members, but it never reactivates RoleBindings.
 func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, members []*types.User) error {
+	// Resolve only the lock scope from the stable ID, then take the same
+	// organization lock as invitation, removal, and retirement. The authoritative
+	// active-team read is repeated after the lock so a stale reconciler snapshot
+	// cannot recreate membership on a retired stable team.
+	orgID, _, err := s.store.ActiveTeamScope(ctx, s.db.Pool, ref.TeamID)
+	if err != nil {
+		return err
+	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		orgID, groupPath, err := s.store.ActiveTeamScope(ctx, tx, ref.TeamID)
+		if err := s.store.LockOrgForGuardrail(ctx, tx, orgID); err != nil {
+			return err
+		}
+		canonicalOrgID, groupPath, err := s.store.ActiveTeamScope(ctx, tx, ref.TeamID)
 		if err != nil {
 			return err
 		}
-		if (ref.OrgID != "" && ref.OrgID != orgID) || (ref.GroupPath != "" && ref.GroupPath != groupPath) {
+		if canonicalOrgID != orgID || (ref.OrgID != "" && ref.OrgID != canonicalOrgID) || (ref.GroupPath != "" && ref.GroupPath != groupPath) {
 			return fmt.Errorf("%w: team %s", ErrMembershipScopeConflict, ref.TeamID)
 		}
+		orgID = canonicalOrgID
 		keep := make([]string, 0, len(members))
 		for _, u := range members {
 			if u == nil || u.ID == "" {

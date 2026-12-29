@@ -1141,10 +1141,6 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 	if err != nil {
 		return err
 	}
-	role, err := s.store.GetRoleByID(ctx, s.db.Pool, org.ID, existing.RoleID)
-	if err != nil {
-		return err
-	}
 	lifecycle, err := s.iamLifecycle()
 	if err != nil {
 		return err
@@ -1172,11 +1168,18 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 		if err := lifecycle.ValidateTeamRetirement(ctx, tx, org.ID, existing.ID); err != nil {
 			return err
 		}
-		targetGrants, err := resourceTargetGrantsForTeam(ctx, tx, existing.ID)
+		// Soft retirement locks the stable team row before the V1 grant snapshot.
+		// SetGrant takes the same row lock and rechecks active state, so every
+		// committed grant is either included here or rejected after retirement.
+		deleted, err = s.store.DeleteTeam(ctx, tx, org.ID, name)
 		if err != nil {
 			return err
 		}
-		deleted, err = s.store.DeleteTeam(ctx, tx, org.ID, name)
+		role, err := s.store.GetRoleByID(ctx, tx, org.ID, deleted.RoleID)
+		if err != nil {
+			return err
+		}
+		targetGrants, err := resourceTargetGrantsForTeam(ctx, tx, existing.ID)
 		if err != nil {
 			return err
 		}

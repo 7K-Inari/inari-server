@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
-	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -24,32 +22,6 @@ const platformOrgDisplayName = "Inari Platform"
 
 // seedActor is recorded on audit rows written by the seed (no human actor).
 const seedActor = "system:seed"
-
-// IAMDefaultsSeeder composes IAM's desired-state seed into the organization
-// transaction. Production always supplies the concrete SQLResourceResolver.
-type IAMDefaultsSeeder interface {
-	SeedDefaults(ctx context.Context, q db.Querier, orgID string, resolver iam.ResourceResolver) (iam.ApplyResult, error)
-}
-
-// WithIAMDefaultsSeeder is a focused failure-injection seam for transactional
-// bootstrap tests. Nil restores the production IAM store.
-func (s *Service) WithIAMDefaultsSeeder(seeder IAMDefaultsSeeder) *Service {
-	s.iamDefaults = seeder
-	return s
-}
-
-func (s *Service) seedIAMDefaults(ctx context.Context, q db.Querier, orgID string) error {
-	resolver, err := iam.NewSQLResourceResolver(q, iam.DefaultResolverLimits())
-	if err != nil {
-		return err
-	}
-	seeder := s.iamDefaults
-	if seeder == nil {
-		seeder = iam.NewStore(s.db)
-	}
-	_, err = seeder.SeedDefaults(ctx, q, orgID, resolver)
-	return err
-}
 
 // SeedPlatformOrg idempotently creates the reserved platform org: the
 // Keycloak Organization, the DB projection, and the default teams (needed so
@@ -107,9 +79,6 @@ func (s *Service) SeedPlatformOrg(ctx context.Context) error {
 			}); err != nil {
 				return err
 			}
-		}
-		if err := s.seedIAMDefaults(ctx, tx, org.ID); err != nil {
-			return fmt.Errorf("tenancy: seed platform IAM defaults: %w", err)
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: org.ID, Actor: seedActor, Action: "tenant.created", ObjectType: "organization", ObjectID: org.ID,

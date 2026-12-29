@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -13,6 +14,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/config"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -113,7 +115,7 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		OperationID: "createTeam",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/tenants/{org}/teams",
-		Summary:     "Create a team granting an org role (org admin only)",
+		Summary:     "Create a pure organization team (org admin only)",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.createTeam)
 
@@ -137,15 +139,15 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		OperationID: "listOrgMembers",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/tenants/{org}/members",
-		Summary:     "Org-wide member view (highest role + teams)",
+		Summary:     "Pure organization membership and teams",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.listOrgMembers)
 
 	huma.Register(api, huma.Operation{
-		OperationID: "setMemberRole",
+		OperationID: "inviteOrganizationMember",
 		Method:      http.MethodPut,
 		Path:        "/api/v1/tenants/{org}/members/{subject}",
-		Summary:     "Set a user's org role (org admin only)",
+		Summary:     "Invite an organization member and optionally add teams",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.putMember)
 
@@ -202,10 +204,33 @@ type createTenantInput struct {
 	}
 }
 
+// TeamView is the public pure team contract. Legacy V1 role fields remain in
+// internal compatibility models until their consumers are retired.
+type TeamView struct {
+	ID                string    `json:"id"`
+	OrgID             string    `json:"orgId"`
+	Name              string    `json:"name"`
+	DisplayName       string    `json:"displayName"`
+	KeycloakGroupPath string    `json:"keycloakGroupPath"`
+	CreatedAt         time.Time `json:"createdAt"`
+}
+
+func pureTeamView(team types.Team) TeamView {
+	return TeamView{ID: team.ID, OrgID: team.OrgID, Name: team.Name, DisplayName: team.DisplayName, KeycloakGroupPath: team.KeycloakGroupPath, CreatedAt: team.CreatedAt}
+}
+
+func pureTeamViews(teams []types.Team) []TeamView {
+	out := make([]TeamView, 0, len(teams))
+	for _, team := range teams {
+		out = append(out, pureTeamView(team))
+	}
+	return out
+}
+
 type tenantOutput struct {
 	Body struct {
 		Organization types.Organization    `json:"organization"`
-		Teams        []types.Team          `json:"teams"`
+		Teams        []TeamView            `json:"teams"`
 		Deletion     *types.TenantDeletion `json:"deletion,omitempty"`
 	}
 }
@@ -249,7 +274,7 @@ func (h *Handler) createTenant(ctx context.Context, in *createTenantInput) (*ten
 	}
 	out := &tenantOutput{}
 	out.Body.Organization = *org
-	out.Body.Teams = teams
+	out.Body.Teams = pureTeamViews(teams)
 	return out, nil
 }
 
@@ -302,7 +327,7 @@ func (h *Handler) getTenant(ctx context.Context, in *orgPathInput) (*tenantOutpu
 	}
 	out := &tenantOutput{}
 	out.Body.Organization = *org
-	out.Body.Teams = teams
+	out.Body.Teams = pureTeamViews(teams)
 	if org.Status == types.OrgStatusDeleting {
 		if del, derr := h.svc.GetDeletion(ctx, in.Org); derr == nil {
 			out.Body.Deletion = del
@@ -424,7 +449,7 @@ func (h *Handler) retryDeletion(ctx context.Context, in *orgPathInput) (*retryDe
 
 type listTeamsOutput struct {
 	Body struct {
-		Teams []types.Team `json:"teams"`
+		Teams []TeamView `json:"teams"`
 	}
 }
 
@@ -438,7 +463,7 @@ func (h *Handler) listTeams(ctx context.Context, in *orgPathInput) (*listTeamsOu
 		return nil, err
 	}
 	out := &listTeamsOutput{}
-	out.Body.Teams = teams
+	out.Body.Teams = pureTeamViews(teams)
 	return out, nil
 }
 
@@ -528,6 +553,10 @@ func (h *Handler) removeMember(ctx context.Context, in *removeMemberInput) (*str
 	id := identity(ctx)
 	err = h.svc.RemoveMember(ctx, id.Subject, in.Org, in.Team, in.Subject)
 	switch {
+	case errors.Is(err, iam.ErrLastEffectiveAdmin):
+		return nil, huma.Error409Conflict("at least one active organization member must retain organization and IAM administration")
+	case errors.Is(err, ErrAdminGuardrail):
+		return nil, huma.Error409Conflict("at least one active organization member must retain the legacy V1 administrator permission")
 	case errors.Is(err, ErrTeamNotFound):
 		return nil, huma.Error404NotFound("team not found")
 	case errors.Is(err, ErrOrgNotFound):
@@ -567,21 +596,20 @@ func (h *Handler) updateTenant(ctx context.Context, in *updateTenantInput) (*ten
 	if err != nil {
 		return nil, err
 	}
-	out.Body.Teams = teams
+	out.Body.Teams = pureTeamViews(teams)
 	return out, nil
 }
 
 type createTeamInput struct {
 	Org  string `path:"org" doc:"Tenant slug"`
 	Body struct {
-		Name   string `json:"name" minLength:"1" maxLength:"63" pattern:"^[a-z0-9][a-z0-9-]*$" doc:"URL-safe team name"`
-		RoleID string `json:"roleId,omitempty" doc:"Org role the team grants (roles.id or built-in role name; default viewer)"`
+		Name string `json:"name" minLength:"1" maxLength:"63" pattern:"^[a-z0-9][a-z0-9-]*$" doc:"URL-safe team name"`
 	}
 }
 
 type teamOutput struct {
 	Body struct {
-		Team types.Team `json:"team"`
+		Team TeamView `json:"team"`
 	}
 }
 
@@ -593,12 +621,8 @@ func (h *Handler) createTeam(ctx context.Context, in *createTeamInput) (*teamOut
 	if err := ensureOrgActive(org); err != nil {
 		return nil, err
 	}
-	roleID := in.Body.RoleID
-	if roleID == "" {
-		roleID = authz.BuiltinRoleViewer
-	}
 	id := identity(ctx)
-	team, err := h.svc.CreateTeam(ctx, id.Subject, in.Org, in.Body.Name, roleID)
+	team, err := h.svc.CreatePureTeam(ctx, id.Subject, in.Org, in.Body.Name)
 	switch {
 	case errors.Is(err, ErrTeamNameTaken):
 		return nil, huma.Error409Conflict("team name already exists in tenant")
@@ -610,7 +634,7 @@ func (h *Handler) createTeam(ctx context.Context, in *createTeamInput) (*teamOut
 		return nil, err
 	}
 	out := &teamOutput{}
-	out.Body.Team = *team
+	out.Body.Team = pureTeamView(*team)
 	return out, nil
 }
 
@@ -643,7 +667,7 @@ func (h *Handler) updateTeam(ctx context.Context, in *updateTeamInput) (*teamOut
 		return nil, err
 	}
 	out := &teamOutput{}
-	out.Body.Team = *team
+	out.Body.Team = pureTeamView(*team)
 	return out, nil
 }
 
@@ -658,6 +682,10 @@ func (h *Handler) deleteTeam(ctx context.Context, in *teamPathInput) (*struct{},
 	id := identity(ctx)
 	err = h.svc.DeleteTeam(ctx, id.Subject, in.Org, in.Team)
 	switch {
+	case errors.Is(err, iam.ErrTeamActiveReferences):
+		return nil, huma.Error409Conflict("team has active RoleBindings or confirmed ClusterAccessGrants")
+	case errors.Is(err, iam.ErrLastEffectiveAdmin):
+		return nil, huma.Error409Conflict("at least one active organization member must retain organization and IAM administration")
 	case errors.Is(err, ErrDefaultTeam):
 		return nil, huma.Error409Conflict("default teams cannot be deleted")
 	case errors.Is(err, ErrAdminGuardrail):
@@ -703,35 +731,23 @@ type putMemberInput struct {
 	Org     string `path:"org"`
 	Subject string `path:"subject"`
 	Body    struct {
-		RoleID string `json:"roleId" doc:"Org role to grant (roles.id or built-in role name)"`
+		Teams []string `json:"teams" doc:"Optional active teams to add without replacing existing memberships"`
 	}
 }
 
 func (h *Handler) putMember(ctx context.Context, in *putMemberInput) (*struct{}, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRBACManage)
+	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantMembersManage)
 	if err != nil {
-		// Platform org_creators may repair the admin chain of tenants that
-		// predate the org-admin bootstrap (no org-admin exists, so the
-		// org-gated route alone can never appoint one).
-		if perr := h.authorizePlatform(ctx); perr != nil {
-			return nil, err
-		}
-		org, err = h.svc.GetTenant(ctx, in.Org)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	if err := ensureOrgActive(org); err != nil {
 		return nil, err
 	}
-	if in.Body.RoleID == "" {
-		return nil, huma.Error400BadRequest("roleId is required")
-	}
 	id := identity(ctx)
-	err = h.svc.SetMemberRole(ctx, id.Subject, in.Org, in.Subject, in.Body.RoleID)
+	err = h.svc.InviteMember(ctx, id.Subject, in.Org, in.Subject, in.Body.Teams)
 	switch {
-	case errors.Is(err, ErrRoleNotFound):
-		return nil, huma.Error400BadRequest("role not found")
+	case errors.Is(err, ErrTeamNotFound):
+		return nil, huma.Error404NotFound("team not found")
 	case errors.Is(err, ErrUserNotFound):
 		return nil, huma.Error404NotFound("user not found")
 	case errors.Is(err, ErrOrgNotFound):
@@ -758,6 +774,10 @@ func (h *Handler) removeOrgMember(ctx context.Context, in *removeOrgMemberInput)
 	id := identity(ctx)
 	err = h.svc.RemoveOrgMember(ctx, id.Subject, in.Org, in.Subject)
 	switch {
+	case errors.Is(err, iam.ErrLastEffectiveAdmin):
+		return nil, huma.Error409Conflict("at least one active organization member must retain organization and IAM administration")
+	case errors.Is(err, ErrAdminGuardrail):
+		return nil, huma.Error409Conflict("at least one active organization member must retain the legacy V1 administrator permission")
 	case errors.Is(err, ErrOrgNotFound):
 		return nil, huma.Error404NotFound("organization not found")
 	case err != nil:

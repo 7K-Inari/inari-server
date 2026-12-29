@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -100,25 +98,13 @@ const (
 	ViewersTeamName    = "viewers"
 )
 
-// builtinAnchorTeam maps a built-in role name onto its anchor team. Anchor
-// teams are protected from rename/delete (ErrDefaultTeam); a custom role's
-// anchor is a team named after the role (materialized lazily on first
-// SetMemberRole).
-var builtinAnchorTeam = map[string]string{
-	authz.BuiltinRoleAdmin:    OrgAdminsTeamName,
-	authz.BuiltinRoleOperator: PlatformTeamName,
-	authz.BuiltinRoleEditor:   DevelopersTeamName,
-	authz.BuiltinRoleViewer:   ViewersTeamName,
-}
-
-// AnchorTeamForRole returns the name of the team granting the role.
-func AnchorTeamForRole(r *types.Role) string {
-	if r.Builtin {
-		if name, ok := builtinAnchorTeam[r.Name]; ok {
-			return name
+func isDefaultTeam(name string) bool {
+	for _, team := range DefaultTeams {
+		if team.Name == name {
+			return true
 		}
 	}
-	return r.Name
+	return false
 }
 
 // membersTeamName is the team materialized for a brokered IdP's Hardcoded
@@ -372,37 +358,11 @@ func (s *Store) RemoveOrganizationMember(ctx context.Context, q db.Querier, orgI
 	return tag.RowsAffected() == 1, nil
 }
 
-func (s *Store) AddMembership(ctx context.Context, q db.Querier, m *types.Membership) (bool, error) {
-	const sql = `INSERT INTO memberships (user_id, org_id, team_id, role_id) VALUES ($1,$2,$3,$4)
-	             ON CONFLICT (user_id, org_id, role_id) DO NOTHING`
-	var teamID *string
-	if m.TeamID != "" {
-		teamID = &m.TeamID
-	}
-	tag, err := q.Exec(ctx, sql, m.UserID, m.OrgID, teamID, m.RoleID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
-}
-
-// RemoveMembership deletes a user's team membership row, reporting whether
-// a row was actually deleted (drives exactly-once outbox emission).
-func (s *Store) RemoveMembership(ctx context.Context, q db.Querier, m *types.Membership) (bool, error) {
-	const sql = `DELETE FROM memberships WHERE user_id = $1 AND org_id = $2 AND team_id = $3`
-	tag, err := q.Exec(ctx, sql, m.UserID, m.OrgID, m.TeamID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
-}
-
 // MembershipWithPath joins a membership row with its team's Keycloak group
 // path (used to undo Keycloak group joins on removal).
 type MembershipWithPath struct {
 	TeamID    string
 	GroupPath string
-	RoleID    string
 }
 
 // ListTeamMembershipPaths lists current pure team memberships and their
@@ -426,86 +386,28 @@ func (s *Store) ListTeamMembershipPaths(ctx context.Context, q db.Querier, orgID
 	return out, rows.Err()
 }
 
-// ListMembershipsWithPaths returns all of a user's memberships in an org
-// with the group's Keycloak path.
-func (s *Store) ListMembershipsWithPaths(ctx context.Context, q db.Querier, orgID, userID string) ([]MembershipWithPath, error) {
-	const sql = `SELECT m.team_id, COALESCE(t.keycloak_group_path,''), m.role_id
-	             FROM memberships m LEFT JOIN teams t ON t.id = m.team_id
-	             WHERE m.org_id = $1 AND m.user_id = $2`
-	rows, err := q.Query(ctx, sql, orgID, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []MembershipWithPath
-	for rows.Next() {
-		var mp MembershipWithPath
-		var teamID *string
-		if err := rows.Scan(&teamID, &mp.GroupPath, &mp.RoleID); err != nil {
-			return nil, err
-		}
-		if teamID != nil {
-			mp.TeamID = *teamID
-		}
-		out = append(out, mp)
-	}
-	return out, rows.Err()
-}
-
-// RemoveMembershipsForUser deletes all of a user's membership rows in an
-// org, returning the removed rows so exactly one outbox event is emitted
-// per removed tuple.
-func (s *Store) RemoveMembershipsForUser(ctx context.Context, q db.Querier, orgID, userID string) ([]types.Membership, error) {
-	const sql = `DELETE FROM memberships WHERE org_id = $1 AND user_id = $2 RETURNING team_id, role_id`
-	rows, err := q.Query(ctx, sql, orgID, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []types.Membership
-	for rows.Next() {
-		var m types.Membership
-		var teamID *string
-		if err := rows.Scan(&teamID, &m.RoleID); err != nil {
-			return nil, err
-		}
-		m.OrgID = orgID
-		m.UserID = userID
-		if teamID != nil {
-			m.TeamID = *teamID
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// OrgMemberView is the org-wide console view of a user: profile, the roles
-// they hold (custom roles have no total order, so this is a sorted set, not
-// a "highest" role), and the teams they belong to.
+// OrgMemberView is the pure organization membership and team projection.
 type OrgMemberView struct {
 	UserID      string   `json:"userId"`
 	Email       string   `json:"email"`
 	DisplayName string   `json:"displayName"`
-	Roles       []string `json:"roles"`
 	Teams       []string `json:"teams"`
 }
 
-// ListOrgMembers returns org members grouped per user with their role set.
-// A non-empty query filters by case-insensitive email substring (access
-// console user picker).
+// ListOrgMembers returns active organization members and their active teams.
 func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query string) ([]OrgMemberView, error) {
-	sql := `SELECT m.user_id, COALESCE(u.email,''), COALESCE(u.display_name,''), COALESCE(r.name,''), COALESCE(t.name,'')
-	             FROM memberships m
-	             LEFT JOIN users u ON u.id = m.user_id
-	             LEFT JOIN roles r ON r.id = m.role_id
-	             LEFT JOIN teams t ON t.id = m.team_id
-	             WHERE m.org_id = $1`
+	sql := `SELECT om.user_id,COALESCE(u.email,''),COALESCE(u.display_name,''),COALESCE(t.name,'')
+		FROM organization_members om
+		LEFT JOIN users u ON u.id=om.user_id
+		LEFT JOIN team_memberships tm ON tm.org_id=om.org_id AND tm.user_id=om.user_id
+		LEFT JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		WHERE om.org_id=$1 AND om.removed_at IS NULL`
 	args := []any{orgID}
 	if query != "" {
 		sql += ` AND u.email ILIKE '%' || $2 || '%' ESCAPE '\'`
 		args = append(args, escapeLike(query))
 	}
-	sql += ` ORDER BY m.user_id`
+	sql += ` ORDER BY om.user_id,t.name`
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -514,8 +416,8 @@ func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query s
 	byUser := map[string]*OrgMemberView{}
 	var order []string
 	for rows.Next() {
-		var userID, email, displayName, roleName, teamName string
-		if err := rows.Scan(&userID, &email, &displayName, &roleName, &teamName); err != nil {
+		var userID, email, displayName, teamName string
+		if err := rows.Scan(&userID, &email, &displayName, &teamName); err != nil {
 			return nil, err
 		}
 		mv, ok := byUser[userID]
@@ -530,9 +432,6 @@ func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query s
 		if displayName != "" {
 			mv.DisplayName = displayName
 		}
-		if roleName != "" && !slices.Contains(mv.Roles, roleName) {
-			mv.Roles = append(mv.Roles, roleName)
-		}
 		if teamName != "" {
 			mv.Teams = append(mv.Teams, teamName)
 		}
@@ -542,9 +441,7 @@ func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query s
 	}
 	out := make([]OrgMemberView, 0, len(order))
 	for _, id := range order {
-		mv := byUser[id]
-		sort.Strings(mv.Roles)
-		out = append(out, *mv)
+		out = append(out, *byUser[id])
 	}
 	return out, nil
 }
@@ -563,29 +460,27 @@ func (s *Store) GetTeamByName(ctx context.Context, q db.Querier, orgID, name str
 	return &t, nil
 }
 
-// MemberView is a membership row joined with the user profile (console
-// view); Role is the granted role's name.
+// MemberView is one pure team membership joined with the user profile.
 type MemberView struct {
 	UserID      string `json:"userId"`
 	Email       string `json:"email"`
 	DisplayName string `json:"displayName"`
-	Role        string `json:"role"`
 }
 
-// ListMembers returns team members with their user profiles. A non-empty
-// query filters by case-insensitive email substring (access console user
-// picker).
+// ListMembers returns active members of an active team with user profiles.
 func (s *Store) ListMembers(ctx context.Context, q db.Querier, orgID, teamID, query string) ([]MemberView, error) {
-	sql := `SELECT m.user_id, COALESCE(u.email,''), COALESCE(u.display_name,''), COALESCE(r.name,'')
-	             FROM memberships m LEFT JOIN users u ON u.id = m.user_id
-	             LEFT JOIN roles r ON r.id = m.role_id
-	             WHERE m.org_id = $1 AND m.team_id = $2`
+	sql := `SELECT tm.user_id,COALESCE(u.email,''),COALESCE(u.display_name,'')
+		FROM team_memberships tm
+		JOIN organization_members om ON om.org_id=tm.org_id AND om.user_id=tm.user_id AND om.removed_at IS NULL
+		JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		LEFT JOIN users u ON u.id=tm.user_id
+		WHERE tm.org_id=$1 AND tm.team_id=$2`
 	args := []any{orgID, teamID}
 	if query != "" {
 		sql += ` AND u.email ILIKE '%' || $3 || '%' ESCAPE '\'`
 		args = append(args, escapeLike(query))
 	}
-	sql += ` ORDER BY m.user_id`
+	sql += ` ORDER BY tm.user_id`
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -594,7 +489,7 @@ func (s *Store) ListMembers(ctx context.Context, q db.Querier, orgID, teamID, qu
 	var out []MemberView
 	for rows.Next() {
 		var mv MemberView
-		if err := rows.Scan(&mv.UserID, &mv.Email, &mv.DisplayName, &mv.Role); err != nil {
+		if err := rows.Scan(&mv.UserID, &mv.Email, &mv.DisplayName); err != nil {
 			return nil, err
 		}
 		out = append(out, mv)
@@ -1157,10 +1052,8 @@ func (s *Service) ensureTeam(ctx context.Context, actor string, org *types.Organ
 // by the stable team ID are immutable (ADR-0007), so no Keycloak call or
 // outbox event is needed — only the DB projection and audit row change.
 func (s *Service) UpdateTeam(ctx context.Context, actor, slug, name, displayName string) (*types.Team, error) {
-	for _, anchor := range builtinAnchorTeam {
-		if anchor == name {
-			return nil, ErrDefaultTeam
-		}
+	if isDefaultTeam(name) {
+		return nil, ErrDefaultTeam
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
@@ -1221,10 +1114,8 @@ func deleteResourceTargetGrantsForTeam(ctx context.Context, q db.Querier, teamID
 // inside the TX: deleting the last team whose role carries tenant.admin is
 // rejected (tenant lockout).
 func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) error {
-	for _, anchor := range builtinAnchorTeam {
-		if anchor == name {
-			return ErrDefaultTeam
-		}
+	if isDefaultTeam(name) {
+		return ErrDefaultTeam
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {

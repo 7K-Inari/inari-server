@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 func TestGroupPath(t *testing.T) {
@@ -32,37 +31,5 @@ func TestDefaultTeams(t *testing.T) {
 	}
 	if !haveOrgAdmins {
 		t.Error("DefaultTeams must include the org-admins anchor team (tenant bootstrap)")
-	}
-}
-
-func TestAnchorTeamForRole(t *testing.T) {
-	want := map[string]string{
-		authz.BuiltinRoleAdmin:    "org-admins",
-		authz.BuiltinRoleOperator: "platform-team",
-		authz.BuiltinRoleEditor:   "developers",
-		authz.BuiltinRoleViewer:   "viewers",
-	}
-	for roleName, team := range want {
-		got := AnchorTeamForRole(&types.Role{Name: roleName, Builtin: true})
-		if got != team {
-			t.Errorf("AnchorTeamForRole(%q) = %q, want %q", roleName, got, team)
-		}
-	}
-	// A custom role's anchor is a team named after it.
-	if got := AnchorTeamForRole(&types.Role{Name: "deployer"}); got != "deployer" {
-		t.Errorf("AnchorTeamForRole(custom) = %q, want deployer", got)
-	}
-	// Every built-in anchor team must be a default team bound to the same
-	// role (org-admins is created with every tenant, ADR-0013).
-	for roleName, dt := range want {
-		found := false
-		for _, d := range DefaultTeams {
-			if d.Name == dt && d.RoleName == roleName {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("anchor team %q for %q not among DefaultTeams", dt, roleName)
-		}
 	}
 }

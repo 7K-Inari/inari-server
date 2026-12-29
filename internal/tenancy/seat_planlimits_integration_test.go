@@ -17,7 +17,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
-	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 type staticSeatLimits struct{ maximum int64 }
@@ -52,12 +51,12 @@ func TestDeveloperSeatLimitDeniesOnlyNewMembers(t *testing.T) {
 		}
 	}
 
-	if err := svc.SetMemberRole(ctx, "user-1", "acme", "user-1", "admin"); err != nil {
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-1", []string{"viewers"}); err != nil {
 		t.Fatalf("existing member must remain manageable at cap: %v", err)
 	}
 }
 
-func TestDeveloperSeatLimitDeniesBeforeCustomAnchorTeamCreation(t *testing.T) {
+func TestDeveloperSeatLimitDeniesOptionalMultiTeamInvite(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()
 	idp := newFakeIdP()
@@ -69,22 +68,18 @@ func TestDeveloperSeatLimitDeniesBeforeCustomAnchorTeamCreation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{Name: "auditor"}); err != nil {
-		t.Fatal(err)
-	}
 
-	err = svc.SetMemberRole(ctx, "user-1", "acme", "user-2", "auditor")
+	err = svc.InviteMember(ctx, "user-1", "acme", "user-2", []string{"developers", "viewers"})
 	var denied *planlimits.LimitExceededError
 	if !errors.As(err, &denied) || denied.Limit != planlimits.LimitDeveloperSeats {
 		t.Fatalf("new member denial = %T %+v", err, err)
 	}
-	teams, err := svc.ListTeams(ctx, org.ID)
-	if err != nil {
-		t.Fatal(err)
+	if len(idp.orgMembers[org.KeycloakOrgID]) != 1 {
+		t.Fatalf("denied multi-team invite mutated Keycloak organization: %v", idp.orgMembers[org.KeycloakOrgID])
 	}
-	for _, team := range teams {
-		if team.Name == "auditor" {
-			t.Fatal("seat-denied request created the custom role anchor team")
+	for _, path := range []string{"tenant-acme/developers", "tenant-acme/viewers"} {
+		if len(idp.grpMembers[path]) != 0 {
+			t.Errorf("denied multi-team invite mutated group %s: %v", path, idp.grpMembers[path])
 		}
 	}
 }

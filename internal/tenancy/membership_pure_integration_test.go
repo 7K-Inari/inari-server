@@ -55,6 +55,46 @@ func TestPureMembershipProjectionForCreatorAndInvitation(t *testing.T) {
 	}
 }
 
+func TestInviteMemberAddsOptionalTeamsWithoutReplacement(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := newFakeIdP()
+	idp.users["user-2"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-2", []string{"developers", "viewers"}); err != nil {
+		t.Fatal(err)
+	}
+	assert := func(wantTeams int) {
+		t.Helper()
+		var active, teams, legacy int
+		if err := database.Pool.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM organization_members WHERE org_id=$1 AND user_id='user-2' AND removed_at IS NULL),
+			(SELECT count(*) FROM team_memberships WHERE org_id=$1 AND user_id='user-2'),
+			(SELECT count(*) FROM memberships WHERE org_id=$1 AND user_id='user-2')`, org.ID).Scan(&active, &teams, &legacy); err != nil {
+			t.Fatal(err)
+		}
+		if active != 1 || teams != wantTeams || legacy != 0 {
+			t.Fatalf("invite counts = active:%d teams:%d legacy:%d, want 1/%d/0", active, teams, legacy, wantTeams)
+		}
+	}
+	assert(2)
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-2", []string{"viewers"}); err != nil {
+		t.Fatal(err)
+	}
+	assert(2)
+	var roleIDs int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE org_id=$1 AND event_type IN ('membership.added','membership.removed') AND payload ? 'roleId'`, org.ID).Scan(&roleIDs); err != nil {
+		t.Fatal(err)
+	}
+	if roleIDs != 0 {
+		t.Fatalf("membership events contain legacy roleId in %d rows", roleIDs)
+	}
+}
+
 func TestSyncTeamMembersUsesCanonicalTeamScopeAndPureProjection(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()

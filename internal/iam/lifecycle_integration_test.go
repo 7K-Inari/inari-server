@@ -104,6 +104,36 @@ func TestLifecycleLastAdminAndDirectBindingRestoration(t *testing.T) {
 	}
 }
 
+func TestLifecycleRestoreRejectsRetiredTeamSubject(t *testing.T) {
+	fixture := newIAMStoreFixture(t)
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	if _, err := fixture.store.SeedDefaultsAtomic(ctx, orgID, &fakeResolver{}); err != nil {
+		t.Fatal(err)
+	}
+	binding := RoleBinding{
+		DocumentMeta: DocumentMeta{OrgID: orgID, Name: "mixed-restore"},
+		RoleRef:      "viewer",
+		Subjects:     []Subject{{Kind: SubjectUser, Name: "user-a"}, {Kind: SubjectTeam, Name: "viewers"}},
+	}
+	if _, err := fixture.store.ApplyBundle(ctx, Bundle{RoleBindings: []RoleBinding{binding}}, ApplyOptions{ExpectedRevision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `UPDATE iam_role_bindings SET active=false,deactivated_at=now() WHERE org_id=$1 AND name='mixed-restore'`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `UPDATE teams SET deleted_at=now() WHERE org_id=$1 AND name='viewers'`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := NewLifecycle(fixture.database, audit.NewStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lifecycle.RestoreDirectUserRoleBinding(ctx, orgID, "mixed-restore", "user-a", "root"); !errors.Is(err, ErrInactiveSubject) {
+		t.Fatalf("restore with retired team error = %v, want ErrInactiveSubject", err)
+	}
+}
+
 func TestLifecycleRestoreRejectsRemovedDirectUser(t *testing.T) {
 	fixture := newIAMStoreFixture(t)
 	ctx := context.Background()

@@ -111,6 +111,9 @@ func (r *SQLResourceResolver) ResolveIdentitySelection(ctx context.Context, orgI
 	if selection.Mode == selectionWholeType {
 		return finishStatementResolution(orgID, selection, nil)
 	}
+	if selection.ResourceType == "organization" {
+		return r.resolveOrganizationSelection(ctx, orgID, selection)
+	}
 	return r.resolveCatalogSelection(ctx, orgID, selection)
 }
 
@@ -136,6 +139,23 @@ func (r *SQLResourceResolver) ResolvePublicationSelection(ctx context.Context, o
 	}
 	resolved.Clusters = clusters
 	return resolved, nil
+}
+
+func (r *SQLResourceResolver) resolveOrganizationSelection(ctx context.Context, orgID string, selection statementSelection) (StatementResolution, error) {
+	if selection.Mode != selectionExact || len(selection.Resources) != 1 {
+		return StatementResolution{}, fmt.Errorf("%w: organization selection must identify its exact organization", ErrResourceResolution)
+	}
+	var status string
+	if err := r.querier.QueryRow(ctx, `SELECT status FROM organizations WHERE id=$1`, orgID).Scan(&status); err != nil || status != "active" {
+		return StatementResolution{}, fmt.Errorf("%w: active organization", ErrResourceNotFound)
+	}
+	irn := selection.Resources[0]
+	organization, _ := organizationToken(orgID)
+	attestation := ResourceAttestation{
+		Resource: ResolvedResource{IRN: irn.String(), ResourceType: "organization", ResourceID: organization, Organization: organization},
+		StoredID: organization, Ownership: OwnershipOrganization,
+	}
+	return finishStatementResolution(orgID, selection, []ResourceAttestation{attestation})
 }
 
 func finishStatementResolution(orgID string, selection statementSelection, attestations []ResourceAttestation) (StatementResolution, error) {

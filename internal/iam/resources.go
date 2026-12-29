@@ -114,6 +114,9 @@ func (r *SQLResourceResolver) ResolveIdentitySelection(ctx context.Context, orgI
 	if selection.ResourceType == "organization" {
 		return r.resolveOrganizationSelection(ctx, orgID, selection)
 	}
+	if selection.ResourceType == "cluster" || selection.ResourceType == "resource_instance" || selection.ResourceType == "resource_target" || selection.ResourceType == "addon" {
+		return r.resolveInventorySelection(ctx, orgID, selection)
+	}
 	return r.resolveCatalogSelection(ctx, orgID, selection)
 }
 
@@ -165,6 +168,194 @@ func finishStatementResolution(orgID string, selection statementSelection, attes
 		return StatementResolution{}, err
 	}
 	return StatementResolution{Selection: selection, Attestations: attestations, Resolution: resolution}, nil
+}
+
+type inventoryQuerySpec struct {
+	selectFrom string
+	orgColumn  string
+	idColumn   string
+	orderBy    string
+	prefix     string
+}
+
+func inventoryQueryForKind(kind string) (inventoryQuerySpec, bool) {
+	switch kind {
+	case "cluster":
+		return inventoryQuerySpec{
+			selectFrom: `SELECT c.id,c.state,c.id,'',NULL,c.capability_checksum FROM clusters c`,
+			orgColumn:  "c.org_id", idColumn: "c.id", orderBy: "c.id", prefix: "cluster:",
+		}, true
+	case "resource_instance":
+		return inventoryQuerySpec{
+			selectFrom: `SELECT i.id,i.state,i.cluster_id,i.catalog_item_id,ci.capability_ref,CAST(i.generation AS TEXT)
+				FROM resource_instances i JOIN clusters c ON c.id=i.cluster_id AND c.org_id=i.org_id AND c.state IN ('active','degraded','cordoned')
+				LEFT JOIN catalog_items ci ON ci.id=i.catalog_item_id`,
+			orgColumn: "i.org_id", idColumn: "i.id", orderBy: "i.id",
+		}, true
+	case "resource_target":
+		return inventoryQuerySpec{
+			selectFrom: `SELECT rt.id,CAST(rt.enabled AS TEXT),rt.resource_id,'',NULL,CAST(rt.revision AS TEXT) FROM resource_targets rt`,
+			orgColumn:  "rt.org_id", idColumn: "rt.id", orderBy: "rt.id", prefix: "resource_target:",
+		}, true
+	case "addon":
+		return inventoryQuerySpec{
+			selectFrom: `SELECT a.id,a.state,COALESCE(a.cluster_id,''),a.catalog_item,NULL,CAST(a.updated_at AS TEXT) FROM cluster_addons a`,
+			orgColumn:  "a.org_id", idColumn: "a.id", orderBy: "a.id",
+		}, true
+	default:
+		return inventoryQuerySpec{}, false
+	}
+}
+
+type inventoryResolutionRow struct {
+	id            string
+	lifecycle     string
+	clusterID     string
+	sourceID      string
+	capabilityRef []byte
+	generation    string
+}
+
+func (r *SQLResourceResolver) resolveInventorySelection(ctx context.Context, orgID string, selection statementSelection) (StatementResolution, error) {
+	if selection.Mode == selectionExact {
+		attestations := make([]ResourceAttestation, 0, len(selection.Resources))
+		for _, irn := range selection.Resources {
+			if irn.WholeType {
+				continue
+			}
+			matches, err := r.queryInventory(ctx, orgID, selection, irn.ResourceID, 2)
+			if err != nil {
+				return StatementResolution{}, err
+			}
+			if len(matches) == 0 {
+				return StatementResolution{}, fmt.Errorf("%w: %s", ErrResourceNotFound, irn.String())
+			}
+			if len(matches) != 1 {
+				return StatementResolution{}, fmt.Errorf("%w: canonical resource ID collision for %s", ErrResourceResolution, irn.ResourceID)
+			}
+			attestations = append(attestations, matches[0])
+		}
+		return finishStatementResolution(orgID, selection, attestations)
+	}
+	matches, err := r.queryInventory(ctx, orgID, selection, "", r.limits.MaxCandidates+1)
+	if err != nil {
+		return StatementResolution{}, err
+	}
+	if len(matches) > r.limits.MaxCandidates {
+		return StatementResolution{}, fmt.Errorf("%w: candidates exceed %d", ErrResourceResolutionLimit, r.limits.MaxCandidates)
+	}
+	if len(matches) > r.limits.MaxMatches {
+		return StatementResolution{}, fmt.Errorf("%w: matches exceed %d", ErrResourceResolutionLimit, r.limits.MaxMatches)
+	}
+	return finishStatementResolution(orgID, selection, matches)
+}
+
+func (r *SQLResourceResolver) queryInventory(ctx context.Context, orgID string, selection statementSelection, exactID string, limit int) ([]ResourceAttestation, error) {
+	spec, ok := inventoryQueryForKind(selection.ResourceType)
+	if !ok {
+		return nil, fmt.Errorf("%w: exact or typed resolution for %s is not supported", ErrResourceResolution, selection.ResourceType)
+	}
+	if limit <= 0 || limit > r.limits.MaxWork {
+		return nil, fmt.Errorf("%w: inventory query work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
+	}
+	args := []any{orgID}
+	where := []string{spec.orgColumn + " = $1"}
+	switch selection.ResourceType {
+	case "cluster":
+		where = append(where, "c.state IN ('active','degraded','cordoned')")
+	case "resource_instance":
+		where = append(where, "i.state <> 'deleting'")
+	}
+	if exactID != "" {
+		if spec.prefix != "" {
+			args = append(args, exactID, spec.prefix+exactID)
+			where = append(where, fmt.Sprintf("(%s = $%d OR %s = $%d)", spec.idColumn, len(args)-1, spec.idColumn, len(args)))
+		} else {
+			args = append(args, exactID)
+			where = append(where, fmt.Sprintf("%s = $%d", spec.idColumn, len(args)))
+		}
+	}
+	args = append(args, limit)
+	query := spec.selectFrom + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + spec.orderBy + " LIMIT " + fmt.Sprintf("$%d", len(args))
+	rows, err := r.querier.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ResourceAttestation
+	for rows.Next() {
+		var row inventoryResolutionRow
+		if err := rows.Scan(&row.id, &row.lifecycle, &row.clusterID, &row.sourceID, &row.capabilityRef, &row.generation); err != nil {
+			return nil, err
+		}
+		attestation, err := inventoryAttestation(orgID, selection.ResourceType, spec.prefix, row)
+		if err != nil {
+			return nil, err
+		}
+		if matchesInventorySelector(selection.Selector, attestation) {
+			out = append(out, attestation)
+			if len(out) > r.limits.MaxWork {
+				return nil, fmt.Errorf("%w: inventory work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
+func inventoryAttestation(orgID, kind, prefix string, row inventoryResolutionRow) (ResourceAttestation, error) {
+	organization, _ := organizationToken(orgID)
+	canonicalID := strings.TrimPrefix(row.id, prefix)
+	irn, err := NewIRN(orgID, kind, canonicalID)
+	if err != nil {
+		return ResourceAttestation{}, fmt.Errorf("%w: invalid stored %s identity", ErrResourceResolution, kind)
+	}
+	generation := row.generation
+	if generation == "" {
+		generation = row.lifecycle
+	}
+	clusterID := strings.TrimPrefix(row.clusterID, "cluster:")
+	if kind == "cluster" {
+		clusterID = canonicalID
+	}
+	attestation := ResourceAttestation{
+		Resource: ResolvedResource{IRN: irn.String(), ResourceType: kind, ResourceID: canonicalID, Organization: organization, SourceGeneration: generation},
+		StoredID: row.id, Ownership: OwnershipOrganization, Source: "inventory", SourceID: row.sourceID, ClusterID: clusterID,
+	}
+	if len(row.capabilityRef) > 0 && string(row.capabilityRef) != "null" {
+		capability, err := parseStoredCapabilityRef(row.capabilityRef)
+		if err != nil {
+			return ResourceAttestation{}, err
+		}
+		attestation.CapabilityRef = capability
+	}
+	parent := authz.ResourceRef{OrgID: authz.OrgID(orgID), Kind: "organization", ID: organization}
+	if kind == "resource_instance" {
+		parent = authz.ResourceRef{OrgID: authz.OrgID(orgID), Kind: "cluster", ID: clusterID}
+	}
+	attestation.Parent = &parent
+	return attestation, nil
+}
+
+func matchesInventorySelector(selector *ResourceSelector, attestation ResourceAttestation) bool {
+	if selector == nil {
+		return true
+	}
+	if selector.ClusterID != "" && selector.ClusterID != attestation.ClusterID {
+		return false
+	}
+	if selector.SourceID != "" && selector.SourceID != attestation.SourceID {
+		return false
+	}
+	if selector.CapabilityRef != nil {
+		capability := attestation.CapabilityRef
+		if capability == nil || capability.APIGroup != selector.CapabilityRef.APIGroup || capability.Kind != selector.CapabilityRef.Kind {
+			return false
+		}
+		if selector.CapabilityRef.Version != "" && capability.Version != selector.CapabilityRef.Version {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *SQLResourceResolver) resolveCatalogSelection(ctx context.Context, orgID string, selection statementSelection) (StatementResolution, error) {

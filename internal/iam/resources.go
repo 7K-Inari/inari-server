@@ -12,7 +12,6 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
-	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -170,6 +169,109 @@ func finishStatementResolution(orgID string, selection statementSelection, attes
 	return StatementResolution{Selection: selection, Attestations: attestations, Resolution: resolution}, nil
 }
 
+type structuralQuerySpec struct {
+	table     string
+	orgColumn string
+	idColumn  string
+	condition string
+}
+
+func structuralQueryForKind(kind string) (structuralQuerySpec, bool) {
+	specs := map[string]structuralQuerySpec{
+		"approval_request":      {table: "approval_requests", orgColumn: "org_id", idColumn: "id"},
+		"audit_event":           {table: "audit_events", orgColumn: "org_id", idColumn: "id"},
+		"cloud_account":         {table: "cloud_accounts", orgColumn: "org_id", idColumn: "account_id"},
+		"cluster_set":           {table: "cluster_sets", orgColumn: "org_id", idColumn: "id"},
+		"drift_event":           {table: "drift_events", orgColumn: "org_id", idColumn: "id"},
+		"extension":             {table: "extensions", orgColumn: "org_id", idColumn: "id"},
+		"notification_endpoint": {table: "notification_endpoints", orgColumn: "org_id", idColumn: "id"},
+		"policy_pack":           {table: "policy_packs", orgColumn: "org_id", idColumn: "id"},
+		"rollout":               {table: "rollouts", orgColumn: "org_id", idColumn: "id"},
+		"scaffold_run":          {table: "scaffold_runs", orgColumn: "org_id", idColumn: "id"},
+		"secret_store":          {table: "secret_stores", orgColumn: "org_id", idColumn: "id"},
+		"tenant_zone":           {table: "tenant_zones", orgColumn: "org_id", idColumn: "id", condition: "state <> 'closed'"},
+	}
+	spec, ok := specs[kind]
+	return spec, ok
+}
+
+// LoadStructuralParents loads each registry-owned structural hierarchy once per
+// organization, independently of identity statement selections.
+func (r *SQLResourceResolver) LoadStructuralParents(ctx context.Context, orgID string) ([]ResourceAttestation, error) {
+	if _, err := organizationToken(orgID); err != nil {
+		return nil, err
+	}
+	limit := min(r.limits.MaxCandidates, r.limits.MaxWork)
+	out := make([]ResourceAttestation, 0)
+	for _, resource := range authz.CanonicalActionRegistry().Resources() {
+		var structuralParent *authz.ParentSpec
+		for _, parent := range resource.Parents {
+			if parent.Purpose == authz.ParentEdgeStructural {
+				copy := parent
+				structuralParent = &copy
+				break
+			}
+		}
+		if structuralParent == nil {
+			continue
+		}
+		remaining := limit - len(out) + 1
+		var matches []ResourceAttestation
+		var err error
+		switch resource.Kind {
+		case "cluster", "resource_instance", "resource_target", "addon":
+			matches, err = r.queryInventory(ctx, orgID, statementSelection{Mode: selectionTyped, ResourceType: resource.Kind}, "", remaining)
+		default:
+			if structuralParent.Kind != "organization" {
+				return nil, fmt.Errorf("%w: no structural query for %s parent %s", ErrResourceResolution, resource.Kind, structuralParent.Kind)
+			}
+			matches, err = r.queryStructuralOrganizationResources(ctx, orgID, resource.Kind, remaining)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("structural %s resolution: %w", resource.Kind, err)
+		}
+		out = append(out, matches...)
+		if len(out) > limit {
+			return nil, fmt.Errorf("%w: structural parents exceed %d", ErrResourceResolutionLimit, limit)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Resource.IRN < out[j].Resource.IRN })
+	return out, nil
+}
+
+func (r *SQLResourceResolver) queryStructuralOrganizationResources(ctx context.Context, orgID, kind string, limit int) ([]ResourceAttestation, error) {
+	if limit <= 0 || limit > r.limits.MaxWork {
+		return nil, fmt.Errorf("%w: structural query work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
+	}
+	spec, ok := structuralQueryForKind(kind)
+	if !ok {
+		return nil, fmt.Errorf("%w: no reviewed structural query for %s", ErrResourceResolution, kind)
+	}
+	where := spec.orgColumn + "=$1"
+	if spec.condition != "" {
+		where += " AND " + spec.condition
+	}
+	query := `SELECT ` + spec.idColumn + ` FROM ` + spec.table + ` WHERE ` + where + ` ORDER BY ` + spec.idColumn + ` LIMIT $2`
+	rows, err := r.querier.Query(ctx, query, orgID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ResourceAttestation
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		attestation, err := inventoryAttestation(orgID, kind, inventoryResolutionRow{id: id})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, attestation)
+	}
+	return out, rows.Err()
+}
+
 type inventoryQuerySpec struct {
 	selectFrom string
 	orgColumn  string
@@ -204,6 +306,57 @@ func inventoryQueryForKind(kind string) (inventoryQuerySpec, bool) {
 		}, true
 	default:
 		return inventoryQuerySpec{}, false
+	}
+}
+
+func addCanonicalIDFilter(where []string, args []any, column, prefix, value string) ([]string, []any) {
+	if prefix == "" {
+		args = append(args, value)
+		return append(where, fmt.Sprintf("%s = $%d", column, len(args))), args
+	}
+	args = append(args, value, prefix+value)
+	where = append(where, fmt.Sprintf("(%s = $%d OR %s = $%d)", column, len(args)-1, column, len(args)))
+	return where, args
+}
+
+func addCapabilityFilter(where []string, args []any, column string, capability *CapabilitySelector) ([]string, []any) {
+	if capability == nil {
+		return where, args
+	}
+	group := fmt.Sprintf("COALESCE(NULLIF(%s->>'apiGroup',''),%s->>'group')", column, column)
+	kind := fmt.Sprintf("CASE WHEN COALESCE(%s->>'name','') <> '' THEN %s->>'name' WHEN COALESCE(%s->>'apiGroup','') <> '' THEN %s->>'kind' ELSE NULL END", column, column, column, column)
+	args = append(args, capability.APIGroup, capability.Kind)
+	where = append(where, fmt.Sprintf("%s = $%d AND %s = $%d", group, len(args)-1, kind, len(args)))
+	if capability.Version != "" {
+		args = append(args, capability.Version)
+		where = append(where, fmt.Sprintf("%s->>'version' = $%d", column, len(args)))
+	}
+	return where, args
+}
+
+func inventoryClusterColumn(kind string) (string, bool) {
+	switch kind {
+	case "cluster":
+		return "c.id", true
+	case "resource_instance":
+		return "i.cluster_id", true
+	case "resource_target":
+		return "rt.resource_id", true
+	case "addon":
+		return "a.cluster_id", true
+	default:
+		return "", false
+	}
+}
+
+func inventorySourceColumn(kind string) (string, bool) {
+	switch kind {
+	case "resource_instance":
+		return "i.catalog_item_id", true
+	case "addon":
+		return "a.catalog_item", true
+	default:
+		return "", false
 	}
 }
 
@@ -267,13 +420,18 @@ func (r *SQLResourceResolver) queryInventory(ctx context.Context, orgID string, 
 		where = append(where, "i.state <> 'deleting'")
 	}
 	if exactID != "" {
-		if spec.prefix != "" {
-			args = append(args, exactID, spec.prefix+exactID)
-			where = append(where, fmt.Sprintf("(%s = $%d OR %s = $%d)", spec.idColumn, len(args)-1, spec.idColumn, len(args)))
-		} else {
-			args = append(args, exactID)
-			where = append(where, fmt.Sprintf("%s = $%d", spec.idColumn, len(args)))
+		where, args = addCanonicalIDFilter(where, args, spec.idColumn, spec.prefix, exactID)
+	}
+	if selector := selection.Selector; selector != nil {
+		if selector.ClusterID != "" {
+			column, _ := inventoryClusterColumn(selection.ResourceType)
+			where, args = addCanonicalIDFilter(where, args, column, "cluster:", selector.ClusterID)
 		}
+		if selector.SourceID != "" {
+			column, _ := inventorySourceColumn(selection.ResourceType)
+			where, args = addCanonicalIDFilter(where, args, column, "", selector.SourceID)
+		}
+		where, args = addCapabilityFilter(where, args, "ci.capability_ref", selector.CapabilityRef)
 	}
 	args = append(args, limit)
 	query := spec.selectFrom + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + spec.orderBy + " LIMIT " + fmt.Sprintf("$%d", len(args))
@@ -292,11 +450,12 @@ func (r *SQLResourceResolver) queryInventory(ctx context.Context, orgID string, 
 		if err != nil {
 			return nil, err
 		}
-		if matchesInventorySelector(selection.Selector, attestation) {
-			out = append(out, attestation)
-			if len(out) > r.limits.MaxWork {
-				return nil, fmt.Errorf("%w: inventory work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
-			}
+		if !matchesInventorySelector(selection.Selector, attestation) {
+			return nil, fmt.Errorf("%w: SQL inventory selector disagreed with canonical attestation for %s", ErrResourceResolution, row.id)
+		}
+		out = append(out, attestation)
+		if len(out) > r.limits.MaxWork {
+			return nil, fmt.Errorf("%w: inventory work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
 		}
 	}
 	return out, rows.Err()
@@ -428,11 +587,16 @@ func (r *SQLResourceResolver) queryCatalog(ctx context.Context, orgID string, se
 }
 
 func (r *SQLResourceResolver) queryStoredCatalog(ctx context.Context, orgID string, selection statementSelection, exactID string, limit int) ([]ResourceAttestation, error) {
-	if limit > r.limits.MaxWork {
+	if limit <= 0 || limit > r.limits.MaxWork {
 		return nil, fmt.Errorf("%w: query work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
 	}
 	args := []any{orgID}
-	where := []string{"snapshot_present = TRUE", "(org_id IS NULL OR org_id = $1)"}
+	discoveredCluster := `CASE WHEN split_part(catalog_items.id, ':', 2) = 'cluster' THEN split_part(catalog_items.id, ':', 3) ELSE split_part(catalog_items.id, ':', 2) END`
+	where := []string{
+		"snapshot_present = TRUE",
+		"(org_id IS NULL OR org_id = $1)",
+		`(source <> 'discovered' OR EXISTS (SELECT 1 FROM clusters dc WHERE dc.org_id=$1 AND dc.state IN ('active','degraded','cordoned') AND (dc.id=` + discoveredCluster + ` OR dc.id='cluster:' || ` + discoveredCluster + `)))`,
+	}
 	if selection.ResourceType == "template" {
 		where = append(where, "source = 'template'")
 	} else {
@@ -460,6 +624,11 @@ func (r *SQLResourceResolver) queryStoredCatalog(ctx context.Context, orgID stri
 			args = append(args, selector.TrustTier)
 			where = append(where, fmt.Sprintf("trust_tier = $%d", len(args)))
 		}
+		if selector.ClusterID != "" {
+			args = append(args, selector.ClusterID)
+			where = append(where, fmt.Sprintf("source = 'discovered' AND %s = $%d", discoveredCluster, len(args)))
+		}
+		where, args = addCapabilityFilter(where, args, "capability_ref", selector.CapabilityRef)
 	}
 	args = append(args, limit)
 	query := `SELECT id,org_id,source,source_id,category,trust_tier,capability_ref,source_generation
@@ -479,17 +648,18 @@ func (r *SQLResourceResolver) queryStoredCatalog(ctx context.Context, orgID stri
 		if err != nil {
 			return nil, err
 		}
-		if include && attestation.Source == "discovered" {
-			include, err = r.attestDiscoveredCluster(ctx, orgID, &attestation)
-			if err != nil {
-				return nil, err
-			}
+		if !include {
+			return nil, fmt.Errorf("%w: SQL catalog query returned an unattested resource %s", ErrResourceResolution, row.id)
 		}
-		if include && matchesCatalogSelector(selection.Selector, attestation) {
-			out = append(out, attestation)
-			if len(out) > r.limits.MaxWork {
-				return nil, fmt.Errorf("%w: decoded work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
-			}
+		if attestation.Source == "discovered" {
+			attestation.Ownership = OwnershipOrganization
+		}
+		if !matchesCatalogSelector(selection.Selector, attestation) {
+			return nil, fmt.Errorf("%w: SQL catalog selector disagreed with canonical attestation for %s", ErrResourceResolution, row.id)
+		}
+		out = append(out, attestation)
+		if len(out) > r.limits.MaxWork {
+			return nil, fmt.Errorf("%w: decoded work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -585,22 +755,6 @@ func clusterFromDiscoveredID(id string) (string, error) {
 	return strings.TrimPrefix(clusterID, "cluster:"), nil
 }
 
-func (r *SQLResourceResolver) attestDiscoveredCluster(ctx context.Context, orgID string, attestation *ResourceAttestation) (bool, error) {
-	var state string
-	err := r.querier.QueryRow(ctx, `SELECT state FROM clusters WHERE org_id=$1 AND (id=$2 OR id=$3)`, orgID, attestation.ClusterID, "cluster:"+attestation.ClusterID).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !usableClusterState(state) {
-		return false, nil
-	}
-	attestation.Ownership = OwnershipOrganization
-	return true, nil
-}
-
 func (r *SQLResourceResolver) queryDiscoveredCatalog(ctx context.Context, orgID string, selector *ResourceSelector, exactID string, limit int) ([]ResourceAttestation, error) {
 	if limit <= 0 || limit > r.limits.MaxWork {
 		return nil, fmt.Errorf("%w: discovery query work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
@@ -619,6 +773,12 @@ func (r *SQLResourceResolver) queryDiscoveredCatalog(ctx context.Context, orgID 
 			args = append(args, capability.Version)
 			where = append(where, fmt.Sprintf("c.version = $%d", len(args)))
 		}
+	}
+	if exactID != "" {
+		displayName := `CASE WHEN c."group" <> '' AND strpos(c.name,'.')=0 THEN c.name || '.' || c."group" ELSE c.name END`
+		canonicalID := `replace('discovered:' || c.cluster_id || ':' || c.kind || '/' || ` + displayName + `, ':', '/')`
+		args = append(args, exactID)
+		where = append(where, fmt.Sprintf("%s = $%d", canonicalID, len(args)))
 	}
 	args = append(args, limit)
 	query := `SELECT c.cluster_id,c.kind,c.name,c."group",c.version,c.last_seen_at,cl.capability_checksum
@@ -643,7 +803,7 @@ func (r *SQLResourceResolver) queryDiscoveredCatalog(ctx context.Context, orgID 
 		storedID := "discovered:" + clusterID + ":" + capabilityKind + "/" + displayName
 		canonicalID := canonicalStoredResourceID("catalog_item", storedID)
 		if exactID != "" && canonicalID != exactID {
-			continue
+			return nil, fmt.Errorf("%w: SQL discovery query returned unrequested resource %s", ErrResourceResolution, storedID)
 		}
 		irn, err := NewIRN(orgID, "catalog_item", canonicalID)
 		if err != nil {
@@ -659,11 +819,12 @@ func (r *SQLResourceResolver) queryDiscoveredCatalog(ctx context.Context, orgID 
 			StoredID: storedID, Ownership: OwnershipOrganization, Source: "discovered", ClusterID: canonicalClusterID,
 			CapabilityRef: &CapabilitySelector{APIGroup: group, Kind: name, Version: version},
 		}
-		if matchesCatalogSelector(selector, attestation) {
-			out = append(out, attestation)
-			if len(out) > r.limits.MaxWork {
-				return nil, fmt.Errorf("%w: discovery work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
-			}
+		if !matchesCatalogSelector(selector, attestation) {
+			return nil, fmt.Errorf("%w: SQL discovery selector disagreed with canonical attestation for %s", ErrResourceResolution, storedID)
+		}
+		out = append(out, attestation)
+		if len(out) > r.limits.MaxWork {
+			return nil, fmt.Errorf("%w: discovery work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
 		}
 	}
 	return out, rows.Err()
@@ -689,36 +850,20 @@ func matchesCatalogSelector(selector *ResourceSelector, attestation ResourceAtte
 }
 
 func (r *SQLResourceResolver) resolvePublicationClusters(ctx context.Context, orgID string, clusterIDs []string) ([]ResourceAttestation, error) {
-	organization, err := organizationToken(orgID)
-	if err != nil {
-		return nil, err
-	}
 	clusters := make([]ResourceAttestation, 0, len(clusterIDs))
 	for _, clusterID := range clusterIDs {
-		var storedID, state string
-		err := r.querier.QueryRow(ctx, `SELECT id,state FROM clusters WHERE org_id=$1 AND id=$2`, orgID, clusterID).Scan(&storedID, &state)
-		if err != nil {
-			return nil, fmt.Errorf("%w: publication cluster %s", ErrResourceNotFound, clusterID)
-		}
-		if !usableClusterState(state) {
-			return nil, fmt.Errorf("%w: publication cluster %s is %s", ErrResourceResolution, clusterID, state)
-		}
-		canonicalID := strings.TrimPrefix(storedID, "cluster:")
-		irn, err := NewIRN(orgID, "cluster", canonicalID)
+		irn, err := NewIRN(orgID, "cluster", clusterID)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid publication cluster identity", ErrResourceResolution)
 		}
-		parent := authz.ResourceRef{OrgID: authz.OrgID(orgID), Kind: "organization", ID: organization}
-		clusters = append(clusters, ResourceAttestation{
-			Resource: ResolvedResource{IRN: irn.String(), ResourceType: "cluster", ResourceID: canonicalID, Organization: organization},
-			StoredID: storedID, Ownership: OwnershipOrganization, ClusterID: canonicalID, Parent: &parent,
-		})
+		selection := statementSelection{Mode: selectionExact, ResourceType: "cluster", Resources: []IRN{irn}}
+		resolved, err := r.resolveInventorySelection(ctx, orgID, selection)
+		if err != nil {
+			return nil, fmt.Errorf("publication cluster %s: %w", clusterID, err)
+		}
+		clusters = append(clusters, resolved.Attestations[0])
 	}
 	return clusters, nil
-}
-
-func usableClusterState(state string) bool {
-	return state == "active" || state == "degraded" || state == "cordoned"
 }
 
 // LoadSubjectSnapshot loads active same-org users and stable team IDs.

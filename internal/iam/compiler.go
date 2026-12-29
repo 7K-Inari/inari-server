@@ -55,6 +55,7 @@ func NewCompiler(limits CompilerLimits) (*Compiler, error) {
 type ResolvedOrganization struct {
 	Snapshot               OrganizationSnapshot
 	Subjects               SubjectSnapshot
+	StructuralParents      []ResourceAttestation
 	IdentityResolutions    map[string]StatementResolution
 	PublicationResolutions map[string]StatementResolution
 }
@@ -64,6 +65,7 @@ type CompilerResolver interface {
 	ResolveIdentitySelection(ctx context.Context, orgID string, statement Statement) (StatementResolution, error)
 	ResolvePublicationSelection(ctx context.Context, orgID string, statement ResourcePolicyStatement) (StatementResolution, error)
 	LoadSubjectSnapshot(ctx context.Context, orgID string) (SubjectSnapshot, error)
+	LoadStructuralParents(ctx context.Context, orgID string) ([]ResourceAttestation, error)
 }
 
 // StatementProvenance identifies one complete identity composition chain.
@@ -107,6 +109,7 @@ type Compilation struct {
 	Provenance        []RelationshipProvenance `json:"provenance"`
 	Dependencies      []Dependency             `json:"dependencies"`
 	Publications      []PublicationDecision    `json:"publications"`
+	StructuralParents []ResourceAttestation    `json:"structuralParents,omitempty"`
 	DocumentHash      string                   `json:"documentHash"`
 	ResourceHash      string                   `json:"resourceHash"`
 	SelectorHash      string                   `json:"selectorHash"`
@@ -128,6 +131,9 @@ func (c *Compiler) Compile(ctx context.Context, snapshot OrganizationSnapshot, r
 	if err := c.checkSnapshotBudget(snapshot); err != nil {
 		return Compilation{}, err
 	}
+	if _, err := activeBindings(snapshot); err != nil {
+		return Compilation{}, err
+	}
 	input := ResolvedOrganization{
 		Snapshot:               snapshot,
 		IdentityResolutions:    map[string]StatementResolution{},
@@ -138,6 +144,11 @@ func (c *Compiler) Compile(ctx context.Context, snapshot OrganizationSnapshot, r
 		return Compilation{}, err
 	}
 	input.Subjects = subjects
+	structural, err := resolver.LoadStructuralParents(ctx, snapshot.OrgID)
+	if err != nil {
+		return Compilation{}, fmt.Errorf("load structural parents: %w", err)
+	}
+	input.StructuralParents = structural
 	for _, stored := range snapshot.Policies {
 		if stored.DeletedAt != nil {
 			continue
@@ -181,9 +192,13 @@ func (c *Compiler) CompileResolved(input ResolvedOrganization) (Compilation, err
 		tuples: map[authz.Tuple]struct{}{}, provenance: map[RelationshipProvenance]struct{}{},
 		dependencies: map[string]dependencyAccumulator{}, resources: map[string]ResourceAttestation{},
 		publications: map[publicationKey]*PublicationDecision{},
+		structural:   map[string]ResourceAttestation{},
 		selections:   map[string]string{}, generations: map[string]string{},
 	}
 	if err := builder.compileIdentity(); err != nil {
+		return Compilation{}, err
+	}
+	if err := builder.compileStructuralParents(); err != nil {
 		return Compilation{}, err
 	}
 	if err := builder.compilePublications(); err != nil {
@@ -247,6 +262,7 @@ type compilationBuilder struct {
 	dependencies map[string]dependencyAccumulator
 	resources    map[string]ResourceAttestation
 	publications map[publicationKey]*PublicationDecision
+	structural   map[string]ResourceAttestation
 	selections   map[string]string
 	generations  map[string]string
 	work         int
@@ -280,7 +296,10 @@ func (b *compilationBuilder) compileIdentity() error {
 	if err != nil {
 		return err
 	}
-	bindings := activeBindings(b.input.Snapshot)
+	bindings, err := activeBindings(b.input.Snapshot)
+	if err != nil {
+		return err
+	}
 	registry := authz.CanonicalActionRegistry()
 	for _, binding := range bindings {
 		role, ok := roles[binding.Binding.RoleRef]
@@ -350,15 +369,27 @@ func indexActiveRoles(snapshot OrganizationSnapshot) (map[string]StoredRole, err
 	return out, nil
 }
 
-func activeBindings(snapshot OrganizationSnapshot) []StoredRoleBinding {
+func activeBindings(snapshot OrganizationSnapshot) ([]StoredRoleBinding, error) {
 	var out []StoredRoleBinding
+	seen := map[string]struct{}{}
 	for _, stored := range snapshot.RoleBindings {
-		if stored.DeletedAt == nil && stored.Active {
-			out = append(out, stored)
+		if stored.DeletedAt != nil || !stored.Active {
+			continue
 		}
+		if stored.Binding.OrgID != snapshot.OrgID || stored.ActiveVersion <= 0 {
+			return nil, fmt.Errorf("%w: RoleBinding %s has invalid organization or version", ErrInvalidCompilation, stored.Binding.Name)
+		}
+		if err := ValidateRoleBinding(stored.Binding); err != nil {
+			return nil, fmt.Errorf("%w: RoleBinding %s failed validation: %v", ErrInvalidCompilation, stored.Binding.Name, err)
+		}
+		if _, duplicate := seen[stored.Binding.Name]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate active RoleBinding %s", ErrInvalidCompilation, stored.Binding.Name)
+		}
+		seen[stored.Binding.Name] = struct{}{}
+		out = append(out, stored)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Binding.Name < out[j].Binding.Name })
-	return out
+	return out, nil
 }
 
 func canonicalBindingSubjects(subjects []Subject, active SubjectSnapshot) []string {
@@ -574,6 +605,70 @@ func (b *compilationBuilder) recordAttestation(attestation ResourceAttestation) 
 	return b.addTuple(authz.Tuple{User: parentObject, Relation: authz.RelationParent, Object: childObject})
 }
 
+func (b *compilationBuilder) compileStructuralParents() error {
+	orgID := b.input.Snapshot.OrgID
+	organization, err := organizationToken(orgID)
+	if err != nil {
+		return err
+	}
+	registry := authz.CanonicalActionRegistry()
+	for _, original := range b.input.StructuralParents {
+		attestation := original
+		if attestation.Parent == nil {
+			return fmt.Errorf("%w: structural resource %s has no parent", ErrInvalidCompilation, attestation.Resource.IRN)
+		}
+		parent := *attestation.Parent
+		attestation.Parent = &parent
+		irn, err := ParseIRN(attestation.Resource.IRN)
+		if err != nil || irn.WholeType {
+			return fmt.Errorf("%w: invalid structural resource IRN", ErrInvalidCompilation)
+		}
+		selection := statementSelection{Mode: selectionExact, ResourceType: irn.ResourceType, Resources: []IRN{irn}}
+		if _, err := resolutionForSelection(orgID, selection, []ResourceAttestation{attestation}); err != nil {
+			return fmt.Errorf("%w: invalid structural attestation: %v", ErrInvalidCompilation, err)
+		}
+		resource, err := irn.ResourceRef(orgID)
+		if err != nil {
+			return err
+		}
+		if parent.OrgID != authz.OrgID(orgID) {
+			return fmt.Errorf("%w: structural parent crosses organizations", ErrInvalidCompilation)
+		}
+		if _, err := parent.OpenFGAObject(); err != nil {
+			return fmt.Errorf("%w: invalid structural parent: %v", ErrInvalidCompilation, err)
+		}
+		spec, ok := registry.LookupResource(resource.Kind)
+		if !ok {
+			return fmt.Errorf("%w: unknown structural resource %s", ErrInvalidCompilation, resource.Kind)
+		}
+		allowed := false
+		for _, parentSpec := range spec.Parents {
+			if parentSpec.Kind == parent.Kind && parentSpec.Purpose == authz.ParentEdgeStructural {
+				allowed = true
+				break
+			}
+		}
+		if !allowed || (parent.Kind == "organization" && parent.ID != organization) || (parent.Kind == "cluster" && attestation.ClusterID != parent.ID) {
+			return fmt.Errorf("%w: invalid %s to %s structural parent", ErrInvalidCompilation, resource.Kind, parent.Kind)
+		}
+		key := irn.String()
+		if previous, exists := b.structural[key]; exists {
+			if !reflect.DeepEqual(previous, attestation) {
+				return fmt.Errorf("%w: conflicting structural attestations for %s", ErrInvalidCompilation, key)
+			}
+			continue
+		}
+		if err := b.recordAttestation(attestation); err != nil {
+			return err
+		}
+		b.structural[key] = attestation
+		if err := b.addWork(1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *compilationBuilder) finish() (Compilation, error) {
 	tuples := make([]authz.Tuple, 0, len(b.tuples))
 	for tuple := range b.tuples {
@@ -652,10 +747,16 @@ func (b *compilationBuilder) finish() (Compilation, error) {
 	if err != nil {
 		return Compilation{}, err
 	}
+	structural := make([]ResourceAttestation, 0, len(b.structural))
+	for _, attestation := range b.structural {
+		structural = append(structural, attestation)
+	}
+	sort.Slice(structural, func(i, j int) bool { return structural[i].Resource.IRN < structural[j].Resource.IRN })
 	return Compilation{
 		OrgID: b.input.Snapshot.OrgID, Revision: b.input.Snapshot.Revision,
 		Relationships: authz.CanonicalTuples(tuples), Provenance: provenance, Dependencies: dependencies, Publications: publications,
-		DocumentHash: documentHash, ResourceHash: resourceHash, SelectorHash: selectorHash, PublicationHash: publicationHash,
+		StructuralParents: structural,
+		DocumentHash:      documentHash, ResourceHash: resourceHash, SelectorHash: selectorHash, PublicationHash: publicationHash,
 		SourceGenerations: b.generations,
 	}, nil
 }

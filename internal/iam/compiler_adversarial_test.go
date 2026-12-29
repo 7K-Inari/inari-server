@@ -26,6 +26,10 @@ func (r *rejectingCompilerResolver) LoadSubjectSnapshot(context.Context, string)
 	r.calls.Add(1)
 	return SubjectSnapshot{}, fmt.Errorf("subject resolver called beyond work budget")
 }
+func (r *rejectingCompilerResolver) LoadStructuralParents(context.Context, string) ([]ResourceAttestation, error) {
+	r.calls.Add(1)
+	return nil, fmt.Errorf("structural resolver called beyond work budget")
+}
 
 func TestCompilerRejectsOversizedSnapshotBeforeResolution(t *testing.T) {
 	compiler, err := NewCompiler(CompilerLimits{MaxRelationships: 100, MaxDependencies: 100, MaxWork: 1})

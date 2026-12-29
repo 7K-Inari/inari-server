@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -87,8 +88,9 @@ func (s *Service) AddMember(ctx context.Context, actor, slug, teamName, userID s
 	})
 }
 
-// RemoveMember removes the group membership and records the removal with
-// audit + outbox in one tx.
+// RemoveMember removes one team membership after checking that effective
+// administration survives. Organization membership and direct-user bindings
+// remain unchanged.
 func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userID string) error {
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
@@ -98,18 +100,30 @@ func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userI
 	if err != nil {
 		return err
 	}
-	// Keycloak removal is idempotent; run it even when no DB row exists (the
-	// group join may have landed while the recording tx crashed).
-	if err := s.idp.RemoveGroupMember(ctx, team.KeycloakGroupPath, userID); err != nil {
-		return fmt.Errorf("tenancy: remove group member: %w", err)
+	lifecycle, err := s.iamLifecycle()
+	if err != nil {
+		return err
+	}
+	if err := lifecycle.AssertTeamMemberRemoval(ctx, s.db.Pool, org.ID, team.ID, userID); err != nil {
+		return err
+	}
+	if err := s.store.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, team.ID, false); err != nil {
+		return err
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		// RowsAffected serializes concurrent removes: exactly one tx deletes
-		// the row and emits audit + outbox, so OpenFGA never sees a delete for
-		// an already-absent tuple.
-		removed, err := s.store.RemoveMembership(ctx, tx, &types.Membership{
-			UserID: userID, OrgID: org.ID, TeamID: team.ID,
-		})
+		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+			return err
+		}
+		if err := lifecycle.AssertTeamMemberRemoval(ctx, tx, org.ID, team.ID, userID); err != nil {
+			return err
+		}
+		if err := s.store.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, team.ID, false); err != nil {
+			return err
+		}
+		if err := s.idp.RemoveGroupMember(ctx, team.KeycloakGroupPath, userID); err != nil {
+			return fmt.Errorf("tenancy: remove group member: %w", err)
+		}
+		removed, err := s.store.RemoveTeamMembership(ctx, tx, org.ID, team.ID, userID)
 		if err != nil {
 			return err
 		}
@@ -122,8 +136,8 @@ func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userI
 		}); err != nil {
 			return err
 		}
-		return audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, types.MembershipPayload{
-			OrgID: org.ID, TeamID: team.ID, UserID: userID, RoleID: team.RoleID,
+		return audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, membershipEventPayload{
+			OrgID: org.ID, TeamID: team.ID, UserID: userID,
 		})
 	})
 }
@@ -292,50 +306,82 @@ func (s *Service) SetMemberRole(ctx context.Context, actor, slug, userID, roleID
 	})
 }
 
-// RemoveOrgMember removes a user from all teams and the Keycloak org,
-// recording member.removed with one outbox event per removed tuple.
+// RemoveOrgMember removes a user from all teams and the Keycloak org after
+// proving that another effective administrator remains. The organization lock
+// is held across the transactional recheck and external mutations, closing the
+// concurrent last-admin TOCTOU race.
 func (s *Service) RemoveOrgMember(ctx context.Context, actor, slug, userID string) error {
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
 		return err
 	}
-	current, err := s.store.ListMembershipsWithPaths(ctx, s.db.Pool, org.ID, userID)
+	lifecycle, err := s.iamLifecycle()
 	if err != nil {
 		return err
 	}
-	// Keycloak removals are idempotent; run them even with no DB rows (the
-	// group joins may have landed while the recording tx crashed).
-	for _, m := range current {
-		if m.GroupPath != "" {
-			if err := s.idp.RemoveGroupMember(ctx, m.GroupPath, userID); err != nil {
-				return fmt.Errorf("tenancy: remove group member: %w", err)
-			}
-		}
+	if err := lifecycle.AssertOrganizationMemberRemoval(ctx, s.db.Pool, org.ID, userID); err != nil {
+		return err
 	}
-	if err := s.idp.RemoveOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
-		return fmt.Errorf("tenancy: remove org member: %w", err)
+	if err := s.store.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, "", true); err != nil {
+		return err
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		removed, err := s.store.RemoveMembershipsForUser(ctx, tx, org.ID, userID)
+		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+			return err
+		}
+		if err := lifecycle.AssertOrganizationMemberRemoval(ctx, tx, org.ID, userID); err != nil {
+			return err
+		}
+		if err := s.store.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, "", true); err != nil {
+			return err
+		}
+		current, err := s.store.ListTeamMembershipPaths(ctx, tx, org.ID, userID)
 		if err != nil {
 			return err
 		}
-		if len(removed) == 0 {
-			return nil
+		for _, membership := range current {
+			if err := s.idp.RemoveGroupMember(ctx, membership.GroupPath, userID); err != nil {
+				return fmt.Errorf("tenancy: remove group member: %w", err)
+			}
 		}
-		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
-			OrgID: org.ID, Actor: actor, Action: "member.removed", ObjectType: "user", ObjectID: userID,
-			Payload: []byte(fmt.Sprintf(`{"teams":%d}`, len(removed))),
-		}); err != nil {
-			return err
+		if err := s.idp.RemoveOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
+			return fmt.Errorf("tenancy: remove org member: %w", err)
 		}
-		for _, m := range removed {
-			if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, types.MembershipPayload{
-				OrgID: org.ID, TeamID: m.TeamID, UserID: userID, RoleID: m.RoleID,
+		removedTeams := 0
+		for _, membership := range current {
+			removed, err := s.store.RemoveTeamMembership(ctx, tx, org.ID, membership.TeamID, userID)
+			if err != nil {
+				return err
+			}
+			if !removed {
+				continue
+			}
+			removedTeams++
+			if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, membershipEventPayload{
+				OrgID: org.ID, TeamID: membership.TeamID, UserID: userID,
 			}); err != nil {
 				return err
 			}
 		}
-		return nil
+		deactivated, revision, err := lifecycle.DeactivateDirectUserBindingsAfterGuard(ctx, tx, org.ID, userID, actor)
+		if err != nil {
+			return err
+		}
+		removedOrganization, err := s.store.RemoveOrganizationMember(ctx, tx, org.ID, userID)
+		if err != nil {
+			return err
+		}
+		if !removedOrganization && removedTeams == 0 && len(deactivated) == 0 {
+			return nil
+		}
+		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
+			OrgID: org.ID, Actor: actor, Action: "member.removed", ObjectType: "user", ObjectID: userID,
+			Payload: []byte(fmt.Sprintf(`{"teams":%d,"deactivatedRoleBindings":%d}`, removedTeams, len(deactivated))),
+		}); err != nil {
+			return err
+		}
+		return audit.AppendOutbox(ctx, tx, org.ID, iam.EventOrganizationMemberRemoved, organizationMemberLifecyclePayload{
+			OrgID: org.ID, UserID: userID, Actor: actor, PolicyRevision: revision.Revision,
+		})
 	})
 }

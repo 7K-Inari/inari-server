@@ -393,6 +393,27 @@ type MembershipWithPath struct {
 	RoleID    string
 }
 
+// ListTeamMembershipPaths lists current pure team memberships and their
+// canonical Keycloak paths for guarded organization-member removal.
+func (s *Store) ListTeamMembershipPaths(ctx context.Context, q db.Querier, orgID, userID string) ([]MembershipWithPath, error) {
+	rows, err := q.Query(ctx, `SELECT tm.team_id,t.keycloak_group_path FROM team_memberships tm
+		JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		WHERE tm.org_id=$1 AND tm.user_id=$2 ORDER BY tm.team_id`, orgID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MembershipWithPath
+	for rows.Next() {
+		var membership MembershipWithPath
+		if err := rows.Scan(&membership.TeamID, &membership.GroupPath); err != nil {
+			return nil, err
+		}
+		out = append(out, membership)
+	}
+	return out, rows.Err()
+}
+
 // ListMembershipsWithPaths returns all of a user's memberships in an org
 // with the group's Keycloak path.
 func (s *Store) ListMembershipsWithPaths(ctx context.Context, q db.Querier, orgID, userID string) ([]MembershipWithPath, error) {

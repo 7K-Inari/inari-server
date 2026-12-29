@@ -44,6 +44,15 @@ func TestPureMembershipProjectionForCreatorAndInvitation(t *testing.T) {
 	}
 	assertMembershipCounts("user-2", 1, 1, 0)
 	assertMembershipCounts("user-1", 1, 2, 0)
+
+	allowed, err := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-2", "deployments.create")
+	if err != nil || !allowed {
+		t.Fatalf("V1 permission read from pure membership = %v, %v; want allow", allowed, err)
+	}
+	roles, err := svc.ListMemberRoleNames(ctx, org.ID, "user-2")
+	if err != nil || len(roles) != 1 || roles[0] != "editor" {
+		t.Fatalf("V1 role names from pure membership = %v, %v; want [editor]", roles, err)
+	}
 }
 
 func TestSyncTeamMembersUsesCanonicalTeamScopeAndPureProjection(t *testing.T) {

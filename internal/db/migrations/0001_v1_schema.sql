@@ -318,6 +318,7 @@ CREATE TYPE approval_policy AS ENUM ('auto', 'peer', 'platform-admin');
 
 CREATE TABLE catalog_items (
     id              TEXT PRIMARY KEY,
+    org_id          TEXT REFERENCES organizations(id) ON DELETE CASCADE,
     source          catalog_source NOT NULL,
     name            TEXT NOT NULL,
     display_name    TEXT NOT NULL DEFAULT '',
@@ -377,6 +378,7 @@ CREATE TABLE catalog_org_visibility (
 );
 
 CREATE INDEX catalog_items_category_idx ON catalog_items (category) WHERE category <> '';
+CREATE INDEX catalog_items_org_idx ON catalog_items (org_id) WHERE org_id IS NOT NULL;
 CREATE INDEX catalog_items_source_active_idx ON catalog_items (source_id, snapshot_present, name);
 CREATE INDEX catalog_items_trust_tier_idx ON catalog_items (trust_tier);
 CREATE INDEX catalog_item_versions_artifact_idx ON catalog_item_versions (item_id, snapshot_present, version);

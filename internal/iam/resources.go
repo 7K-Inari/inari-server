@@ -8,9 +8,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -187,6 +189,27 @@ type catalogResolutionRow struct {
 }
 
 func (r *SQLResourceResolver) queryCatalog(ctx context.Context, orgID string, selection statementSelection, exactID string, limit int) ([]ResourceAttestation, error) {
+	stored, err := r.queryStoredCatalog(ctx, orgID, selection, exactID, limit)
+	if err != nil || len(stored) >= limit || selection.ResourceType != "catalog_item" {
+		return stored, err
+	}
+	if selection.Selector != nil {
+		selector := selection.Selector
+		if selector.Source != "" && selector.Source != "discovered" || selector.SourceID != "" || selector.Category != "" || selector.TrustTier != "" {
+			return stored, nil
+		}
+	}
+	if exactID != "" && !strings.HasPrefix(exactID, "discovered/") {
+		return stored, nil
+	}
+	live, err := r.queryDiscoveredCatalog(ctx, orgID, selection.Selector, exactID, limit-len(stored))
+	if err != nil {
+		return nil, err
+	}
+	return append(stored, live...), nil
+}
+
+func (r *SQLResourceResolver) queryStoredCatalog(ctx context.Context, orgID string, selection statementSelection, exactID string, limit int) ([]ResourceAttestation, error) {
 	if limit > r.limits.MaxWork {
 		return nil, fmt.Errorf("%w: query work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
 	}
@@ -237,6 +260,12 @@ func (r *SQLResourceResolver) queryCatalog(ctx context.Context, orgID string, se
 		attestation, include, err := catalogAttestation(orgID, selection.ResourceType, row)
 		if err != nil {
 			return nil, err
+		}
+		if include && attestation.Source == "discovered" {
+			include, err = r.attestDiscoveredCluster(ctx, orgID, &attestation)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if include && matchesCatalogSelector(selection.Selector, attestation) {
 			out = append(out, attestation)
@@ -338,6 +367,90 @@ func clusterFromDiscoveredID(id string) (string, error) {
 	return strings.TrimPrefix(clusterID, "cluster:"), nil
 }
 
+func (r *SQLResourceResolver) attestDiscoveredCluster(ctx context.Context, orgID string, attestation *ResourceAttestation) (bool, error) {
+	var state string
+	err := r.querier.QueryRow(ctx, `SELECT state FROM clusters WHERE org_id=$1 AND (id=$2 OR id=$3)`, orgID, attestation.ClusterID, "cluster:"+attestation.ClusterID).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !usableClusterState(state) {
+		return false, nil
+	}
+	attestation.Ownership = OwnershipOrganization
+	return true, nil
+}
+
+func (r *SQLResourceResolver) queryDiscoveredCatalog(ctx context.Context, orgID string, selector *ResourceSelector, exactID string, limit int) ([]ResourceAttestation, error) {
+	if limit <= 0 || limit > r.limits.MaxWork {
+		return nil, fmt.Errorf("%w: discovery query work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
+	}
+	args := []any{orgID}
+	where := []string{"cl.org_id = $1", "c.deleted_at IS NULL", "cl.state IN ('active','degraded','cordoned')", "c.kind <> 'cluster-metadata'"}
+	if selector != nil && selector.ClusterID != "" {
+		args = append(args, selector.ClusterID, "cluster:"+selector.ClusterID)
+		where = append(where, fmt.Sprintf("(c.cluster_id = $%d OR c.cluster_id = $%d)", len(args)-1, len(args)))
+	}
+	if selector != nil && selector.CapabilityRef != nil {
+		capability := selector.CapabilityRef
+		args = append(args, capability.APIGroup, capability.Kind)
+		where = append(where, fmt.Sprintf("c.\"group\" = $%d AND c.name = $%d", len(args)-1, len(args)))
+		if capability.Version != "" {
+			args = append(args, capability.Version)
+			where = append(where, fmt.Sprintf("c.version = $%d", len(args)))
+		}
+	}
+	args = append(args, limit)
+	query := `SELECT c.cluster_id,c.kind,c.name,c."group",c.version,c.last_seen_at,cl.capability_checksum
+		FROM capabilities c JOIN clusters cl ON cl.id=c.cluster_id
+		WHERE ` + strings.Join(where, " AND ") + ` ORDER BY c.cluster_id,c.kind,c."group",c.name,c.version LIMIT ` + fmt.Sprintf("$%d", len(args))
+	rows, err := r.querier.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ResourceAttestation
+	for rows.Next() {
+		var clusterID, capabilityKind, name, group, version, checksum string
+		var lastSeen time.Time
+		if err := rows.Scan(&clusterID, &capabilityKind, &name, &group, &version, &lastSeen, &checksum); err != nil {
+			return nil, err
+		}
+		displayName := name
+		if group != "" && !strings.Contains(displayName, ".") {
+			displayName += "." + group
+		}
+		storedID := "discovered:" + clusterID + ":" + capabilityKind + "/" + displayName
+		canonicalID := strings.ReplaceAll(storedID, ":", "/")
+		if exactID != "" && canonicalID != exactID {
+			continue
+		}
+		irn, err := NewIRN(orgID, "catalog_item", canonicalID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid discovered capability identity", ErrResourceResolution)
+		}
+		canonicalClusterID := strings.TrimPrefix(clusterID, "cluster:")
+		generation := lastSeen.UTC().Format(time.RFC3339Nano)
+		if checksum != "" {
+			generation = canonicalClusterID + "@" + checksum
+		}
+		attestation := ResourceAttestation{
+			Resource: ResolvedResource{IRN: irn.String(), ResourceType: "catalog_item", ResourceID: canonicalID, Organization: irn.Organization, SourceGeneration: generation},
+			StoredID: storedID, Ownership: OwnershipOrganization, Source: "discovered", ClusterID: canonicalClusterID,
+			CapabilityRef: &CapabilitySelector{APIGroup: group, Kind: name, Version: version},
+		}
+		if matchesCatalogSelector(selector, attestation) {
+			out = append(out, attestation)
+			if len(out) > r.limits.MaxWork {
+				return nil, fmt.Errorf("%w: discovery work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
 func matchesCatalogSelector(selector *ResourceSelector, attestation ResourceAttestation) bool {
 	if selector == nil {
 		return true
@@ -377,7 +490,57 @@ func usableClusterState(state string) bool {
 
 // LoadSubjectSnapshot loads active same-org users and stable team IDs.
 func (r *SQLResourceResolver) LoadSubjectSnapshot(ctx context.Context, orgID string) (SubjectSnapshot, error) {
-	return SubjectSnapshot{}, errors.New("subject resolution is not implemented")
+	if _, err := organizationToken(orgID); err != nil {
+		return SubjectSnapshot{}, err
+	}
+	subjects := SubjectSnapshot{Users: map[string]struct{}{}, Teams: map[string]string{}}
+	limit := r.limits.MaxCandidates + 1
+	userRows, err := r.querier.Query(ctx, `SELECT user_id FROM organization_members WHERE org_id=$1 AND removed_at IS NULL ORDER BY user_id LIMIT $2`, orgID, limit)
+	if err != nil {
+		return SubjectSnapshot{}, err
+	}
+	for userRows.Next() {
+		var userID string
+		if err := userRows.Scan(&userID); err != nil {
+			userRows.Close()
+			return SubjectSnapshot{}, err
+		}
+		if !validCanonicalID(userID, false) {
+			userRows.Close()
+			return SubjectSnapshot{}, fmt.Errorf("%w: malformed organization member ID", ErrResourceResolution)
+		}
+		subjects.Users[userID] = struct{}{}
+	}
+	userRows.Close()
+	if err := userRows.Err(); err != nil {
+		return SubjectSnapshot{}, err
+	}
+	teamRows, err := r.querier.Query(ctx, `SELECT name,id FROM teams WHERE org_id=$1 AND deleted_at IS NULL ORDER BY name,id LIMIT $2`, orgID, limit)
+	if err != nil {
+		return SubjectSnapshot{}, err
+	}
+	defer teamRows.Close()
+	for teamRows.Next() {
+		var name, id string
+		if err := teamRows.Scan(&name, &id); err != nil {
+			return SubjectSnapshot{}, err
+		}
+		if !validDocumentName(name) || !validCanonicalID(id, false) {
+			return SubjectSnapshot{}, fmt.Errorf("%w: malformed active team attestation", ErrResourceResolution)
+		}
+		if _, duplicate := subjects.Teams[name]; duplicate {
+			return SubjectSnapshot{}, fmt.Errorf("%w: duplicate active team name %s", ErrResourceResolution, name)
+		}
+		subjects.Teams[name] = id
+	}
+	if err := teamRows.Err(); err != nil {
+		return SubjectSnapshot{}, err
+	}
+	work := len(subjects.Users) + len(subjects.Teams)
+	if len(subjects.Users) > r.limits.MaxCandidates || len(subjects.Teams) > r.limits.MaxCandidates || work > r.limits.MaxWork {
+		return SubjectSnapshot{}, fmt.Errorf("%w: active subjects exceed bounded directory", ErrResourceResolutionLimit)
+	}
+	return subjects, nil
 }
 
 var _ ResourceResolver = (*SQLResourceResolver)(nil)

@@ -839,7 +839,7 @@ func (c Compilation) Explain(query AccessQuery) (Explanation, error) {
 		if _, ok := principals[provenance.Relationship.User]; !ok {
 			continue
 		}
-		if provenance.Relationship.Object != object && !(inherited && provenance.Relationship.Object == organizationObject) {
+		if provenance.Relationship.Object != object && (!inherited || provenance.Relationship.Object != organizationObject) {
 			continue
 		}
 		switch provenance.Relationship.Relation {

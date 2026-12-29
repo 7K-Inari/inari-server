@@ -125,6 +125,9 @@ func (c *Compiler) Compile(ctx context.Context, snapshot OrganizationSnapshot, r
 	if resolver == nil {
 		return Compilation{}, errors.New("iam compiler resource resolver is required")
 	}
+	if err := c.checkSnapshotBudget(snapshot); err != nil {
+		return Compilation{}, err
+	}
 	input := ResolvedOrganization{
 		Snapshot:               snapshot,
 		IdentityResolutions:    map[string]StatementResolution{},
@@ -170,6 +173,9 @@ func (c *Compiler) CompileResolved(input ResolvedOrganization) (Compilation, err
 	if _, err := organizationToken(input.Snapshot.OrgID); err != nil {
 		return Compilation{}, err
 	}
+	if err := c.checkSnapshotBudget(input.Snapshot); err != nil {
+		return Compilation{}, err
+	}
 	builder := compilationBuilder{
 		compiler: c, input: input,
 		tuples: map[authz.Tuple]struct{}{}, provenance: map[RelationshipProvenance]struct{}{},
@@ -184,6 +190,48 @@ func (c *Compiler) CompileResolved(input ResolvedOrganization) (Compilation, err
 		return Compilation{}, err
 	}
 	return builder.finish()
+}
+
+func (c *Compiler) checkSnapshotBudget(snapshot OrganizationSnapshot) error {
+	work := 0
+	add := func(amount int) error {
+		work += amount
+		if work > c.limits.MaxWork {
+			return fmt.Errorf("%w: snapshot inputs exceed %d", ErrCompilerLimit, c.limits.MaxWork)
+		}
+		return nil
+	}
+	for _, stored := range snapshot.Policies {
+		if err := add(1 + len(stored.Policy.Statements)); err != nil {
+			return err
+		}
+		for _, statement := range stored.Policy.Statements {
+			if err := add(len(statement.Actions) + len(statement.Resources)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, stored := range snapshot.Roles {
+		if err := add(1 + len(stored.Role.PolicyRefs)); err != nil {
+			return err
+		}
+	}
+	for _, stored := range snapshot.RoleBindings {
+		if err := add(1 + len(stored.Binding.Subjects)); err != nil {
+			return err
+		}
+	}
+	for _, stored := range snapshot.ResourcePolicies {
+		if err := add(1 + len(stored.Policy.Statements)); err != nil {
+			return err
+		}
+		for _, statement := range stored.Policy.Statements {
+			if err := add(len(statement.Resources) + len(statement.ClusterIDs)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type dependencyAccumulator struct {

@@ -3,6 +3,7 @@ package iam
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 type selectionMode string
@@ -80,6 +81,9 @@ func resolutionForSelection(orgID string, selection statementSelection, resource
 		if resource.IRN != canonical {
 			return Resolution{}, fmt.Errorf("%w: resource IRN is not canonical", ErrResourceResolution)
 		}
+		if attestation.StoredID == "" || canonicalStoredResourceID(selection.ResourceType, attestation.StoredID) != resource.ResourceID {
+			return Resolution{}, fmt.Errorf("%w: stable and canonical resource identities do not match", ErrResourceResolution)
+		}
 		if _, duplicate := byIRN[canonical]; duplicate {
 			return Resolution{}, fmt.Errorf("%w: duplicate resource %s", ErrResourceResolution, canonical)
 		}
@@ -108,4 +112,31 @@ func resolutionForSelection(orgID string, selection statementSelection, resource
 		return Resolution{}, err
 	}
 	return Resolution{Resources: resolved, SelectionHash: hash, SourceGenerations: generations}, nil
+}
+
+func canonicalStoredResourceID(kind, storedID string) string {
+	switch kind {
+	case "catalog_item", "template":
+		return strings.ReplaceAll(storedID, ":", "/")
+	case "cluster":
+		return strings.TrimPrefix(storedID, "cluster:")
+	case "resource_target":
+		return strings.TrimPrefix(storedID, "resource_target:")
+	case "cloud_account":
+		return strings.TrimPrefix(storedID, "cloudaccount:")
+	case "policy_pack":
+		return strings.TrimPrefix(storedID, "policypack:")
+	case "cluster_set":
+		return strings.TrimPrefix(storedID, "clusterset:")
+	case "tenant_zone":
+		return strings.TrimPrefix(storedID, "zone:")
+	case "extension":
+		return strings.TrimPrefix(storedID, "extension:")
+	case "rollout":
+		return strings.TrimPrefix(storedID, "rollout:")
+	case "drift_event":
+		return strings.TrimPrefix(storedID, "drift:")
+	default:
+		return storedID
+	}
 }

@@ -98,6 +98,16 @@ func TestResolutionForSelectionCanonicalHashAndGenerations(t *testing.T) {
 	}
 }
 
+func TestResolutionForSelectionRejectsMismatchedStableIdentity(t *testing.T) {
+	orgID := "org:acme"
+	selection := statementSelection{Mode: selectionTyped, ResourceType: "catalog_item", Selector: &ResourceSelector{ResourceType: "catalog_item"}}
+	attestation := selectorTestAttestation(t, orgID, "catalog_item", "core/payments", "core@1")
+	attestation.StoredID = "core/other"
+	if _, err := resolutionForSelection(orgID, selection, []ResourceAttestation{attestation}); err == nil {
+		t.Fatal("attestation with mismatched stable and canonical resource identities was accepted")
+	}
+}
+
 func selectorTestAttestation(t *testing.T, orgID, kind, id, generation string) ResourceAttestation {
 	t.Helper()
 	irn, err := NewIRN(orgID, kind, id)

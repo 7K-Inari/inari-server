@@ -672,6 +672,7 @@ type snapshotHashRecord struct {
 	Name      string `json:"name"`
 	Version   int64  `json:"version"`
 	Hash      string `json:"hash"`
+	Document  any    `json:"document"`
 	Active    bool   `json:"active,omitempty"`
 	Ownership string `json:"ownership,omitempty"`
 }
@@ -680,22 +681,47 @@ func canonicalSnapshotHash(snapshot OrganizationSnapshot) (string, error) {
 	var records []snapshotHashRecord
 	for _, stored := range snapshot.Policies {
 		if stored.DeletedAt == nil {
-			records = append(records, snapshotHashRecord{Kind: "Policy", Name: stored.Policy.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash})
+			document := stored.Policy
+			document.Statements = append([]Statement(nil), stored.Policy.Statements...)
+			for index := range document.Statements {
+				document.Statements[index].Actions = append([]string(nil), document.Statements[index].Actions...)
+				document.Statements[index].Resources = append([]string(nil), document.Statements[index].Resources...)
+			}
+			canonicalPolicy(&document)
+			records = append(records, snapshotHashRecord{Kind: "Policy", Name: stored.Policy.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash, Document: document})
 		}
 	}
 	for _, stored := range snapshot.Roles {
 		if stored.DeletedAt == nil {
-			records = append(records, snapshotHashRecord{Kind: "Role", Name: stored.Role.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash})
+			document := stored.Role
+			document.PolicyRefs = append([]string(nil), stored.Role.PolicyRefs...)
+			sort.Strings(document.PolicyRefs)
+			records = append(records, snapshotHashRecord{Kind: "Role", Name: stored.Role.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash, Document: document})
 		}
 	}
 	for _, stored := range snapshot.RoleBindings {
 		if stored.DeletedAt == nil && stored.Active {
-			records = append(records, snapshotHashRecord{Kind: "RoleBinding", Name: stored.Binding.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash, Active: true})
+			document := stored.Binding
+			document.Subjects = append([]Subject(nil), stored.Binding.Subjects...)
+			sort.Slice(document.Subjects, func(i, j int) bool {
+				if document.Subjects[i].Kind != document.Subjects[j].Kind {
+					return document.Subjects[i].Kind < document.Subjects[j].Kind
+				}
+				return document.Subjects[i].Name < document.Subjects[j].Name
+			})
+			records = append(records, snapshotHashRecord{Kind: "RoleBinding", Name: stored.Binding.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash, Document: document, Active: true})
 		}
 	}
 	for _, stored := range snapshot.ResourcePolicies {
 		if stored.DeletedAt == nil {
-			records = append(records, snapshotHashRecord{Kind: "ResourcePolicy", Name: stored.Policy.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash, Ownership: string(stored.Ownership)})
+			document := stored.Policy
+			document.Statements = append([]ResourcePolicyStatement(nil), stored.Policy.Statements...)
+			for index := range document.Statements {
+				document.Statements[index].Resources = append([]string(nil), document.Statements[index].Resources...)
+				document.Statements[index].ClusterIDs = append([]string(nil), document.Statements[index].ClusterIDs...)
+			}
+			canonicalResourcePolicy(&document)
+			records = append(records, snapshotHashRecord{Kind: "ResourcePolicy", Name: stored.Policy.Name, Version: stored.ActiveVersion, Hash: stored.ContentHash, Document: document, Ownership: string(stored.Ownership)})
 		}
 	}
 	sort.Slice(records, func(i, j int) bool {

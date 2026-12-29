@@ -97,6 +97,26 @@ func TestCompilerIdentityExpansionDeterminismAndDiff(t *testing.T) {
 	}
 }
 
+func TestCompilerDocumentHashIncludesCanonicalContent(t *testing.T) {
+	compiler, err := NewCompiler(DefaultCompilerLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := identityCompilerFixture(t)
+	before, err := compiler.CompileResolved(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Snapshot.Policies[0].Policy.Statements[0].Actions = []string{"catalog.items.read"}
+	after, err := compiler.CompileResolved(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.DocumentHash == after.DocumentHash {
+		t.Fatal("document content changed while stored ContentHash stayed constant, but DocumentHash did not change")
+	}
+}
+
 func TestCompilerRejectsMissingResolutionAndWorkOverflow(t *testing.T) {
 	input := identityCompilerFixture(t)
 	compiler, err := NewCompiler(DefaultCompilerLimits())

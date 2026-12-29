@@ -288,7 +288,7 @@ func (r *SQLResourceResolver) queryInventory(ctx context.Context, orgID string, 
 		if err := rows.Scan(&row.id, &row.lifecycle, &row.clusterID, &row.sourceID, &row.capabilityRef, &row.generation); err != nil {
 			return nil, err
 		}
-		attestation, err := inventoryAttestation(orgID, selection.ResourceType, spec.prefix, row)
+		attestation, err := inventoryAttestation(orgID, selection.ResourceType, row)
 		if err != nil {
 			return nil, err
 		}
@@ -302,9 +302,9 @@ func (r *SQLResourceResolver) queryInventory(ctx context.Context, orgID string, 
 	return out, rows.Err()
 }
 
-func inventoryAttestation(orgID, kind, prefix string, row inventoryResolutionRow) (ResourceAttestation, error) {
+func inventoryAttestation(orgID, kind string, row inventoryResolutionRow) (ResourceAttestation, error) {
 	organization, _ := organizationToken(orgID)
-	canonicalID := strings.TrimPrefix(row.id, prefix)
+	canonicalID := canonicalStoredResourceID(kind, row.id)
 	irn, err := NewIRN(orgID, kind, canonicalID)
 	if err != nil {
 		return ResourceAttestation{}, fmt.Errorf("%w: invalid stored %s identity", ErrResourceResolution, kind)
@@ -506,7 +506,7 @@ func catalogAttestation(orgID, kind string, row catalogResolutionRow) (ResourceA
 		}
 		ownership = OwnershipOrganization
 	}
-	canonicalID := strings.ReplaceAll(row.id, ":", "/")
+	canonicalID := canonicalStoredResourceID(kind, row.id)
 	irn, err := NewIRN(orgID, kind, canonicalID)
 	if err != nil {
 		return ResourceAttestation{}, false, fmt.Errorf("%w: invalid stored catalog ID %q", ErrResourceResolution, row.id)
@@ -641,7 +641,7 @@ func (r *SQLResourceResolver) queryDiscoveredCatalog(ctx context.Context, orgID 
 			displayName += "." + group
 		}
 		storedID := "discovered:" + clusterID + ":" + capabilityKind + "/" + displayName
-		canonicalID := strings.ReplaceAll(storedID, ":", "/")
+		canonicalID := canonicalStoredResourceID("catalog_item", storedID)
 		if exactID != "" && canonicalID != exactID {
 			continue
 		}

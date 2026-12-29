@@ -14,6 +14,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 )
@@ -364,4 +365,354 @@ func TestPoolMetricsConcurrentSnapshotsDoNotDoubleCount(t *testing.T) {
 	if got := scrapePoolCounter(t, h, "inari_db_pool_acquires_total"); got != 10 {
 		t.Fatalf("concurrent identical snapshots acquires = %v, want 10", got)
 	}
+}
+
+func TestConcurrentNewAndObserveAuthorizationRebuild(t *testing.T) {
+	type newResult struct {
+		shutdown func(context.Context) error
+		err      error
+	}
+
+	start := make(chan struct{})
+	result := make(chan newResult, 1)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, shutdown, err := New()
+		result <- newResult{shutdown: shutdown, err: err}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		ObserveAuthorizationRebuild(context.Background(), "rebuild", time.Millisecond, nil)
+	}()
+
+	close(start)
+	wg.Wait()
+	created := <-result
+	if created.err != nil {
+		t.Fatalf("concurrent New: %v", created.err)
+	}
+	if created.shutdown != nil {
+		if err := created.shutdown(context.Background()); err != nil {
+			t.Fatalf("concurrent New shutdown: %v", err)
+		}
+	}
+}
+
+func observeRepresentativeRuntimeMetrics(ctx context.Context, sequence int64) {
+	outbox := OutboxMetrics{}
+	outbox.RecordDelivery(ctx, "notifications", audit.OutcomeDelivered, time.Millisecond)
+	outbox.RecordRetry(ctx, "notifications", audit.RetryHandlerError)
+	outbox.RecordBacklog(ctx, "notifications", audit.BacklogSnapshot{Backlog: 1, OldestUndeliveredAge: time.Second})
+	outbox.RecordReplay(ctx, "notifications", "requeued", 1)
+	outbox.RecordRetention(ctx, "deleted", 1)
+	outbox.RecordListener(ctx, "connected")
+
+	gateway := AgentGatewayMetrics{}
+	gateway.SessionEvent(ctx, "acquire", "acquired")
+	gateway.SessionRenewal(ctx, 1, 0, time.Millisecond, nil)
+	gateway.ListenerEvent(ctx, "connected")
+	gateway.CommandEvent(ctx, "fallback_poll", "due")
+	gateway.CommandDuration(ctx, "ack", "acked", time.Millisecond)
+	gateway.CommandRoundtrip(ctx, "resync", "success", "total", time.Millisecond)
+	gateway.Sync(ctx, "full", time.Millisecond, nil)
+	gateway.OwnershipConvergence(ctx, time.Millisecond, nil)
+	gateway.CommandBatch(ctx, 1)
+	gateway.Registration(ctx, "register", time.Millisecond, nil)
+	gateway.StreamEstablish(ctx, time.Millisecond, nil)
+
+	CapabilityMetrics{}.CapabilityOperation(ctx, "finalize_sync", 1, 1, time.Millisecond, nil)
+	InventoryMetrics{}.StatusResult(ctx, "generic", "unchanged")
+	PlatformResourceMetrics{}.StatusResult(ctx, "TenantNamespace.stacks.inari.io", "changed")
+	ObserveAuthorizationRebuild(ctx, "rebuild", time.Millisecond, nil)
+	ObserveAuthorizationReconciliation(ctx, "role", time.Millisecond, nil)
+	(&PoolMetrics{}).RecordPoolStats(ctx, db.PoolStats{
+		Component: db.ComponentServer, MaxConns: 1, TotalConns: 1,
+		AcquireCount: sequence, AcquireDuration: time.Duration(sequence) * time.Millisecond,
+		EmptyAcquireCount: 1, CanceledAcquireCount: 1,
+	})
+	RecordCacheOp(ctx, CachePEP, "memory", OpGet, ResultHit)
+	RecordInvalidation(ctx, CachePEP)
+	ObserveFGACheck(ctx, time.Millisecond, ResultAllowed, false)
+}
+
+func TestConcurrentProviderReplacementAndObservations(t *testing.T) {
+	routes := chi.NewRouter()
+	routes.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	httpHandler := HTTPMiddleware(routes)(routes)
+
+	start := make(chan struct{})
+	done := make(chan struct{})
+	errCh := make(chan error, 16)
+	var observers sync.WaitGroup
+	observers.Add(1)
+	go func() {
+		defer observers.Done()
+		<-start
+		var sequence int64
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				sequence++
+				ctx := context.Background()
+				observeRepresentativeRuntimeMetrics(ctx, sequence)
+				httpHandler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			}
+		}
+	}()
+
+	var replacement sync.WaitGroup
+	replacement.Add(1)
+	go func() {
+		defer replacement.Done()
+		defer close(done)
+		<-start
+		var previousShutdown func(context.Context) error
+		for range 6 {
+			_, shutdown, err := New()
+			if err != nil {
+				errCh <- err
+				continue
+			}
+			if previousShutdown != nil {
+				if err := previousShutdown(context.Background()); err != nil {
+					errCh <- err
+				}
+			}
+			previousShutdown = shutdown
+		}
+		if previousShutdown != nil {
+			if err := previousShutdown(context.Background()); err != nil {
+				errCh <- err
+			}
+		}
+	}()
+
+	close(start)
+	replacement.Wait()
+	observers.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("concurrent provider lifecycle: %v", err)
+	}
+
+	h := newTestMetricsHandler(t)
+	observeRepresentativeRuntimeMetrics(context.Background(), 1)
+	httpHandler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	families := scrapeMetricFamilies(t, h)
+	for _, name := range []string{
+		"inari_outbox_delivery_outcomes_total",
+		"inari_agent_registration_events_total",
+		"inari_capability_operations_total",
+		"inari_authz_rebuild_operations_total",
+		"inari_db_pool_acquires_total",
+		"inari_cache_operations_total",
+		"http_server_request_duration_seconds",
+	} {
+		if family := families[name]; family == nil || len(family.Metric) == 0 {
+			t.Errorf("latest provider missing %s after concurrent replacement", name)
+		}
+	}
+}
+
+func TestConcurrentNewInstallations(t *testing.T) {
+	type result struct {
+		handler  http.Handler
+		shutdown func(context.Context) error
+		err      error
+	}
+
+	const workers = 4
+	start := make(chan struct{})
+	results := make(chan result, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			<-start
+			handler, shutdown, err := New()
+			results <- result{handler: handler, shutdown: shutdown, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	var installed []result
+	for created := range results {
+		if created.err != nil {
+			t.Errorf("concurrent New: %v", created.err)
+			continue
+		}
+		installed = append(installed, created)
+	}
+	latest := newTestMetricsHandler(t)
+	ObserveAuthorizationRebuild(context.Background(), "rebuild", time.Millisecond, nil)
+	if got := scrapePoolCounter(t, latest, "inari_authz_rebuild_operations_total"); got != 1 {
+		t.Errorf("latest provider rebuild count = %v, want 1", got)
+	}
+	for i, created := range installed {
+		families := scrapeMetricFamilies(t, created.handler)
+		if family := families["inari_authz_rebuild_operations_total"]; family != nil {
+			t.Errorf("old provider %d received a post-replacement observation: %+v", i, family)
+		}
+		if err := created.shutdown(context.Background()); err != nil {
+			t.Errorf("old provider %d shutdown: %v", i, err)
+		}
+	}
+}
+
+func TestObservationsAfterProviderResetUseLatestGeneration(t *testing.T) {
+	oldHandler := newTestMetricsHandler(t)
+	ObserveAuthorizationRebuild(context.Background(), "rebuild", time.Millisecond, nil)
+	if got := scrapePoolCounter(t, oldHandler, "inari_authz_rebuild_operations_total"); got != 1 {
+		t.Fatalf("old provider rebuild count = %v, want 1", got)
+	}
+
+	newHandler := newTestMetricsHandler(t)
+	ObserveAuthorizationRebuild(context.Background(), "rebuild", time.Millisecond, nil)
+	if got := scrapePoolCounter(t, oldHandler, "inari_authz_rebuild_operations_total"); got != 1 {
+		t.Errorf("old provider received a post-reset observation; count = %v, want 1", got)
+	}
+	if got := scrapePoolCounter(t, newHandler, "inari_authz_rebuild_operations_total"); got != 1 {
+		t.Errorf("new provider rebuild count = %v, want 1", got)
+	}
+}
+
+func requireSingleGaugeValue(t *testing.T, handler http.Handler, name string, want float64) {
+	t.Helper()
+	family := scrapeMetricFamilies(t, handler)[name]
+	if family == nil || len(family.Metric) != 1 || family.Metric[0].Gauge == nil {
+		t.Fatalf("%s = %+v, want one gauge sample", name, family)
+	}
+	if got := family.Metric[0].Gauge.GetValue(); got != want {
+		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+func requireSingleHistogramCount(t *testing.T, handler http.Handler, name string, want uint64) {
+	t.Helper()
+	family := scrapeMetricFamilies(t, handler)[name]
+	if family == nil || len(family.Metric) != 1 || family.Metric[0].Histogram == nil {
+		t.Fatalf("%s = %+v, want one histogram sample", name, family)
+	}
+	if got := family.Metric[0].Histogram.GetSampleCount(); got != want {
+		t.Errorf("%s count = %d, want %d", name, got, want)
+	}
+}
+
+func TestProviderResetKeepsSessionCallbacksInTheirGeneration(t *testing.T) {
+	oldState := &AgentSessionMetricsState{}
+	oldState.PublishLocal(1)
+	oldState.PublishGlobal(2, true)
+	oldHandler, oldShutdown, err := New(Config{AgentSessions: oldState})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if oldShutdown != nil {
+			_ = oldShutdown(context.Background())
+		}
+	}()
+	requireSingleGaugeValue(t, oldHandler, "inari_agent_sessions_local", 1)
+	requireSingleGaugeValue(t, oldHandler, "inari_agent_sessions_active", 2)
+
+	newState := &AgentSessionMetricsState{}
+	newState.PublishLocal(10)
+	newState.PublishGlobal(20, true)
+	newHandler, newShutdown, err := New(Config{AgentSessions: newState})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = newShutdown(context.Background()) }()
+	requireSingleGaugeValue(t, newHandler, "inari_agent_sessions_local", 10)
+	requireSingleGaugeValue(t, newHandler, "inari_agent_sessions_active", 20)
+
+	oldState.PublishLocal(3)
+	oldState.PublishGlobal(4, true)
+	requireSingleGaugeValue(t, oldHandler, "inari_agent_sessions_local", 3)
+	requireSingleGaugeValue(t, oldHandler, "inari_agent_sessions_active", 4)
+	requireSingleGaugeValue(t, newHandler, "inari_agent_sessions_local", 10)
+	requireSingleGaugeValue(t, newHandler, "inari_agent_sessions_active", 20)
+
+	if err := oldShutdown(context.Background()); err != nil {
+		t.Fatalf("old provider shutdown: %v", err)
+	}
+	oldShutdown = nil
+	newState.PublishLocal(11)
+	newState.PublishGlobal(21, true)
+	requireSingleGaugeValue(t, newHandler, "inari_agent_sessions_local", 11)
+	requireSingleGaugeValue(t, newHandler, "inari_agent_sessions_active", 21)
+}
+
+func TestProviderResetKeepsHTTPRequestInItsStartingGeneration(t *testing.T) {
+	oldHandler := newTestMetricsHandler(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enteredOnce sync.Once
+	routes := chi.NewRouter()
+	routes.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		enteredOnce.Do(func() { close(entered) })
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := HTTPMiddleware(routes)(routes)
+	requestDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		requestDone <- recorder
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP request did not enter the application handler")
+	}
+
+	type result struct {
+		handler  http.Handler
+		shutdown func(context.Context) error
+		err      error
+	}
+	installed := make(chan result, 1)
+	go func() {
+		newHandler, shutdown, err := New()
+		installed <- result{handler: newHandler, shutdown: shutdown, err: err}
+	}()
+	var replacement result
+	select {
+	case replacement = <-installed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider replacement blocked behind application HTTP work")
+	}
+	if replacement.err != nil {
+		t.Fatalf("replacement New: %v", replacement.err)
+	}
+	defer func() { _ = replacement.shutdown(context.Background()) }()
+
+	close(release)
+	select {
+	case <-requestDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP request did not finish")
+	}
+	requireSingleGaugeValue(t, oldHandler, "http_server_active_requests", 0)
+	requireSingleHistogramCount(t, oldHandler, "http_server_request_duration_seconds", 1)
+	families := scrapeMetricFamilies(t, replacement.handler)
+	for _, name := range []string{"http_server_active_requests", "http_server_request_duration_seconds"} {
+		if family := families[name]; family != nil {
+			t.Errorf("replacement provider received the old request's %s: %+v", name, family)
+		}
+	}
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	requireSingleGaugeValue(t, replacement.handler, "http_server_active_requests", 0)
+	requireSingleHistogramCount(t, replacement.handler, "http_server_request_duration_seconds", 1)
 }

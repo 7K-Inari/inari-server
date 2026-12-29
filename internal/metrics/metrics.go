@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	promclient "github.com/prometheus/client_golang/prometheus"
@@ -49,6 +50,10 @@ const (
 	ResultDenied  = "denied"
 )
 
+// instrumentsMu synchronizes complete instrument generations with observations.
+// Writers replace a generation; readers hold it only for in-memory instrument calls.
+var instrumentsMu sync.RWMutex
+
 var (
 	meter = otel.Meter("github.com/7K-Inari/inari-server")
 
@@ -59,6 +64,13 @@ var (
 )
 
 func initializeInstruments() {
+	instrumentsMu.Lock()
+	defer instrumentsMu.Unlock()
+	initializeInstrumentsLocked()
+}
+
+// initializeInstrumentsLocked requires instrumentsMu to be held for writing.
+func initializeInstrumentsLocked() {
 	meter = otel.Meter("github.com/7K-Inari/inari-server")
 	cacheOps, _ = meter.Int64Counter("inari.cache.operations",
 		metric.WithDescription("Cache operations by cache, backend, operation, and result."))
@@ -245,21 +257,28 @@ func New(configs ...Config) (http.Handler, func(context.Context) error, error) {
 		opts = append(opts, sdkmetric.WithView(view))
 	}
 	mp := sdkmetric.NewMeterProvider(opts...)
-	otel.SetMeterProvider(mp)
-	initializeInstruments()
 	var sessionCallback metric.Registration
-	if cfg.AgentSessions != nil {
-		sessionCallback, err = meter.RegisterCallback(func(_ context.Context, observer metric.Observer) error {
-			observer.ObserveInt64(agentSessionsLocal, cfg.AgentSessions.localSnapshot())
+	sessionCallback, err = func() (metric.Registration, error) {
+		instrumentsMu.Lock()
+		defer instrumentsMu.Unlock()
+		otel.SetMeterProvider(mp)
+		initializeInstrumentsLocked()
+		if cfg.AgentSessions == nil {
+			return nil, nil
+		}
+		activeSessions := agentSessionsActive
+		localSessions := agentSessionsLocal
+		return meter.RegisterCallback(func(_ context.Context, observer metric.Observer) error {
+			observer.ObserveInt64(localSessions, cfg.AgentSessions.localSnapshot())
 			if count, valid := cfg.AgentSessions.globalSnapshot(); valid {
-				observer.ObserveInt64(agentSessionsActive, count)
+				observer.ObserveInt64(activeSessions, count)
 			}
 			return nil
-		}, agentSessionsActive, agentSessionsLocal)
-		if err != nil {
-			_ = mp.Shutdown(context.Background())
-			return nil, nil, fmt.Errorf("metrics: agent session callback: %w", err)
-		}
+		}, activeSessions, localSessions)
+	}()
+	if err != nil {
+		_ = mp.Shutdown(context.Background())
+		return nil, nil, fmt.Errorf("metrics: agent session callback: %w", err)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(canonicalPrometheusGatherer{Gatherer: reg}, promhttp.HandlerOpts{}))
@@ -278,6 +297,8 @@ func New(configs ...Config) (http.Handler, func(context.Context) error, error) {
 // RecordCacheOp counts one cache operation (hit/miss/error drives the hit
 // ratio). Fail-open degradation shows up as result=error.
 func RecordCacheOp(ctx context.Context, cacheName, backend, op, result string) {
+	instrumentsMu.RLock()
+	defer instrumentsMu.RUnlock()
 	cacheOps.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("cache", cacheName),
 		attribute.String("backend", backend),
@@ -289,6 +310,8 @@ func RecordCacheOp(ctx context.Context, cacheName, backend, op, result string) {
 // RecordInvalidation counts one invalidation (PEP generation bump or tenant
 // slug eviction).
 func RecordInvalidation(ctx context.Context, cacheName string) {
+	instrumentsMu.RLock()
+	defer instrumentsMu.RUnlock()
 	cacheInvalidations.Add(ctx, 1, metric.WithAttributes(attribute.String("cache", cacheName)))
 }
 
@@ -296,6 +319,8 @@ func RecordInvalidation(ctx context.Context, cacheName string) {
 // error result, tagged cached=true|false. This is the primary evidence for
 // the PEP cache p99 win (spike m1-openfga-performance).
 func ObserveFGACheck(ctx context.Context, d time.Duration, result string, cached bool) {
+	instrumentsMu.RLock()
+	defer instrumentsMu.RUnlock()
 	attrs := metric.WithAttributes(
 		attribute.String("result", result),
 		attribute.String("cached", strconv.FormatBool(cached)),

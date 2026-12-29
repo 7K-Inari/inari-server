@@ -117,6 +117,7 @@ func loadTeams(ctx context.Context, tx pgx.Tx) ([]authz.TeamGroupRef, error) {
 		FROM teams t
 		JOIN roles r ON r.id=t.role_id AND r.org_id=t.org_id
 		JOIN organizations o ON o.id=t.org_id AND o.status='active'
+		WHERE t.deleted_at IS NULL
 		ORDER BY t.org_id, t.id`)
 	if err != nil {
 		return nil, fmt.Errorf("authzrebuild: read teams and roles: %w", err)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
@@ -67,6 +68,60 @@ func TestRemoveLastAdminTeamMemberIsRejectedBeforeKeycloak(t *testing.T) {
 	}
 	if teams != 2 || legacy != 0 {
 		t.Fatalf("last team admin desired state changed: teams=%d legacy=%d", teams, legacy)
+	}
+}
+
+func TestConcurrentLastAdminTeamRemovalsHaveOneLoserBeforeKeycloak(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	idp := newFakeIdP()
+	idp.users["user-2"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-2", []string{"org-admins"}); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, userID := range []string{"user-1", "user-2"} {
+		wg.Add(1)
+		go func(userID string) {
+			defer wg.Done()
+			<-start
+			results <- svc.RemoveMember(ctx, "user-1", "acme", "org-admins", userID)
+		}(userID)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	var succeeded, conflicted int
+	for err := range results {
+		if err == nil {
+			succeeded++
+		} else if errors.Is(err, iam.ErrLastEffectiveAdmin) {
+			conflicted++
+		} else {
+			t.Fatalf("unexpected race error: %v", err)
+		}
+	}
+	if succeeded != 1 || conflicted != 1 {
+		t.Fatalf("last-admin race outcomes = success:%d conflict:%d", succeeded, conflicted)
+	}
+	var remaining int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM team_memberships tm
+		JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id
+		WHERE tm.org_id=$1 AND t.name='org-admins'`, org.ID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("org-admins rows after race = %d, want exactly one", remaining)
+	}
+	if len(idp.grpMembers["tenant-acme/org-admins"]) != 1 {
+		t.Fatalf("Keycloak org-admins after race = %v, want exactly one", idp.grpMembers["tenant-acme/org-admins"])
 	}
 }
 

@@ -5,6 +5,8 @@ package tenancy_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
@@ -81,6 +83,69 @@ func TestTeamRetirementIgnoresDeactivatedGrantAndPreservesClusterHistory(t *test
 	}
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", proposedTeam.Name); err != nil {
 		t.Fatalf("proposed grant blocked retirement: %v", err)
+	}
+}
+
+func TestConcurrentBindingApplyAndTeamRetirementCannotDangleActiveReference(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	iamStore := iam.NewStore(database)
+	var revision int64 = 1
+	for iteration := 0; iteration < 16; iteration++ {
+		name := fmt.Sprintf("race-%d", iteration)
+		team, err := svc.CreatePureTeam(ctx, "user-1", "acme", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := iam.RoleBinding{
+			DocumentMeta: iam.DocumentMeta{OrgID: org.ID, Name: name},
+			RoleRef:      "viewer",
+			Subjects:     []iam.Subject{{Kind: iam.SubjectTeam, Name: name}},
+		}
+		start := make(chan struct{})
+		applyResult := make(chan error, 1)
+		deleteResult := make(chan error, 1)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := iamStore.ApplyBundle(ctx, iam.Bundle{RoleBindings: []iam.RoleBinding{binding}}, iam.ApplyOptions{ExpectedRevision: revision})
+			applyResult <- err
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			deleteResult <- svc.DeleteTeam(ctx, "user-1", "acme", team.Name)
+		}()
+		close(start)
+		wg.Wait()
+		applyErr := <-applyResult
+		deleteErr := <-deleteResult
+		if applyErr == nil {
+			revision++
+		} else if !errors.Is(applyErr, iam.ErrInactiveSubject) && !errors.Is(applyErr, iam.ErrInvalidReference) {
+			t.Fatalf("iteration %d apply error = %v", iteration, applyErr)
+		}
+		if deleteErr != nil && !errors.Is(deleteErr, iam.ErrTeamActiveReferences) {
+			t.Fatalf("iteration %d delete error = %v", iteration, deleteErr)
+		}
+		var dangling int
+		if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM iam_role_bindings b
+			JOIN teams t ON t.org_id=b.org_id AND t.deleted_at IS NOT NULL
+			JOIN iam_role_binding_versions v ON v.org_id=b.org_id AND v.binding_id=b.id AND v.version=b.active_version
+			JOIN iam_role_binding_version_teams bt ON bt.org_id=b.org_id AND bt.binding_id=b.id AND bt.binding_version=b.active_version AND bt.team_id=t.id
+			WHERE b.org_id=$1 AND b.name=$2 AND b.active AND b.deleted_at IS NULL`, org.ID, name).Scan(&dangling); err != nil {
+			t.Fatal(err)
+		}
+		if dangling != 0 {
+			t.Fatalf("iteration %d left active binding on retired team", iteration)
+		}
 	}
 }
 

@@ -73,6 +73,9 @@ func (s *Store) applyBundle(ctx context.Context, q db.Querier, bundle Bundle, op
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	if err := lockActiveLifecycleOrganization(ctx, q, orgID); err != nil {
+		return ApplyResult{}, err
+	}
 	revision, err := lockPolicySet(ctx, q, orgID)
 	if err != nil {
 		return ApplyResult{}, err
@@ -794,6 +797,9 @@ func (s *Store) DeleteResourcePolicy(ctx context.Context, orgID, name string, ex
 func (s *Store) deleteDocument(ctx context.Context, orgID, name string, expectedRevision int64, table string) (ApplyResult, error) {
 	var result ApplyResult
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		if err := lockActiveLifecycleOrganization(ctx, tx, orgID); err != nil {
+			return err
+		}
 		if _, err := lockPolicySet(ctx, tx, orgID); err != nil {
 			return err
 		}
@@ -1174,6 +1180,9 @@ func (s *Store) CreateClusterAccessGrant(ctx context.Context, orgID, clusterID, 
 	}
 	var grant ClusterAccessGrant
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		if err := lockActiveLifecycleOrganization(ctx, tx, orgID); err != nil {
+			return err
+		}
 		var clusterExists bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clusters WHERE org_id=$1 AND id=$2)`, orgID, clusterID).Scan(&clusterExists); err != nil {
 			return err
@@ -1228,6 +1237,9 @@ func (s *Store) ConfirmClusterAccessGrant(ctx context.Context, orgID, id string,
 	}
 	var result ClusterAccessGrant
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		if err := lockActiveLifecycleOrganization(ctx, tx, orgID); err != nil {
+			return err
+		}
 		grant, err := getGrantForUpdate(ctx, tx, orgID, id)
 		if err != nil {
 			return err
@@ -1237,6 +1249,13 @@ func (s *Store) ConfirmClusterAccessGrant(ctx context.Context, orgID, id string,
 		}
 		if grant.State != GrantProposed {
 			return fmt.Errorf("%w: only proposed grants can be confirmed", ErrConflict)
+		}
+		var activeTeam bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams WHERE org_id=$1 AND id=$2 AND deleted_at IS NULL)`, orgID, grant.TeamID).Scan(&activeTeam); err != nil {
+			return err
+		}
+		if !activeTeam {
+			return fmt.Errorf("%w: team %s", ErrInactiveSubject, grant.TeamID)
 		}
 		result = grant
 		result.State = GrantConfirmed

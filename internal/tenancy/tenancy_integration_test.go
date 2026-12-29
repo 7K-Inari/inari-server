@@ -1048,7 +1048,7 @@ func TestTenantSettingsHTTP(t *testing.T) {
 	if code, _ := do(viewerSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"x"}`); code != http.StatusForbidden {
 		t.Errorf("viewer POST team: got %d, want 403", code)
 	}
-	if code, _ := do(viewerSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"roleId":"viewer"}`); code != http.StatusForbidden {
+	if code, _ := do(viewerSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"teams":[]}`); code != http.StatusForbidden {
 		t.Errorf("viewer PUT member: got %d, want 403", code)
 	}
 
@@ -1063,7 +1063,7 @@ func TestTenantSettingsHTTP(t *testing.T) {
 	}
 
 	// Admin: team CRUD.
-	if code, body := do(adminSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"ops","roleId":"editor"}`); code != http.StatusOK {
+	if code, body := do(adminSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"ops"}`); code != http.StatusOK {
 		t.Fatalf("admin POST team: got %d %s, want 200", code, body)
 	}
 	if code, _ := do(adminSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"ops"}`); code != http.StatusConflict {
@@ -1076,12 +1076,12 @@ func TestTenantSettingsHTTP(t *testing.T) {
 		t.Errorf("delete team: got %d, want 200/204", code)
 	}
 
-	// Admin: member role PUT/DELETE.
-	if code, body := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"roleId":"editor"}`); code != http.StatusOK && code != http.StatusNoContent {
+	// Admin: optional-team invitation and removal.
+	if code, body := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"teams":["developers"]}`); code != http.StatusOK && code != http.StatusNoContent {
 		t.Fatalf("admin PUT member: got %d %s", code, body)
 	}
-	if code, _ := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"roleId":"bogus"}`); code != http.StatusBadRequest {
-		t.Errorf("invalid role: got %d, want 400", code)
+	if code, _ := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"teams":["ghost"]}`); code != http.StatusNotFound {
+		t.Errorf("invalid team: got %d, want 404", code)
 	}
 	if code, body := do(adminSrv, http.MethodGet, "/api/v1/tenants/acme/members", ""); code != http.StatusOK {
 		t.Fatalf("admin GET members: got %d %s", code, body)

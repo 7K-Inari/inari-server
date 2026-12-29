@@ -731,7 +731,7 @@ type putMemberInput struct {
 	Org     string `path:"org"`
 	Subject string `path:"subject"`
 	Body    struct {
-		Teams []string `json:"teams" doc:"Optional active teams to add without replacing existing memberships"`
+		Teams []string `json:"teams,omitempty" doc:"Optional active teams to add without replacing existing memberships"`
 	}
 }
 

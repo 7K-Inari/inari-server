@@ -124,16 +124,16 @@ func TestBuiltinRoleAccessMatrix(t *testing.T) {
 
 		// tenant.teams.manage: admin only (operator deliberately lacks it).
 		{"create team", http.MethodPost, "/api/v1/tenants/acme/teams",
-			`{"name":"probe","roleId":"viewer"}`, adminOnly(http.StatusOK, http.StatusCreated)},
+			`{"name":"probe"}`, adminOnly(http.StatusOK, http.StatusCreated)},
 		// Anchor-team delete is 409 for the allowed persona (default-team
 		// protection surfaces only after the PEP passes), 403 for the rest.
 		{"delete anchor team", http.MethodDelete, "/api/v1/tenants/acme/teams/viewers", "",
 			adminOnly(http.StatusConflict)},
 
-		// setMemberRole gates on tenant.rbac.manage (admin only); probe-user
+		// Invitation gates on tenant.members.manage (admin + operator); probe-user
 		// is registered in the fake IdP by newPersonaServer.
-		{"set member role", http.MethodPut, "/api/v1/tenants/acme/members/probe-user",
-			`{"roleId":"viewer"}`, adminOnly(http.StatusOK, http.StatusNoContent)},
+		{"invite member", http.MethodPut, "/api/v1/tenants/acme/members/probe-user",
+			`{"teams":["viewers"]}`, adminAndOperator(http.StatusOK, http.StatusNoContent)},
 		// removeOrgMember gates on tenant.members.manage (admin + operator).
 		// The ghost target exercises the PEP boundary only: for allowed
 		// personas the request passes the gate and fails (or idempotently

@@ -1,0 +1,29 @@
+package platformresources
+
+import (
+	"context"
+	"errors"
+
+	"github.com/7K-Inari/inari-server/internal/authn"
+	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
+	"github.com/7K-Inari/inari-server/internal/types"
+)
+
+// SemanticHandler applies typed organization decisions to tenant platform resources.
+type SemanticHandler struct {
+	svc        *Service
+	tenants    TenantResolver
+	authorizer authz.SemanticAuthorizer
+}
+
+func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer) (*SemanticHandler, error) {
+	if tenants == nil || authorizer == nil {
+		return nil, errors.New("platformresources: semantic handler dependencies are required")
+	}
+	return &SemanticHandler{svc: svc, tenants: tenants, authorizer: authorizer}, nil
+}
+
+func (h *SemanticHandler) authorize(ctx context.Context, slug string, action authz.Action) (*types.Organization, *authn.Identity, error) {
+	return orgauth.AuthorizeSemantic(ctx, h.tenants, h.authorizer, slug, action)
+}

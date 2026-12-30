@@ -217,6 +217,7 @@ func TestKillAndWaitRecoveryVictimDrainsCommandIO(t *testing.T) {
 	case <-writer.started:
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
+		release()
 		_ = cmd.Wait()
 		t.Fatal("command writer did not start")
 	}

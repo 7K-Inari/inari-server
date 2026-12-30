@@ -942,6 +942,9 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 	if pending {
 		return nil, ErrTeamDeletionPending
 	}
+	if err := s.assertTeamReactivationReady(ctx, s.db.Pool, org.ID, team.Name); err != nil {
+		return nil, err
+	}
 	// The Keycloak group is created first (idempotent by path); the DB tx
 	// then records the projection + audit + outbox atomically. The active
 	// tombstone check is repeated under the org lock. A completed intent for
@@ -958,6 +961,9 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 		}
 		err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 			if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+				return err
+			}
+			if err := s.assertTeamReactivationReady(ctx, tx, org.ID, team.Name); err != nil {
 				return err
 			}
 			pending, err := s.store.HasPendingGroupIntent(ctx, tx, team.KeycloakGroupPath)

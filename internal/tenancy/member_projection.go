@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,11 +36,20 @@ func (s *Store) ActiveTeamScope(ctx context.Context, q db.Querier, teamID string
 //
 // Group absence never implies organization removal. Rejoining through this path
 // can reactivate organization_members, but it never reactivates RoleBindings.
-func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, members []*types.User) error {
+func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, members []*types.User, reconciliation ...authz.TeamMembershipReconciliation) error {
+	if len(reconciliation) > 1 {
+		return errors.New("tenancy: multiple membership reconciliations supplied")
+	}
+	var apply, compensate func(context.Context) error
+	if len(reconciliation) == 1 {
+		if reconciliation[0].Apply == nil || reconciliation[0].Compensate == nil {
+			return errors.New("tenancy: incomplete membership reconciliation")
+		}
+		apply, compensate = reconciliation[0].Apply, reconciliation[0].Compensate
+	}
 	// Resolve only the lock scope from the stable ID, then take the same
-	// organization lock as invitation, removal, and retirement. The authoritative
-	// active-team read is repeated after the lock so a stale reconciler snapshot
-	// cannot recreate membership on a retired stable team.
+	// organization lock as invitation, removal, and retirement. The lock covers
+	// V1 Apply, a second active-state validation, and the pure DB projection.
 	orgID, _, err := s.store.ActiveTeamScope(ctx, s.db.Pool, ref.TeamID)
 	if err != nil {
 		return err
@@ -48,32 +58,82 @@ func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, m
 		if err := s.store.LockOrgForGuardrail(ctx, tx, orgID); err != nil {
 			return err
 		}
-		canonicalOrgID, groupPath, err := s.store.ActiveTeamScope(ctx, tx, ref.TeamID)
-		if err != nil {
+		validateScope := func() error {
+			canonicalOrgID, groupPath, err := s.store.ActiveTeamScope(ctx, tx, ref.TeamID)
+			if err != nil {
+				return err
+			}
+			if canonicalOrgID != orgID || (ref.OrgID != "" && ref.OrgID != canonicalOrgID) || (ref.GroupPath != "" && ref.GroupPath != groupPath) {
+				return fmt.Errorf("%w: team %s", ErrMembershipScopeConflict, ref.TeamID)
+			}
+			return nil
+		}
+		fail := func(failure error) error {
+			if compensate == nil {
+				return failure
+			}
+			compensateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			return errors.Join(failure, compensate(compensateCtx))
+		}
+		if err := validateScope(); err != nil {
 			return err
 		}
-		if canonicalOrgID != orgID || (ref.OrgID != "" && ref.OrgID != canonicalOrgID) || (ref.GroupPath != "" && ref.GroupPath != groupPath) {
-			return fmt.Errorf("%w: team %s", ErrMembershipScopeConflict, ref.TeamID)
+		if apply != nil {
+			if err := apply(ctx); err != nil {
+				return fail(err)
+			}
 		}
-		orgID = canonicalOrgID
+		if err := validateScope(); err != nil {
+			return fail(err)
+		}
 		keep := make([]string, 0, len(members))
 		for _, u := range members {
 			if u == nil || u.ID == "" {
 				continue
 			}
 			if err := s.store.UpsertUser(ctx, tx, u); err != nil {
-				return err
+				return fail(err)
 			}
 			if _, err := s.store.UpsertOrganizationMember(ctx, tx, orgID, u.ID); err != nil {
-				return err
+				return fail(err)
 			}
 			if _, err := s.store.AddTeamMembership(ctx, tx, orgID, ref.TeamID, u.ID); err != nil {
-				return err
+				return fail(err)
 			}
 			keep = append(keep, u.ID)
 		}
-		return s.store.RemoveStaleTeamMemberships(ctx, tx, orgID, ref.TeamID, keep)
+		if err := s.store.RemoveStaleTeamMemberships(ctx, tx, orgID, ref.TeamID, keep); err != nil {
+			return fail(err)
+		}
+		return nil
 	})
+}
+
+// assertTeamReactivationReady requires every V1 retirement for this stable
+// team ID to have completed its OpenFGA retraction. Missing and terminal failed
+// deliveries both fail closed; an unprovisioned delivery is still pending.
+func (s *Service) assertTeamReactivationReady(ctx context.Context, q db.Querier, orgID, teamName string) error {
+	var retiredTeamID string
+	err := q.QueryRow(ctx, `SELECT id FROM teams WHERE org_id=$1 AND name=$2 AND deleted_at IS NOT NULL`, orgID, teamName).Scan(&retiredTeamID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var pending bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM outbox o
+		LEFT JOIN outbox_deliveries d ON d.outbox_event_id=o.id AND d.handler_name='authz-tuple-writer'
+		WHERE o.org_id=$1 AND o.event_type='team.deleted' AND o.payload->>'teamId'=$2
+		  AND COALESCE(d.status,'pending')<>'delivered')`, orgID, retiredTeamID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		return ErrTeamDeletionPending
+	}
+	return nil
 }
 
 // RemoveStaleTeamMemberships deletes only current rows absent from Keycloak's

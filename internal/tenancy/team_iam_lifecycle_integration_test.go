@@ -61,6 +61,7 @@ func TestTeamRetirementIgnoresDeactivatedGrantAndPreservesClusterHistory(t *test
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", team.Name); err != nil {
 		t.Fatalf("deactivated grant blocked retirement: %v", err)
 	}
+	deliverTenancyAuthzOutbox(t, database)
 	if _, err := svc.CreatePureTeam(ctx, "user-1", "acme", team.Name); err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +215,7 @@ func TestDeleteTeamRejectsOnlyActiveIAMReferencesBeforeKeycloak(t *testing.T) {
 		t.Fatalf("role mapping on retired team error = %v, want ErrTeamNotFound", err)
 	}
 
+	deliverTenancyAuthzOutbox(t, database)
 	recreated, err := svc.CreatePureTeam(ctx, "user-1", "acme", team.Name)
 	if err != nil {
 		t.Fatalf("reactivate retired team: %v", err)

@@ -1523,6 +1523,9 @@ func (s *Service) applyWithOwnership(ctx context.Context, actor Actor, reviewed 
 		if result.Revision != current+1 {
 			return fmt.Errorf("%w: apply revision advanced from %d to %d", ErrConflict, current, result.Revision)
 		}
+		if err := s.revalidateAppliedPlan(ctx, tx, expected, resolver); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE iam_projection_status SET desired_policy_revision=$2,
 			desired_document_hash=$3,desired_selector_hash=$4,desired_publication_hash=$5,
 			state='pending',last_error='',updated_at=now() WHERE org_id=$1`, reviewed.OrgID,
@@ -1533,6 +1536,45 @@ func (s *Service) applyWithOwnership(ctx context.Context, actor Actor, reviewed 
 		return s.recordAppliedEvents(ctx, tx, actor, expected, outcome, idempotencyKey)
 	})
 	return outcome, err
+}
+
+func (s *Service) revalidateAppliedPlan(ctx context.Context, tx pgx.Tx, expected Plan, resolver *SQLResourceResolver) error {
+	snapshot, err := s.store.readOrganizationSnapshot(ctx, tx, expected.OrgID, nil)
+	if err != nil {
+		return err
+	}
+	actual, err := s.compiler.Compile(ctx, snapshot, resolver)
+	if err != nil {
+		return fmt.Errorf("iam revalidate applied plan: %w", err)
+	}
+	sourceGenerationHash, err := hashSourceGenerations(actual.SourceGenerations)
+	if err != nil {
+		return err
+	}
+	switch {
+	case sourceGenerationHash != expected.SourceGenerationHash && sameSourceGenerationKeys(expected.SourceGenerations, actual.SourceGenerations):
+		return ErrSourceGenerationChanged
+	case actual.SelectorHash != expected.SelectorHash || actual.ResourceHash != expected.ResourceHash:
+		return ErrResourceSelectionChanged
+	case sourceGenerationHash != expected.SourceGenerationHash:
+		return ErrResourceSelectionChanged
+	case actual.PublicationHash != expected.PublicationHash:
+		return ErrPublicationChanged
+	case actual.DocumentHash != expected.DocumentHash:
+		return ErrStalePlan
+	}
+	users, memberships, err := activeMembershipState(ctx, tx, expected.OrgID)
+	if err != nil {
+		return err
+	}
+	administrators, err := effectiveAdministrators(actual, users, memberships)
+	if err != nil {
+		return err
+	}
+	if len(administrators) == 0 {
+		return ErrLastEffectiveAdmin
+	}
+	return nil
 }
 
 func compareReviewedPlan(reviewed, expected Plan) error {
@@ -1708,6 +1750,17 @@ type applyEventPayload struct {
 	SourceGenerations    map[string]string   `json:"sourceGenerations,omitempty"`
 }
 
+func externalSourceGenerations(input map[string]string) map[string]string {
+	if len(input) == 0 {
+		return nil
+	}
+	output := make(map[string]string, len(input))
+	for key, value := range input {
+		output[strings.ReplaceAll(key, "\x00", "/")] = value
+	}
+	return output
+}
+
 func (s *Service) recordAppliedEvents(ctx context.Context, tx pgx.Tx, actor Actor, plan Plan, outcome ApplyOutcome, idempotencyKey string) error {
 	payload := applyEventPayload{
 		OrgID: plan.OrgID, Actor: actor.UserID, Source: actor.Source, PlanHash: plan.PlanHash,
@@ -1716,7 +1769,7 @@ func (s *Service) recordAppliedEvents(ctx context.Context, tx pgx.Tx, actor Acto
 		DocumentHash: plan.DocumentHash, SelectorHash: plan.SelectorHash,
 		SourceGenerationHash: plan.SourceGenerationHash, PublicationHash: plan.PublicationHash,
 		DocumentChanges: plan.DocumentChanges, DependencyImpact: plan.DependencyImpact,
-		PublicationChanges: plan.PublicationChanges, SourceGenerations: plan.SourceGenerations,
+		PublicationChanges: plan.PublicationChanges, SourceGenerations: externalSourceGenerations(plan.SourceGenerations),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

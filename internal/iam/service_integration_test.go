@@ -70,6 +70,69 @@ func serviceTestResourcePolicy(orgID, name, action string) ResourcePolicy {
 	}
 }
 
+func TestServiceApplyRevalidatesResolutionAfterStoreWrites(t *testing.T) {
+	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	actor := Actor{UserID: "user-a", Source: "integration"}
+	item := &types.CatalogItem{ID: "core/payments", Source: types.CatalogSourceCurated, SourceID: "core", Name: "payments", SourceGeneration: 1, SnapshotPresent: true}
+	if err := upsertCatalogItemFixture(ctx, fixture.database.Pool, item); err != nil {
+		t.Fatal(err)
+	}
+	request := PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{
+		Policies: []Policy{{
+			DocumentMeta: DocumentMeta{OrgID: orgID, Name: "write-race-catalog-read"},
+			Statements: []Statement{{
+				Sid: "Dynamic", Effect: EffectAllow, Actions: []string{"catalog.items.read"},
+				ResourceSelector: &ResourceSelector{ResourceType: "catalog_item", Source: "curated", SourceID: "core"},
+			}},
+		}},
+		Roles: []Role{{DocumentMeta: DocumentMeta{OrgID: orgID, Name: "write-race-reader"}, PolicyRefs: []string{"write-race-catalog-read"}}},
+		RoleBindings: []RoleBinding{{
+			DocumentMeta: DocumentMeta{OrgID: orgID, Name: "write-race-user-b"}, RoleRef: "write-race-reader", Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}},
+		}},
+	}}
+	plan, err := service.Plan(ctx, actor, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a discovery/source commit landing after the Store has resolved
+	// the Policy but before the application transaction can commit.
+	if _, err := fixture.database.Pool.Exec(ctx, `CREATE FUNCTION iam_test_mutate_generation() RETURNS trigger AS $$
+		BEGIN UPDATE catalog_items SET source_generation=2 WHERE id='core/payments'; RETURN NEW; END;
+		$$ LANGUAGE plpgsql`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `CREATE TRIGGER iam_test_mutate_generation
+		AFTER INSERT ON iam_policy_versions FOR EACH ROW EXECUTE FUNCTION iam_test_mutate_generation()`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Apply(ctx, actor, plan, "write-race-source-v2")
+	if !errors.Is(err, ErrSourceGenerationChanged) {
+		t.Fatalf("post-write resolution drift Apply error = %v, want ErrSourceGenerationChanged", err)
+	}
+	fixture.requireRevision(t, orgID, revision)
+	if _, err := fixture.store.GetPolicy(ctx, orgID, "write-race-catalog-read"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("post-write drift persisted Policy: %v", err)
+	}
+	var generation int64
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT source_generation FROM catalog_items WHERE id='core/payments'`).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	if generation != 1 {
+		t.Fatalf("rolled-back trigger left source generation %d, want 1", generation)
+	}
+	var audits, events int
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM audit_events WHERE org_id=$1),
+		(SELECT count(*) FROM outbox WHERE org_id=$1)`, orgID).Scan(&audits, &events); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 0 || events != 0 {
+		t.Fatalf("post-write drift left audit=%d outbox=%d rows", audits, events)
+	}
+}
+
 func TestServiceApplyEventFailureRollsBackEverything(t *testing.T) {
 	injected := errors.New("injected event failure")
 	for _, test := range []struct {
@@ -182,6 +245,21 @@ func TestServiceApplyRejectsSelectionAndSourceGenerationDrift(t *testing.T) {
 	}
 	if audits != 0 || events != 0 {
 		t.Fatalf("stale plans left audit=%d outbox=%d rows", audits, events)
+	}
+	plan, err = service.Plan(ctx, actor, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := service.Apply(ctx, actor, plan, "dynamic-source-v2-reviewed")
+	if err != nil {
+		t.Fatalf("fresh dynamic Plan/Apply with source-generation audit metadata: %v", err)
+	}
+	if outcome.Revision != revision+1 {
+		t.Fatalf("fresh dynamic Apply revision = %d, want %d", outcome.Revision, revision+1)
+	}
+	stored, err := fixture.store.GetPolicy(ctx, orgID, "dynamic-catalog-read")
+	if err != nil || stored.ResolutionHash == "" {
+		t.Fatalf("fresh dynamic stored Policy = %+v, %v", stored, err)
 	}
 }
 

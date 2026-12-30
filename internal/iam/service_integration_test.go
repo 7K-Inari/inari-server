@@ -68,6 +68,116 @@ func serviceTestResourcePolicy(orgID, name, action string) ResourcePolicy {
 	}
 }
 
+func TestServiceDocumentVersionsCloneAndDelete(t *testing.T) {
+	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	actor := Actor{UserID: "user-a", Source: "integration"}
+	policy := Policy{
+		DocumentMeta: DocumentMeta{OrgID: orgID, Name: "service-catalog-read"},
+		Statements:   []Statement{{Sid: "Read", Effect: EffectAllow, Actions: []string{"catalog.items.read"}, Resources: []string{NewWholeTypeIRN(orgID, "catalog_item")}}},
+	}
+	role := Role{DocumentMeta: DocumentMeta{OrgID: orgID, Name: "service-reader"}, PolicyRefs: []string{policy.Name}}
+	binding := RoleBinding{DocumentMeta: DocumentMeta{OrgID: orgID, Name: "service-user-b"}, RoleRef: role.Name, Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}}}
+	publication := serviceTestResourcePolicy(orgID, "service-publication", "catalog.items.publish")
+	plan, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{
+		Policies: []Policy{policy}, Roles: []Role{role}, RoleBindings: []RoleBinding{binding}, ResourcePolicies: []ResourcePolicy{publication},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := service.Apply(ctx, actor, plan, "document-lifecycle-create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := service.GetPolicy(ctx, actor, orgID, policy.Name)
+	if err != nil || detail.Policy.ActiveVersion != 1 || len(detail.Versions.Versions) != 1 || len(detail.Dependencies) != 1 {
+		t.Fatalf("Policy detail = %+v, %v", detail, err)
+	}
+	page, err := service.ListPolicies(ctx, actor, orgID, PageOptions{Limit: 200})
+	if err != nil || !pageContainsPolicy(page, policy.Name) {
+		t.Fatalf("Policy list did not contain %s: %+v, %v", policy.Name, page, err)
+	}
+
+	policy.Description = "version two"
+	updated, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &outcome.Revision, Bundle: Bundle{Policies: []Policy{policy}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err = service.Apply(ctx, actor, updated, "document-lifecycle-update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := service.ListPolicyVersions(ctx, actor, orgID, policy.Name, PageOptions{Limit: 1})
+	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].Version != 2 || versions.NextCursor == "" {
+		t.Fatalf("Policy version page = %+v, %v", versions, err)
+	}
+	oldVersion, err := service.GetPolicyVersion(ctx, actor, orgID, policy.Name, 1)
+	if err != nil || oldVersion.Policy.Description != "" || oldVersion.Metadata.Version != 1 {
+		t.Fatalf("immutable Policy v1 = %+v, %v", oldVersion, err)
+	}
+	newVersion, err := service.GetPolicyVersion(ctx, actor, orgID, policy.Name, 2)
+	if err != nil || newVersion.Policy.Description != "version two" {
+		t.Fatalf("immutable Policy v2 = %+v, %v", newVersion, err)
+	}
+
+	clonePolicyPlan, err := service.ClonePolicy(ctx, actor, orgID, policy.Name, "cloned-catalog-read", &outcome.Revision)
+	if err != nil || clonePolicyPlan.Bundle.Policies[0].Name != "cloned-catalog-read" {
+		t.Fatalf("ClonePolicy = %+v, %v", clonePolicyPlan, err)
+	}
+	outcome, err = service.Apply(ctx, actor, clonePolicyPlan, "document-lifecycle-clone-policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloneRolePlan, err := service.CloneRole(ctx, actor, orgID, role.Name, "cloned-reader", &outcome.Revision)
+	if err != nil || cloneRolePlan.Bundle.Roles[0].Name != "cloned-reader" {
+		t.Fatalf("CloneRole = %+v, %v", cloneRolePlan, err)
+	}
+	outcome, err = service.Apply(ctx, actor, cloneRolePlan, "document-lifecycle-clone-role")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &outcome.Revision, Deletes: []DocumentRef{{Kind: DocumentPolicy, Name: policy.Name}}}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("referenced Policy delete error = %v, want ErrConflict", err)
+	}
+	if _, err := service.DeleteDocument(ctx, actor, orgID, DocumentRef{Kind: DocumentResourcePolicy, Name: publication.Name}, outcome.Revision, "document-lifecycle-delete-publication"); err != nil {
+		t.Fatalf("DeleteDocument ResourcePolicy: %v", err)
+	}
+	outcome.Revision++
+	deletes := []DocumentRef{
+		{Kind: DocumentRoleBinding, Name: binding.Name}, {Kind: DocumentRole, Name: role.Name},
+		{Kind: DocumentRole, Name: "cloned-reader"}, {Kind: DocumentPolicy, Name: policy.Name},
+		{Kind: DocumentPolicy, Name: "cloned-catalog-read"},
+	}
+	deletion, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &outcome.Revision, Deletes: deletes})
+	if err != nil {
+		t.Fatalf("coordinated document deletion Plan: %v", err)
+	}
+	outcome, err = service.Apply(ctx, actor, deletion, "document-lifecycle-delete-all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.GetPolicy(ctx, actor, orgID, policy.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted Policy get error = %v, want ErrNotFound", err)
+	}
+	if _, err := service.GetPolicyVersion(ctx, actor, orgID, policy.Name, 1); err != nil {
+		t.Fatalf("deleted Policy immutable history was lost: %v", err)
+	}
+	status, err := service.Reconciliation(ctx, actor, orgID)
+	if err != nil || status.DesiredPolicyRevision != outcome.Revision || status.State != ProjectionPending {
+		t.Fatalf("Reconciliation = %+v, %v", status, err)
+	}
+}
+
+func pageContainsPolicy(page PolicyPage, name string) bool {
+	for _, policy := range page.Policies {
+		if policy.Policy.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func TestServiceDelegatedAuthoringAndCuratorBoundaries(t *testing.T) {
 	checker := principalActionChecker{
 		"user-a": {ActionIAMRead: true, ActionIAMApply: true, ActionCatalogResourceApply: true, ActionTemplateResourceApply: true},

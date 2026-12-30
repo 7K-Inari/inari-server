@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,85 @@ type ApplyOutcome struct {
 	ProjectionState ProjectionState `json:"projectionState"`
 }
 
+// PageOptions bounds stable name/version pagination.
+type PageOptions struct {
+	Limit int    `json:"limit,omitempty"`
+	After string `json:"after,omitempty"`
+}
+
+type PolicyPage struct {
+	Policies   []StoredPolicy `json:"policies"`
+	NextCursor string         `json:"nextCursor,omitempty"`
+}
+
+type RolePage struct {
+	Roles      []StoredRole `json:"roles"`
+	NextCursor string       `json:"nextCursor,omitempty"`
+}
+
+type RoleBindingPage struct {
+	RoleBindings []StoredRoleBinding `json:"roleBindings"`
+	NextCursor   string              `json:"nextCursor,omitempty"`
+}
+
+type ResourcePolicyPage struct {
+	ResourcePolicies []StoredResourcePolicy `json:"resourcePolicies"`
+	NextCursor       string                 `json:"nextCursor,omitempty"`
+}
+
+type VersionPage struct {
+	Versions   []VersionMetadata `json:"versions"`
+	NextCursor string            `json:"nextCursor,omitempty"`
+}
+
+type PolicyDetail struct {
+	Policy       StoredPolicy `json:"policy"`
+	Versions     VersionPage  `json:"versions"`
+	Dependencies []Dependency `json:"dependencies,omitempty"`
+}
+
+type RoleDetail struct {
+	Role         StoredRole   `json:"role"`
+	Versions     VersionPage  `json:"versions"`
+	Dependencies []Dependency `json:"dependencies,omitempty"`
+}
+
+type RoleBindingDetail struct {
+	Binding  StoredRoleBinding `json:"binding"`
+	Versions VersionPage       `json:"versions"`
+}
+
+type ResourcePolicyDetail struct {
+	Policy       StoredResourcePolicy  `json:"policy"`
+	Versions     VersionPage           `json:"versions"`
+	Publications []PublicationDecision `json:"publications,omitempty"`
+}
+
+type StoredPolicyVersion struct {
+	Policy   Policy          `json:"policy"`
+	Origin   Origin          `json:"origin"`
+	Metadata VersionMetadata `json:"metadata"`
+}
+
+type StoredRoleVersion struct {
+	Role     Role            `json:"role"`
+	Origin   Origin          `json:"origin"`
+	Metadata VersionMetadata `json:"metadata"`
+}
+
+type StoredRoleBindingVersion struct {
+	Binding  RoleBinding     `json:"binding"`
+	Origin   Origin          `json:"origin"`
+	Metadata VersionMetadata `json:"metadata"`
+}
+
+type StoredResourcePolicyVersion struct {
+	Policy    ResourcePolicy    `json:"policy"`
+	Origin    Origin            `json:"origin"`
+	Ownership ResourceOwnership `json:"ownership"`
+	Metadata  VersionMetadata   `json:"metadata"`
+}
+
 // Service coordinates reviewed IAM desired-state changes.
 type Service struct {
 	database     *db.DB
@@ -82,6 +162,672 @@ func NewService(database *db.DB, actions ActionChecker, curator PlatformCuratorC
 		database: database, store: NewStore(database), compiler: compiler,
 		actions: actions, curator: curator, audit: audit.NewStore(), appendOutbox: audit.AppendOutbox,
 	}, nil
+}
+
+func (s *Service) ListPolicies(ctx context.Context, actor Actor, orgID string, options PageOptions) (PolicyPage, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return PolicyPage{}, err
+	}
+	rows, next, err := listStoredDocuments(ctx, s.database.Pool, DocumentPolicy, orgID, options)
+	if err != nil {
+		return PolicyPage{}, err
+	}
+	page := PolicyPage{Policies: make([]StoredPolicy, 0, len(rows)), NextCursor: next}
+	for _, row := range rows {
+		var item StoredPolicy
+		if err := row.scanInto(&item.ID, &item.Policy, &item.Origin, &item.DefaultDefinitionVersion, &item.ActiveVersion, nil, &item.ContentHash, &item.ResolutionHash, &item.CreatedAt, &item.UpdatedAt, &item.DeletedAt); err != nil {
+			return PolicyPage{}, err
+		}
+		page.Policies = append(page.Policies, item)
+	}
+	return page, nil
+}
+
+func (s *Service) GetPolicy(ctx context.Context, actor Actor, orgID, name string) (PolicyDetail, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return PolicyDetail{}, err
+	}
+	stored, err := s.store.GetPolicy(ctx, orgID, name)
+	if err != nil {
+		return PolicyDetail{}, err
+	}
+	versions, err := listDocumentVersions(ctx, s.database.Pool, DocumentPolicy, orgID, name, PageOptions{Limit: 200})
+	if err != nil {
+		return PolicyDetail{}, err
+	}
+	compilation, err := s.compileCurrentOrganization(ctx, orgID)
+	if err != nil {
+		return PolicyDetail{}, err
+	}
+	return PolicyDetail{Policy: stored, Versions: versions, Dependencies: compilation.DependenciesForPolicy(name)}, nil
+}
+
+func (s *Service) ListPolicyVersions(ctx context.Context, actor Actor, orgID, name string, options PageOptions) (VersionPage, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return VersionPage{}, err
+	}
+	return listDocumentVersions(ctx, s.database.Pool, DocumentPolicy, orgID, name, options)
+}
+func (s *Service) GetPolicyVersion(ctx context.Context, actor Actor, orgID, name string, version int64) (StoredPolicyVersion, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return StoredPolicyVersion{}, err
+	}
+	row, err := getDocumentVersion(ctx, s.database.Pool, DocumentPolicy, orgID, name, version)
+	if err != nil {
+		return StoredPolicyVersion{}, err
+	}
+	var result StoredPolicyVersion
+	result.Origin, result.Metadata = row.origin, row.metadata
+	return result, json.Unmarshal(row.document, &result.Policy)
+}
+
+func (s *Service) ListRoles(ctx context.Context, actor Actor, orgID string, options PageOptions) (RolePage, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return RolePage{}, err
+	}
+	rows, next, err := listStoredDocuments(ctx, s.database.Pool, DocumentRole, orgID, options)
+	if err != nil {
+		return RolePage{}, err
+	}
+	page := RolePage{Roles: make([]StoredRole, 0, len(rows)), NextCursor: next}
+	for _, row := range rows {
+		var item StoredRole
+		if err := row.scanInto(&item.ID, &item.Role, &item.Origin, &item.DefaultDefinitionVersion, &item.ActiveVersion, nil, &item.ContentHash, nil, &item.CreatedAt, &item.UpdatedAt, &item.DeletedAt); err != nil {
+			return RolePage{}, err
+		}
+		page.Roles = append(page.Roles, item)
+	}
+	return page, nil
+}
+func (s *Service) GetRole(ctx context.Context, actor Actor, orgID, name string) (RoleDetail, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return RoleDetail{}, err
+	}
+	stored, err := s.store.GetRole(ctx, orgID, name)
+	if err != nil {
+		return RoleDetail{}, err
+	}
+	versions, err := listDocumentVersions(ctx, s.database.Pool, DocumentRole, orgID, name, PageOptions{Limit: 200})
+	if err != nil {
+		return RoleDetail{}, err
+	}
+	compilation, err := s.compileCurrentOrganization(ctx, orgID)
+	if err != nil {
+		return RoleDetail{}, err
+	}
+	dependencies := filterDependencies(compilation.Dependencies, func(dependency Dependency) bool { return dependency.Role == name })
+	return RoleDetail{Role: stored, Versions: versions, Dependencies: dependencies}, nil
+}
+func (s *Service) ListRoleVersions(ctx context.Context, actor Actor, orgID, name string, options PageOptions) (VersionPage, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return VersionPage{}, err
+	}
+	return listDocumentVersions(ctx, s.database.Pool, DocumentRole, orgID, name, options)
+}
+func (s *Service) GetRoleVersion(ctx context.Context, actor Actor, orgID, name string, version int64) (StoredRoleVersion, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return StoredRoleVersion{}, err
+	}
+	row, err := getDocumentVersion(ctx, s.database.Pool, DocumentRole, orgID, name, version)
+	if err != nil {
+		return StoredRoleVersion{}, err
+	}
+	var result StoredRoleVersion
+	result.Origin, result.Metadata = row.origin, row.metadata
+	return result, json.Unmarshal(row.document, &result.Role)
+}
+
+func (s *Service) ListRoleBindings(ctx context.Context, actor Actor, orgID string, options PageOptions) (RoleBindingPage, error) {
+	reader, err := s.bindingReadScope(ctx, actor, orgID)
+	if err != nil {
+		return RoleBindingPage{}, err
+	}
+	rows, next, err := listStoredRoleBindings(ctx, s.database.Pool, orgID, actor.UserID, reader, options)
+	if err != nil {
+		return RoleBindingPage{}, err
+	}
+	page := RoleBindingPage{RoleBindings: make([]StoredRoleBinding, 0, len(rows)), NextCursor: next}
+	for _, row := range rows {
+		var item StoredRoleBinding
+		if err := row.scanInto(&item.ID, &item.Binding, &item.Origin, &item.DefaultDefinitionVersion, &item.ActiveVersion, &item.Active, &item.ContentHash, nil, &item.CreatedAt, &item.UpdatedAt, &item.DeletedAt); err != nil {
+			return RoleBindingPage{}, err
+		}
+		page.RoleBindings = append(page.RoleBindings, item)
+	}
+	return page, nil
+}
+func (s *Service) GetRoleBinding(ctx context.Context, actor Actor, orgID, name string) (RoleBindingDetail, error) {
+	reader, err := s.bindingReadScope(ctx, actor, orgID)
+	if err != nil {
+		return RoleBindingDetail{}, err
+	}
+	stored, err := s.store.GetRoleBinding(ctx, orgID, name)
+	if err != nil {
+		return RoleBindingDetail{}, err
+	}
+	if !reader {
+		visible, err := bindingVisibleToUser(ctx, s.database.Pool, stored, actor.UserID)
+		if err != nil {
+			return RoleBindingDetail{}, err
+		}
+		if !visible || !stored.Active {
+			return RoleBindingDetail{}, ErrNotFound
+		}
+	}
+	if !reader {
+		return RoleBindingDetail{Binding: stored, Versions: VersionPage{Versions: []VersionMetadata{}}}, nil
+	}
+	versions, err := listDocumentVersions(ctx, s.database.Pool, DocumentRoleBinding, orgID, name, PageOptions{Limit: 200})
+	if err != nil {
+		return RoleBindingDetail{}, err
+	}
+	return RoleBindingDetail{Binding: stored, Versions: versions}, nil
+}
+func (s *Service) ListRoleBindingVersions(ctx context.Context, actor Actor, orgID, name string, options PageOptions) (VersionPage, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return VersionPage{}, err
+	}
+	return listDocumentVersions(ctx, s.database.Pool, DocumentRoleBinding, orgID, name, options)
+}
+func (s *Service) GetRoleBindingVersion(ctx context.Context, actor Actor, orgID, name string, version int64) (StoredRoleBindingVersion, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return StoredRoleBindingVersion{}, err
+	}
+	row, err := getDocumentVersion(ctx, s.database.Pool, DocumentRoleBinding, orgID, name, version)
+	if err != nil {
+		return StoredRoleBindingVersion{}, err
+	}
+	var result StoredRoleBindingVersion
+	result.Origin, result.Metadata = row.origin, row.metadata
+	return result, json.Unmarshal(row.document, &result.Binding)
+}
+
+func (s *Service) ListResourcePolicies(ctx context.Context, actor Actor, orgID string, options PageOptions) (ResourcePolicyPage, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return ResourcePolicyPage{}, err
+	}
+	rows, next, err := listStoredDocuments(ctx, s.database.Pool, DocumentResourcePolicy, orgID, options)
+	if err != nil {
+		return ResourcePolicyPage{}, err
+	}
+	page := ResourcePolicyPage{ResourcePolicies: make([]StoredResourcePolicy, 0, len(rows)), NextCursor: next}
+	for _, row := range rows {
+		var item StoredResourcePolicy
+		if err := row.scanInto(&item.ID, &item.Policy, &item.Origin, &item.DefaultDefinitionVersion, &item.ActiveVersion, nil, &item.ContentHash, &item.ResolutionHash, &item.CreatedAt, &item.UpdatedAt, &item.DeletedAt); err != nil {
+			return ResourcePolicyPage{}, err
+		}
+		item.Ownership = ResourceOwnership(row.ownership)
+		page.ResourcePolicies = append(page.ResourcePolicies, item)
+	}
+	return page, nil
+}
+func (s *Service) GetResourcePolicy(ctx context.Context, actor Actor, orgID, name string) (ResourcePolicyDetail, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return ResourcePolicyDetail{}, err
+	}
+	stored, err := s.store.GetResourcePolicy(ctx, orgID, name)
+	if err != nil {
+		return ResourcePolicyDetail{}, err
+	}
+	versions, err := listDocumentVersions(ctx, s.database.Pool, DocumentResourcePolicy, orgID, name, PageOptions{Limit: 200})
+	if err != nil {
+		return ResourcePolicyDetail{}, err
+	}
+	compilation, err := s.compileCurrentOrganization(ctx, orgID)
+	if err != nil {
+		return ResourcePolicyDetail{}, err
+	}
+	var publications []PublicationDecision
+	for _, decision := range compilation.Publications {
+		if publicationDecisionReferences(decision, name) {
+			publications = append(publications, decision)
+		}
+	}
+	return ResourcePolicyDetail{Policy: stored, Versions: versions, Publications: publications}, nil
+}
+func (s *Service) ListResourcePolicyVersions(ctx context.Context, actor Actor, orgID, name string, options PageOptions) (VersionPage, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return VersionPage{}, err
+	}
+	return listDocumentVersions(ctx, s.database.Pool, DocumentResourcePolicy, orgID, name, options)
+}
+func (s *Service) GetResourcePolicyVersion(ctx context.Context, actor Actor, orgID, name string, version int64) (StoredResourcePolicyVersion, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return StoredResourcePolicyVersion{}, err
+	}
+	row, err := getDocumentVersion(ctx, s.database.Pool, DocumentResourcePolicy, orgID, name, version)
+	if err != nil {
+		return StoredResourcePolicyVersion{}, err
+	}
+	var result StoredResourcePolicyVersion
+	result.Origin, result.Ownership, result.Metadata = row.origin, row.ownership, row.metadata
+	return result, json.Unmarshal(row.document, &result.Policy)
+}
+
+func (s *Service) ClonePolicy(ctx context.Context, actor Actor, orgID, source, name string, expectedRevision *int64) (Plan, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return Plan{}, err
+	}
+	stored, err := s.store.GetPolicy(ctx, orgID, source)
+	if err != nil {
+		return Plan{}, err
+	}
+	document := stored.Policy
+	document.Name = name
+	return s.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: expectedRevision, Bundle: Bundle{Policies: []Policy{document}}})
+}
+func (s *Service) CloneRole(ctx context.Context, actor Actor, orgID, source, name string, expectedRevision *int64) (Plan, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return Plan{}, err
+	}
+	stored, err := s.store.GetRole(ctx, orgID, source)
+	if err != nil {
+		return Plan{}, err
+	}
+	document := stored.Role
+	document.Name = name
+	return s.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: expectedRevision, Bundle: Bundle{Roles: []Role{document}}})
+}
+func (s *Service) DeleteDocument(ctx context.Context, actor Actor, orgID string, ref DocumentRef, expectedRevision int64, idempotencyKey string) (ApplyOutcome, error) {
+	plan, err := s.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &expectedRevision, Deletes: []DocumentRef{ref}})
+	if err != nil {
+		return ApplyOutcome{}, err
+	}
+	return s.Apply(ctx, actor, plan, idempotencyKey)
+}
+func (s *Service) Reconciliation(ctx context.Context, actor Actor, orgID string) (ProjectionStatus, error) {
+	if err := s.authorizeReader(ctx, s.database.Pool, actor, orgID); err != nil {
+		return ProjectionStatus{}, err
+	}
+	return s.store.GetProjectionStatus(ctx, orgID)
+}
+
+func (s *Service) authorizeReader(ctx context.Context, q db.Querier, actor Actor, orgID string) error {
+	if err := validateActor(actor); err != nil {
+		return err
+	}
+	active, err := activeOrganizationMember(ctx, q, orgID, actor.UserID)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return fmt.Errorf("%w: actor is not an active organization member", ErrPermissionDenied)
+	}
+	return s.checkAction(ctx, actor, orgID, ActionIAMRead)
+}
+
+func activeOrganizationMember(ctx context.Context, q db.Querier, orgID, userID string) (bool, error) {
+	var active bool
+	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organization_members WHERE org_id=$1 AND user_id=$2 AND removed_at IS NULL)`, orgID, userID).Scan(&active)
+	return active, err
+}
+
+func (s *Service) bindingReadScope(ctx context.Context, actor Actor, orgID string) (bool, error) {
+	if err := validateActor(actor); err != nil {
+		return false, err
+	}
+	active, err := activeOrganizationMember(ctx, s.database.Pool, orgID, actor.UserID)
+	if err != nil {
+		return false, err
+	}
+	if !active {
+		return false, fmt.Errorf("%w: actor is not an active organization member", ErrPermissionDenied)
+	}
+	reader, err := s.actionAllowed(ctx, actor, orgID, ActionIAMRead)
+	if err != nil {
+		return false, err
+	}
+	if reader {
+		return true, nil
+	}
+	self, err := s.actionAllowed(ctx, actor, orgID, ActionIAMSelfRead)
+	if err != nil {
+		return false, err
+	}
+	if !self {
+		return false, fmt.Errorf("%w: %s or %s", ErrPermissionDenied, ActionIAMRead, ActionIAMSelfRead)
+	}
+	return false, nil
+}
+
+func bindingVisibleToUser(ctx context.Context, q db.Querier, stored StoredRoleBinding, userID string) (bool, error) {
+	for _, subject := range stored.Binding.Subjects {
+		switch subject.Kind {
+		case SubjectUser:
+			if subject.Name == userID {
+				return true, nil
+			}
+		case SubjectTeam:
+			var visible bool
+			if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams t
+				JOIN team_memberships tm ON tm.org_id=t.org_id AND tm.team_id=t.id
+				WHERE t.org_id=$1 AND t.name=$2 AND t.deleted_at IS NULL AND tm.user_id=$3)`, stored.Binding.OrgID, subject.Name, userID).Scan(&visible); err != nil {
+				return false, err
+			}
+			if visible {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (s *Service) compileCurrentOrganization(ctx context.Context, orgID string) (Compilation, error) {
+	tx, err := s.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Compilation{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	snapshot, err := s.store.readOrganizationSnapshot(ctx, tx, orgID, nil)
+	if err != nil {
+		return Compilation{}, err
+	}
+	resolver, err := NewSQLResourceResolver(tx, DefaultResolverLimits())
+	if err != nil {
+		return Compilation{}, err
+	}
+	compilation, err := s.compiler.Compile(ctx, snapshot, resolver)
+	if err != nil {
+		return Compilation{}, err
+	}
+	return compilation, tx.Commit(ctx)
+}
+
+func publicationDecisionReferences(decision PublicationDecision, name string) bool {
+	for _, layer := range []PublicationLayerDecision{decision.Organization, decision.Platform} {
+		for _, provenance := range append(append([]PublicationProvenance(nil), layer.Allows...), layer.Denies...) {
+			if provenance.ResourcePolicy == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizedPage(options PageOptions) (int, string, error) {
+	limit := options.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > 200 {
+		return 0, "", &ValidationError{Field: "limit", Code: "invalid_limit", Message: "page limit must be between 1 and 200"}
+	}
+	if options.After != "" && !validDocumentName(options.After) {
+		return 0, "", &ValidationError{Field: "after", Code: "invalid_cursor", Message: "name cursor is invalid"}
+	}
+	return limit, options.After, nil
+}
+
+type documentReadSpec struct {
+	headTable    string
+	versionTable string
+	idColumn     string
+	selectHead   string
+	metadata     string
+}
+
+func readSpec(kind DocumentKind) (documentReadSpec, error) {
+	switch kind {
+	case DocumentPolicy:
+		return documentReadSpec{
+			headTable: "iam_policies", versionTable: "iam_policy_versions", idColumn: "policy_id",
+			selectHead: `SELECT h.id,v.document,h.origin,COALESCE(h.default_definition_version,0),h.active_version,true,v.content_hash,v.resolution_hash,'',h.created_at,h.updated_at,h.deleted_at FROM iam_policies h JOIN iam_policy_versions v ON v.org_id=h.org_id AND v.policy_id=h.id AND v.version=h.active_version WHERE h.org_id=$1 AND h.deleted_at IS NULL`,
+			metadata:   `v.content_hash,v.resolution_hash,v.source_generations`,
+		}, nil
+	case DocumentRole:
+		return documentReadSpec{
+			headTable: "iam_roles", versionTable: "iam_role_versions", idColumn: "role_id",
+			selectHead: `SELECT h.id,v.document,h.origin,COALESCE(h.default_definition_version,0),h.active_version,true,v.content_hash,'','',h.created_at,h.updated_at,h.deleted_at FROM iam_roles h JOIN iam_role_versions v ON v.org_id=h.org_id AND v.role_id=h.id AND v.version=h.active_version WHERE h.org_id=$1 AND h.deleted_at IS NULL`,
+			metadata:   `v.content_hash,'','{}'::jsonb`,
+		}, nil
+	case DocumentRoleBinding:
+		return documentReadSpec{
+			headTable: "iam_role_bindings", versionTable: "iam_role_binding_versions", idColumn: "binding_id",
+			selectHead: `SELECT h.id,v.document,h.origin,COALESCE(h.default_definition_version,0),h.active_version,h.active,v.content_hash,'','',h.created_at,h.updated_at,h.deleted_at FROM iam_role_bindings h JOIN iam_role_binding_versions v ON v.org_id=h.org_id AND v.binding_id=h.id AND v.version=h.active_version WHERE h.org_id=$1 AND h.deleted_at IS NULL`,
+			metadata:   `v.content_hash,'','{}'::jsonb`,
+		}, nil
+	case DocumentResourcePolicy:
+		return documentReadSpec{
+			headTable: "iam_resource_policies", versionTable: "iam_resource_policy_versions", idColumn: "resource_policy_id",
+			selectHead: `SELECT h.id,v.document,h.origin,COALESCE(h.default_definition_version,0),h.active_version,true,v.content_hash,v.resolution_hash,h.ownership,h.created_at,h.updated_at,h.deleted_at FROM iam_resource_policies h JOIN iam_resource_policy_versions v ON v.org_id=h.org_id AND v.resource_policy_id=h.id AND v.version=h.active_version WHERE h.org_id=$1 AND h.deleted_at IS NULL`,
+			metadata:   `v.content_hash,v.resolution_hash,v.source_generations`,
+		}, nil
+	default:
+		return documentReadSpec{}, validateDocumentRef(DocumentRef{Kind: kind, Name: "invalid"})
+	}
+}
+
+type storedDocumentRow struct {
+	id, document, origin, ownership, contentHash, resolutionHash string
+	defaultVersion, activeVersion                                int64
+	active                                                       bool
+	createdAt, updatedAt                                         time.Time
+	deletedAt                                                    *time.Time
+}
+
+func scanStoredDocument(row rowScanner) (storedDocumentRow, error) {
+	var result storedDocumentRow
+	err := row.Scan(&result.id, &result.document, &result.origin, &result.defaultVersion, &result.activeVersion, &result.active,
+		&result.contentHash, &result.resolutionHash, &result.ownership, &result.createdAt, &result.updatedAt, &result.deletedAt)
+	return result, err
+}
+
+func (r storedDocumentRow) scanInto(id *string, document any, origin *Origin, defaultVersion *int64, activeVersion *int64, active *bool, contentHash, resolutionHash *string, createdAt, updatedAt *time.Time, deletedAt **time.Time) error {
+	*id, *origin, *defaultVersion, *activeVersion, *contentHash = r.id, Origin(r.origin), r.defaultVersion, r.activeVersion, r.contentHash
+	*createdAt, *updatedAt, *deletedAt = r.createdAt, r.updatedAt, r.deletedAt
+	if active != nil {
+		*active = r.active
+	}
+	if resolutionHash != nil {
+		*resolutionHash = r.resolutionHash
+	}
+	return json.Unmarshal([]byte(r.document), document)
+}
+
+func listStoredDocuments(ctx context.Context, q db.Querier, kind DocumentKind, orgID string, options PageOptions) ([]storedDocumentRow, string, error) {
+	spec, err := readSpec(kind)
+	if err != nil {
+		return nil, "", err
+	}
+	limit, after, err := normalizedPage(options)
+	if err != nil {
+		return nil, "", err
+	}
+	rows, err := q.Query(ctx, spec.selectHead+` AND h.name>$2 ORDER BY h.name LIMIT $3`, orgID, after, limit+1)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	return collectDocumentRows(rows, limit)
+}
+
+func listStoredRoleBindings(ctx context.Context, q db.Querier, orgID, userID string, reader bool, options PageOptions) ([]storedDocumentRow, string, error) {
+	if reader {
+		return listStoredDocuments(ctx, q, DocumentRoleBinding, orgID, options)
+	}
+	spec, _ := readSpec(DocumentRoleBinding)
+	limit, after, err := normalizedPage(options)
+	if err != nil {
+		return nil, "", err
+	}
+	filter := ` AND h.active AND h.name>$2 AND (
+		EXISTS(SELECT 1 FROM iam_role_binding_version_users u WHERE u.org_id=h.org_id AND u.binding_id=h.id AND u.binding_version=h.active_version AND u.user_id=$3)
+		OR EXISTS(SELECT 1 FROM iam_role_binding_version_teams v
+			JOIN team_memberships tm ON tm.org_id=v.org_id AND tm.team_id=v.team_id AND tm.user_id=$3
+			JOIN teams t ON t.org_id=v.org_id AND t.id=v.team_id AND t.deleted_at IS NULL
+			WHERE v.org_id=h.org_id AND v.binding_id=h.id AND v.binding_version=h.active_version)
+	) ORDER BY h.name LIMIT $4`
+	rows, err := q.Query(ctx, spec.selectHead+filter, orgID, after, userID, limit+1)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	return collectDocumentRows(rows, limit)
+}
+
+func collectDocumentRows(rows pgx.Rows, limit int) ([]storedDocumentRow, string, error) {
+	items := make([]storedDocumentRow, 0, limit+1)
+	for rows.Next() {
+		item, err := scanStoredDocument(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(items) > limit {
+		items = items[:limit]
+		last, err := documentNameFromRow(items[len(items)-1])
+		if err != nil {
+			return nil, "", err
+		}
+		next = last
+	}
+	return items, next, nil
+}
+
+func documentNameFromRow(row storedDocumentRow) (string, error) {
+	var meta DocumentMeta
+	if err := json.Unmarshal([]byte(row.document), &meta); err != nil {
+		return "", err
+	}
+	return meta.Name, nil
+}
+
+type documentVersionRow struct {
+	document  []byte
+	origin    Origin
+	ownership ResourceOwnership
+	metadata  VersionMetadata
+}
+
+func listDocumentVersions(ctx context.Context, q db.Querier, kind DocumentKind, orgID, name string, options PageOptions) (VersionPage, error) {
+	spec, err := readSpec(kind)
+	if err != nil {
+		return VersionPage{}, err
+	}
+	limit := options.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > 200 {
+		return VersionPage{}, &ValidationError{Field: "limit", Code: "invalid_limit", Message: "page limit must be between 1 and 200"}
+	}
+	after := options.After
+	var headID string
+	if err := q.QueryRow(ctx, `SELECT id FROM `+spec.headTable+` WHERE org_id=$1 AND name=$2`, orgID, name).Scan(&headID); errors.Is(err, pgx.ErrNoRows) {
+		return VersionPage{}, ErrNotFound
+	} else if err != nil {
+		return VersionPage{}, err
+	}
+	afterVersion := int64(1<<63 - 1)
+	if after != "" {
+		parsed, err := strconv.ParseInt(after, 10, 64)
+		if err != nil || parsed <= 0 {
+			return VersionPage{}, &ValidationError{Field: "after", Code: "invalid_cursor", Message: "version cursor must be a positive integer"}
+		}
+		afterVersion = parsed
+	}
+	query := `SELECT v.version,` + spec.metadata + `,v.actor,v.source,v.raw_format,v.created_at FROM ` + spec.versionTable + ` v
+		WHERE v.org_id=$1 AND v.` + spec.idColumn + `=$2 AND v.version<$3 ORDER BY v.version DESC LIMIT $4`
+	rows, err := q.Query(ctx, query, orgID, headID, afterVersion, limit+1)
+	if err != nil {
+		return VersionPage{}, err
+	}
+	defer rows.Close()
+	versions := make([]VersionMetadata, 0, limit+1)
+	for rows.Next() {
+		metadata, err := scanVersionMetadata(rows)
+		if err != nil {
+			return VersionPage{}, err
+		}
+		versions = append(versions, metadata)
+	}
+	if err := rows.Err(); err != nil {
+		return VersionPage{}, err
+	}
+	page := VersionPage{Versions: versions}
+	if len(versions) > limit {
+		page.Versions = versions[:limit]
+		page.NextCursor = strconv.FormatInt(page.Versions[len(page.Versions)-1].Version, 10)
+	}
+	return page, nil
+}
+
+func getDocumentVersion(ctx context.Context, q db.Querier, kind DocumentKind, orgID, name string, version int64) (documentVersionRow, error) {
+	if version <= 0 {
+		return documentVersionRow{}, &ValidationError{Field: "version", Code: "invalid_version", Message: "version must be positive"}
+	}
+	spec, err := readSpec(kind)
+	if err != nil {
+		return documentVersionRow{}, err
+	}
+	var result documentVersionRow
+	var headID, origin, ownership string
+	if err := q.QueryRow(ctx, `SELECT id,origin FROM `+spec.headTable+` WHERE org_id=$1 AND name=$2`, orgID, name).Scan(&headID, &origin); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return documentVersionRow{}, ErrNotFound
+		}
+		return documentVersionRow{}, err
+	}
+	result.origin = Origin(origin)
+	if kind == DocumentResourcePolicy {
+		if err := q.QueryRow(ctx, `SELECT ownership FROM iam_resource_policies WHERE org_id=$1 AND id=$2`, orgID, headID).Scan(&ownership); err != nil {
+			return documentVersionRow{}, err
+		}
+		result.ownership = ResourceOwnership(ownership)
+	}
+	query := `SELECT v.document,v.version,` + spec.metadata + `,v.actor,v.source,v.raw_format,v.created_at FROM ` + spec.versionTable + ` v
+		WHERE v.org_id=$1 AND v.` + spec.idColumn + `=$2 AND v.version=$3`
+	rows, err := q.Query(ctx, query, orgID, headID, version)
+	if err != nil {
+		return documentVersionRow{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return documentVersionRow{}, err
+		}
+		return documentVersionRow{}, ErrNotFound
+	}
+	var document []byte
+	generations := &versionSourceGenerations{metadata: &result.metadata}
+	if err := rows.Scan(&document, &result.metadata.Version, &result.metadata.ContentHash, &result.metadata.ResolutionHash, generations, &result.metadata.Actor, &result.metadata.Source, &result.metadata.RawFormat, &result.metadata.CreatedAt); err != nil {
+		return documentVersionRow{}, err
+	}
+	result.document = document
+	return result, nil
+}
+
+type versionSourceGenerations struct {
+	raw      []byte
+	metadata *VersionMetadata
+}
+
+func (s *versionSourceGenerations) Scan(value any) error {
+	if value == nil {
+		s.metadata.SourceGenerations = nil
+		return nil
+	}
+	switch typed := value.(type) {
+	case []byte:
+		s.raw = append([]byte(nil), typed...)
+	case string:
+		s.raw = []byte(typed)
+	default:
+		return fmt.Errorf("iam source generations have type %T", value)
+	}
+	return json.Unmarshal(s.raw, &s.metadata.SourceGenerations)
+}
+
+func scanVersionMetadata(row rowScanner) (VersionMetadata, error) {
+	var metadata VersionMetadata
+	generations := &versionSourceGenerations{metadata: &metadata}
+	err := row.Scan(&metadata.Version, &metadata.ContentHash, &metadata.ResolutionHash, generations, &metadata.Actor, &metadata.Source, &metadata.RawFormat, &metadata.CreatedAt)
+	return metadata, err
 }
 
 // Plan validates and compiles one non-mutating organization-owned review.
@@ -344,7 +1090,26 @@ func (s *Service) applyWithOwnership(ctx context.Context, actor Actor, reviewed 
 				return err
 			}
 		}
-		for _, ref := range expected.Deletes {
+		deletes := append([]DocumentRef(nil), expected.Deletes...)
+		sort.Slice(deletes, func(i, j int) bool {
+			rank := func(kind DocumentKind) int {
+				switch kind {
+				case DocumentRoleBinding:
+					return 0
+				case DocumentRole:
+					return 1
+				case DocumentPolicy:
+					return 2
+				default:
+					return 3
+				}
+			}
+			if rank(deletes[i].Kind) != rank(deletes[j].Kind) {
+				return rank(deletes[i].Kind) < rank(deletes[j].Kind)
+			}
+			return deletes[i].Name < deletes[j].Name
+		})
+		for _, ref := range deletes {
 			if err := deletePlannedDocument(ctx, tx, reviewed.OrgID, ref, ownership); err != nil {
 				return err
 			}
@@ -485,17 +1250,25 @@ func validateActor(actor Actor) error {
 	return nil
 }
 
-func (s *Service) checkAction(ctx context.Context, actor Actor, orgID string, action authz.Action) error {
+func (s *Service) actionAllowed(ctx context.Context, actor Actor, orgID string, action authz.Action) (bool, error) {
 	token, err := organizationToken(orgID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	allowed, err := s.actions.Check(ctx, authz.CheckRequest{
 		OrgID: authz.OrgID(orgID), Subject: authz.Subject{OrgID: authz.OrgID(orgID), UserID: actor.UserID},
 		Action: action, Resource: authz.ResourceRef{OrgID: authz.OrgID(orgID), Kind: "organization", ID: token},
 	})
 	if err != nil {
-		return fmt.Errorf("iam authorize %s: %w", action, err)
+		return false, fmt.Errorf("iam authorize %s: %w", action, err)
+	}
+	return allowed, nil
+}
+
+func (s *Service) checkAction(ctx context.Context, actor Actor, orgID string, action authz.Action) error {
+	allowed, err := s.actionAllowed(ctx, actor, orgID, action)
+	if err != nil {
+		return err
 	}
 	if !allowed {
 		return fmt.Errorf("%w: %s", ErrPermissionDenied, action)

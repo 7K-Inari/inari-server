@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -103,8 +104,7 @@ func TestEventRecoveryProcessLossCommittedChangeEvidence(t *testing.T) {
 	childExited := false
 	defer func() {
 		if !childExited && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
+			killAndWaitRecoveryVictim(cmd)
 		}
 		if t.Failed() {
 			t.Logf("owned helper output: %s", logs.String())
@@ -116,7 +116,7 @@ func TestEventRecoveryProcessLossCommittedChangeEvidence(t *testing.T) {
 		t.Fatalf("victim marker = %+v", marker)
 	}
 	assertRecoveryParentEffect(t, ctx, fga, "cluster:target", 1)
-	assertRecoveryDelivery(t, ctx, database, targetID, "claimed", 1)
+	assertRecoveryDelivery(t, ctx, database, targetID, "claimed", 1, nil)
 	// Hold the live victim past lease/3 so at least one canonical Renew commits
 	// before process loss. CDC retains the complete renewal history.
 	time.Sleep(700 * time.Millisecond)
@@ -134,7 +134,7 @@ func TestEventRecoveryProcessLossCommittedChangeEvidence(t *testing.T) {
 		t.Fatalf("victim process state = %+v, want SIGKILL", cmd.ProcessState)
 	}
 	assertRecoveryParentEffect(t, ctx, fga, "cluster:target", 1)
-	assertRecoveryDelivery(t, ctx, database, targetID, "claimed", 1)
+	assertRecoveryDelivery(t, ctx, database, targetID, "claimed", 1, nil)
 
 	if err := capture.ReadCommitted(ctx); err != nil {
 		t.Fatal(err)
@@ -179,12 +179,97 @@ func TestEventRecoveryProcessLossCommittedChangeEvidence(t *testing.T) {
 		if id == targetID {
 			wantAttempts = 2
 		}
-		assertRecoveryDelivery(t, ctx, database, id, "delivered", wantAttempts)
+		assertRecoveryDelivery(t, ctx, database, id, "delivered", wantAttempts, capture.Transitions)
 		clusterID := fmt.Sprintf("cluster:backlog-%03d", id-2)
 		if id == targetID {
 			clusterID = "cluster:target"
 		}
 		assertRecoveryParentEffect(t, ctx, fga, clusterID, 1)
+	}
+}
+
+type blockingRecoveryWriter struct {
+	started  chan struct{}
+	release  chan struct{}
+	startOne sync.Once
+}
+
+func (w *blockingRecoveryWriter) Write(p []byte) (int, error) {
+	w.startOne.Do(func() { close(w.started) })
+	<-w.release
+	return len(p), nil
+}
+
+func TestKillAndWaitRecoveryVictimDrainsCommandIO(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("owned-child SIGKILL proof requires Linux")
+	}
+	writer := &blockingRecoveryWriter{started: make(chan struct{}), release: make(chan struct{})}
+	var releaseOne sync.Once
+	release := func() { releaseOne.Do(func() { close(writer.release) }) }
+	defer release()
+	cmd := exec.Command("sh", "-c", "printf victim-log")
+	cmd.Stdout = writer
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writer.started:
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal("command writer did not start")
+	}
+	done := make(chan struct{})
+	go func() {
+		killAndWaitRecoveryVictim(cmd)
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("victim cleanup returned before command I/O was drained")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("victim cleanup did not finish after command I/O was released")
+	}
+}
+
+func killAndWaitRecoveryVictim(cmd *exec.Cmd) {
+	_ = cmd.Process.Kill()
+	// Cmd.Wait also joins the stdout/stderr copy goroutines before logs are read.
+	_ = cmd.Wait()
+}
+
+func TestWaitForVictimMarkerRetriesIncompleteJSON(t *testing.T) {
+	want := eventRecoveryVictimMarker{
+		EventID:        42,
+		ClaimToken:     "claim-token",
+		Attempts:       1,
+		LeaseExpiresAt: time.Date(2026, 12, 30, 4, 0, 0, 0, time.UTC),
+	}
+	complete, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	reads := 0
+	got := waitForVictimMarkerRead(t, ctx, func() ([]byte, error) {
+		reads++
+		if reads == 1 {
+			return complete[:len(complete)-1], nil
+		}
+		return complete, nil
+	})
+	if reads != 2 {
+		t.Fatalf("marker reads = %d, want 2", reads)
+	}
+	if got.EventID != want.EventID || got.ClaimToken != want.ClaimToken || got.Attempts != want.Attempts || !got.LeaseExpiresAt.Equal(want.LeaseExpiresAt) {
+		t.Fatalf("marker = %+v, want %+v", got, want)
 	}
 }
 
@@ -204,17 +289,22 @@ func appendRecoveryClusterEvent(t *testing.T, ctx context.Context, database *db.
 
 func waitForVictimMarker(t *testing.T, ctx context.Context, path string) eventRecoveryVictimMarker {
 	t.Helper()
+	return waitForVictimMarkerRead(t, ctx, func() ([]byte, error) { return os.ReadFile(path) })
+}
+
+func waitForVictimMarkerRead(t *testing.T, ctx context.Context, read func() ([]byte, error)) eventRecoveryVictimMarker {
+	t.Helper()
 	for {
-		raw, err := os.ReadFile(path)
-		if err == nil {
+		raw, readErr := read()
+		if readErr == nil {
 			var marker eventRecoveryVictimMarker
-			if err := json.Unmarshal(raw, &marker); err != nil {
+			if err := json.Unmarshal(raw, &marker); err == nil {
+				return marker
+			} else if err.Error() != "unexpected end of JSON input" {
 				t.Fatal(err)
 			}
-			return marker
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			t.Fatal(readErr)
 		}
 		select {
 		case <-ctx.Done():
@@ -303,7 +393,7 @@ func assertRecoveryClaims(t *testing.T, transitions []agentfleet.ClaimTransition
 	}
 }
 
-func assertRecoveryDelivery(t *testing.T, ctx context.Context, database *db.DB, eventID int64, wantStatus string, wantAttempts int) {
+func assertRecoveryDelivery(t *testing.T, ctx context.Context, database *db.DB, eventID int64, wantStatus string, wantAttempts int, transitions []agentfleet.ClaimTransition) {
 	t.Helper()
 	var status string
 	var attempts int
@@ -311,14 +401,20 @@ func assertRecoveryDelivery(t *testing.T, ctx context.Context, database *db.DB, 
 	if err := database.Pool.QueryRow(ctx, "SELECT status,attempts,completed_at FROM outbox_deliveries WHERE outbox_event_id=$1 AND handler_name=$2", eventID, agentfleet.EventRecoveryHandler).Scan(&status, &attempts, &completedAt); err != nil {
 		t.Fatal(err)
 	}
+	var history []agentfleet.ClaimTransition
+	for _, transition := range transitions {
+		if transition.EventID == eventID {
+			history = append(history, transition)
+		}
+	}
 	if status != wantStatus || attempts != wantAttempts {
-		t.Fatalf("delivery status/attempts = %s/%d, want %s/%d", status, attempts, wantStatus, wantAttempts)
+		t.Fatalf("event %d delivery status/attempts = %s/%d, want %s/%d; CDC history = %+v", eventID, status, attempts, wantStatus, wantAttempts, history)
 	}
 	if wantStatus == "delivered" && completedAt == nil {
-		t.Fatal("delivered outcome lacks DB completed_at")
+		t.Fatalf("event %d delivered outcome lacks DB completed_at; CDC history = %+v", eventID, history)
 	}
 	if wantStatus == "claimed" && completedAt != nil {
-		t.Fatal("crashed claim was falsely completed")
+		t.Fatalf("event %d crashed claim was falsely completed; CDC history = %+v", eventID, history)
 	}
 }
 

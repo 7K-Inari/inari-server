@@ -143,6 +143,9 @@ func (c *Compiler) Compile(ctx context.Context, snapshot OrganizationSnapshot, r
 	if err != nil {
 		return Compilation{}, err
 	}
+	if err := validateSubjectSnapshot(subjects); err != nil {
+		return Compilation{}, err
+	}
 	input.Subjects = subjects
 	structural, err := resolver.LoadStructuralParents(ctx, snapshot.OrgID)
 	if err != nil {
@@ -185,6 +188,9 @@ func (c *Compiler) CompileResolved(input ResolvedOrganization) (Compilation, err
 		return Compilation{}, err
 	}
 	if err := c.checkSnapshotBudget(input.Snapshot); err != nil {
+		return Compilation{}, err
+	}
+	if err := validateSubjectSnapshot(input.Subjects); err != nil {
 		return Compilation{}, err
 	}
 	builder := compilationBuilder{
@@ -390,6 +396,25 @@ func activeBindings(snapshot OrganizationSnapshot) ([]StoredRoleBinding, error) 
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Binding.Name < out[j].Binding.Name })
 	return out, nil
+}
+
+func validateSubjectSnapshot(active SubjectSnapshot) error {
+	teamNames := make(map[string]string, len(active.Teams))
+	for name, id := range active.Teams {
+		if !validDocumentName(name) || !validCanonicalID(id, false) {
+			return fmt.Errorf("%w: malformed active team attestation", ErrInvalidCompilation)
+		}
+		if previous, duplicate := teamNames[id]; duplicate {
+			return fmt.Errorf("%w: active teams %s and %s share stable ID %s", ErrInvalidCompilation, previous, name, id)
+		}
+		teamNames[id] = name
+	}
+	for id := range active.Users {
+		if !validCanonicalID(id, false) {
+			return fmt.Errorf("%w: malformed active user ID", ErrInvalidCompilation)
+		}
+	}
+	return nil
 }
 
 func canonicalBindingSubjects(subjects []Subject, active SubjectSnapshot) []string {

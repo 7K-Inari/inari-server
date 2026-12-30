@@ -184,15 +184,28 @@ func (b *compilationBuilder) publicationParents(orgID string, clusterIDs []strin
 		return []authz.ResourceRef{{OrgID: authz.OrgID(orgID), Kind: "organization", ID: organization}}, nil
 	}
 	byID := map[string]ResourceAttestation{}
+	irns := map[string]IRN{}
 	for _, attestation := range attestations {
 		if attestation.Resource.ResourceType != "cluster" || attestation.Ownership != OwnershipOrganization || attestation.Parent == nil ||
 			attestation.Parent.Kind != "organization" || attestation.Parent.ID != organization || attestation.Parent.OrgID != authz.OrgID(orgID) {
 			return nil, fmt.Errorf("%w: invalid publication cluster attestation", ErrInvalidCompilation)
 		}
+		irn, err := ParseIRN(attestation.Resource.IRN)
+		if err != nil || irn.WholeType || irn.ResourceType != "cluster" {
+			return nil, fmt.Errorf("%w: invalid publication cluster IRN", ErrInvalidCompilation)
+		}
+		selection := statementSelection{Mode: selectionExact, ResourceType: "cluster", Resources: []IRN{irn}}
+		if _, err := resolutionForSelection(orgID, selection, []ResourceAttestation{attestation}); err != nil {
+			return nil, fmt.Errorf("%w: invalid publication cluster identity: %v", ErrInvalidCompilation, err)
+		}
+		if attestation.ClusterID != "" && attestation.ClusterID != irn.ResourceID {
+			return nil, fmt.Errorf("%w: publication cluster %s has mismatched cluster attestation %s", ErrInvalidCompilation, irn.ResourceID, attestation.ClusterID)
+		}
 		if _, duplicate := byID[attestation.Resource.ResourceID]; duplicate {
 			return nil, fmt.Errorf("%w: duplicate publication cluster %s", ErrInvalidCompilation, attestation.Resource.ResourceID)
 		}
 		byID[attestation.Resource.ResourceID] = attestation
+		irns[attestation.Resource.ResourceID] = irn
 		if err := b.recordAttestation(attestation); err != nil {
 			return nil, err
 		}
@@ -201,13 +214,9 @@ func (b *compilationBuilder) publicationParents(orgID string, clusterIDs []strin
 	sort.Strings(ids)
 	parents := make([]authz.ResourceRef, 0, len(ids))
 	for _, id := range ids {
-		attestation, ok := byID[id]
+		irn, ok := irns[id]
 		if !ok {
 			return nil, fmt.Errorf("%w: publication cluster %s is not attested", ErrInvalidCompilation, id)
-		}
-		irn, err := ParseIRN(attestation.Resource.IRN)
-		if err != nil {
-			return nil, err
 		}
 		parent, err := irn.ResourceRef(orgID)
 		if err != nil {

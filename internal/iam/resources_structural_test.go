@@ -14,6 +14,9 @@ func TestStructuralQueryUsesStableConsumerIdentityAndOwnership(t *testing.T) {
 	if _, ok := structuralQueryForKind("audit_event"); ok {
 		t.Fatal("audit events must not be bulk-projected as structural resources")
 	}
+	if prefix := structuralStoredIDPrefix("scaffold_run"); prefix != "run:" {
+		t.Fatalf("scaffold run stored-ID prefix = %q, want run:", prefix)
+	}
 }
 
 func TestCanonicalStoredResourceIDRemainingDomainPrefixes(t *testing.T) {

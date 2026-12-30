@@ -229,6 +229,8 @@ func structuralStoredIDPrefix(kind string) string {
 		return "nep:"
 	case "secret_store":
 		return "secretstore:"
+	case "scaffold_run":
+		return "run:"
 	default:
 		return ""
 	}

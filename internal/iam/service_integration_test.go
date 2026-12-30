@@ -5,6 +5,8 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
@@ -44,6 +46,153 @@ func newServiceIntegrationFixture(t *testing.T, checker ActionChecker) (*iamStor
 		t.Fatal(err)
 	}
 	return fixture, service, seeded.Revision
+}
+
+func TestServiceApplyIdempotencyAndStalePlan(t *testing.T) {
+	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	actor := Actor{UserID: "user-a", Source: "integration"}
+	plan, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{RoleBindings: []RoleBinding{{
+		DocumentMeta: DocumentMeta{OrgID: orgID, Name: "backup-admin"}, RoleRef: "admin", Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := service.Apply(ctx, actor, plan, "same-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := service.Apply(ctx, actor, plan, "same-key")
+	if err != nil || retry != outcome {
+		t.Fatalf("same-key retry = %+v, %v; want %+v", retry, err, outcome)
+	}
+	_, err = service.Apply(ctx, actor, plan, "different-key")
+	if !errors.Is(err, ErrStalePlan) {
+		t.Fatalf("stale different-key apply error = %v, want ErrStalePlan", err)
+	}
+
+	second, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, Bundle: Bundle{RoleBindings: []RoleBinding{{
+		DocumentMeta: DocumentMeta{OrgID: orgID, Name: "third-admin"}, RoleRef: "admin", Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Apply(ctx, actor, second, "same-key")
+	if !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("conflicting key reuse error = %v, want ErrIdempotencyConflict", err)
+	}
+	fixture.requireRevision(t, orgID, outcome.Revision)
+	var versions, audits, events int
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM iam_role_binding_versions WHERE org_id=$1),
+		(SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='iam.apply'),
+		(SELECT count(*) FROM outbox WHERE org_id=$1 AND event_type='iam.projection.requested')`, orgID).Scan(&versions, &audits, &events); err != nil {
+		t.Fatal(err)
+	}
+	// Four default binding versions plus the one successful custom version.
+	if versions != 5 || audits != 1 || events != 1 {
+		t.Fatalf("idempotent writes = versions %d, apply audits %d, projection events %d", versions, audits, events)
+	}
+}
+
+func TestServiceConcurrentSameBaseApplyAdmitsOne(t *testing.T) {
+	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	actor := Actor{UserID: "user-a", Source: "integration"}
+	plans := make([]Plan, 2)
+	for index, name := range []string{"backup-admin-a", "backup-admin-b"} {
+		plan, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{RoleBindings: []RoleBinding{{
+			DocumentMeta: DocumentMeta{OrgID: orgID, Name: name}, RoleRef: "admin", Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}},
+		}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plans[index] = plan
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for index := range plans {
+		go func(index int) {
+			<-start
+			_, err := service.Apply(ctx, actor, plans[index], fmt.Sprintf("concurrent-%d", index))
+			results <- err
+		}(index)
+	}
+	close(start)
+	var succeeded, stale int
+	for range plans {
+		err := <-results
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrStalePlan):
+			stale++
+		default:
+			t.Fatalf("concurrent Apply returned unexpected error: %v", err)
+		}
+	}
+	if succeeded != 1 || stale != 1 {
+		t.Fatalf("concurrent results = success %d, stale %d; want one each", succeeded, stale)
+	}
+	fixture.requireRevision(t, orgID, revision+1)
+	var customBindings, projectionEvents int
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM iam_role_bindings WHERE org_id=$1 AND origin='custom'),
+		(SELECT count(*) FROM outbox WHERE org_id=$1 AND event_type='iam.projection.requested')`, orgID).Scan(&customBindings, &projectionEvents); err != nil {
+		t.Fatal(err)
+	}
+	if customBindings != 1 || projectionEvents != 1 {
+		t.Fatalf("concurrent committed state = bindings %d, events %d", customBindings, projectionEvents)
+	}
+}
+
+func TestServiceRejectsLastEffectiveAdminPlanBeforeWrites(t *testing.T) {
+	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	actor := Actor{UserID: "user-a", Source: "integration"}
+	if _, err := fixture.database.Pool.Exec(ctx, `DELETE FROM team_memberships WHERE org_id=$1`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	binding := RoleBinding{
+		DocumentMeta: DocumentMeta{OrgID: orgID, Name: "only-admin"}, RoleRef: "admin",
+		Subjects: []Subject{{Kind: SubjectUser, Name: "user-a"}},
+	}
+	plan, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{RoleBindings: []RoleBinding{binding}}})
+	if err != nil || !plan.Guardrail.Allowed {
+		t.Fatalf("direct-admin creation Plan = %+v, %v", plan, err)
+	}
+	outcome, err := service.Apply(ctx, actor, plan, "create-only-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletion, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &outcome.Revision, Deletes: []DocumentRef{{Kind: DocumentRoleBinding, Name: binding.Name}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deletion.Guardrail.Allowed || len(deletion.Guardrail.RetainedAdministrators) != 0 {
+		t.Fatalf("last-admin deletion guardrail = %+v, want rejected with no retained admins", deletion.Guardrail)
+	}
+	_, err = service.Apply(ctx, actor, deletion, "delete-only-admin")
+	if !errors.Is(err, ErrLastEffectiveAdmin) {
+		t.Fatalf("last-admin Apply error = %v, want ErrLastEffectiveAdmin", err)
+	}
+	fixture.requireRevision(t, orgID, outcome.Revision)
+	stored, err := fixture.store.GetRoleBinding(ctx, orgID, binding.Name)
+	if err != nil || !stored.Active {
+		t.Fatalf("last-admin binding changed after rejected apply: %+v, %v", stored, err)
+	}
+	var audits, events int
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='iam.apply'),
+		(SELECT count(*) FROM outbox WHERE org_id=$1 AND event_type='iam.projection.requested')`, orgID).Scan(&audits, &events); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 || events != 1 {
+		t.Fatalf("rejected last-admin apply emitted events: audits %d, projection events %d", audits, events)
+	}
 }
 
 func TestServicePlanApplyCommitsReviewedStateAndEvents(t *testing.T) {

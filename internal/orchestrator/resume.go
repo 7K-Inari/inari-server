@@ -135,10 +135,10 @@ func (h *ResumeHandler) Handle(ctx context.Context, ev *types.OutboxEvent) error
 		h.log.Debug("orchestrator: resume: skipping lifecycle approval", "approval", p.ApprovalID, "action", req.Action)
 		return nil
 	}
-	if err := h.svc.authorizeResume(ctx, req.OrgID, req.Requester); terminalTargetError(err) {
+	if err := h.svc.authorizeApprovalResume(ctx, req); terminalTargetError(err) {
 		return h.denyTarget(ctx, req)
 	} else if err != nil {
-		return fmt.Errorf("orchestrator: resume org permission check: %w", err)
+		return fmt.Errorf("orchestrator: resume operation permission check: %w", err)
 	}
 	deploy := DeployRequest{
 		OrgID: req.OrgID, ClusterID: req.ClusterID, ItemID: req.ItemID,
@@ -153,7 +153,7 @@ func (h *ResumeHandler) Handle(ctx context.Context, ev *types.OutboxEvent) error
 	}
 	// Re-run request-time policy: a policy created or tightened between the
 	// approval request and the decision must still gate the resumed deploy.
-	cluster, err := h.svc.resolveDeploymentCluster(ctx, req.OrgID, req.ClusterID, req.Requester)
+	cluster, err := h.svc.resolveDeploymentClusterForCreate(ctx, req.OrgID, req.ClusterID, req.Requester, req.InstanceID == "")
 	if terminalTargetError(err) {
 		return h.denyTarget(ctx, req)
 	}

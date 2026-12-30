@@ -198,6 +198,8 @@ type Service struct {
 	clusters        ClusterResolver
 	targets         ResourceTargetResolver
 	orgPermissions  authz.Authorizer
+	semanticAuthz   authz.SemanticAuthorizer
+	semanticCatalog SemanticCatalog
 	gate            Gate
 	deploymentPlans DeploymentPlanApprovalHandler
 	policy          PolicyChecker // nil = no policy enforcement
@@ -258,11 +260,15 @@ func (s *Service) authorizeResume(ctx context.Context, orgID, requester string) 
 }
 
 func (s *Service) resolveDeploymentCluster(ctx context.Context, orgID, clusterID, subject string) (*types.Cluster, error) {
+	return s.resolveDeploymentClusterAction(ctx, orgID, clusterID, subject, resourcetargets.ActionUse)
+}
+
+func (s *Service) resolveDeploymentClusterAction(ctx context.Context, orgID, clusterID, subject string, action resourcetargets.Action) (*types.Cluster, error) {
 	if s.targets == nil {
 		return nil, ErrTargetResolverRequired
 	}
 	resolved, err := s.targets.ResolveResource(ctx, orgID, subject, resourcetargets.CapabilityDeploymentCluster,
-		resourcetargets.ActionUse, resourcetargets.TargetResourceRef{Kind: resourcetargets.ResourceKindCluster, ID: clusterID}, nil)
+		action, resourcetargets.TargetResourceRef{Kind: resourcetargets.ResourceKindCluster, ID: clusterID}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +375,7 @@ func (s *Service) renderCheck(ctx context.Context, orgID string, manifests ...[]
 // policy requires review, an approval request is created and the deploy
 // resumes automatically on approval (see ResumeHandler).
 func (s *Service) Deploy(ctx context.Context, req DeployRequest) (*DeployResult, error) {
-	cluster, err := s.resolveDeploymentCluster(ctx, req.OrgID, req.ClusterID, req.Requester)
+	cluster, err := s.resolveDeploymentClusterForCreate(ctx, req.OrgID, req.ClusterID, req.Requester, true)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +385,7 @@ func (s *Service) Deploy(ctx context.Context, req DeployRequest) (*DeployResult,
 	if cluster.State != types.ClusterStateActive && cluster.State != types.ClusterStateDegraded {
 		return nil, ErrClusterNotActive
 	}
-	if err := s.catalog.EnsureVisible(ctx, req.OrgID, req.ClusterID, req.ItemID); err != nil {
+	if err := s.ensureCatalogUse(ctx, req.OrgID, req.ClusterID, req.ItemID, req.Requester); err != nil {
 		return nil, err
 	}
 	item, err := s.catalog.GetItemByID(ctx, req.ItemID)
@@ -999,7 +1005,7 @@ func (s *Service) UpdateSpecResumeAs(ctx context.Context, orgID, instanceID stri
 	if existing.OrgID != orgID {
 		return inventory.ErrInstanceNotFound
 	}
-	if err := s.authorizeResume(ctx, orgID, authorizationSubject); err != nil {
+	if err := s.authorizeResumeInstance(ctx, orgID, authorizationSubject, instanceID, "resource_instances.update"); err != nil {
 		return err
 	}
 	if _, err := s.resolveDeploymentCluster(ctx, orgID, existing.ClusterID, authorizationSubject); err != nil {
@@ -1065,7 +1071,7 @@ func (s *Service) DeleteInstanceResumeAs(ctx context.Context, orgID, instanceID,
 	if existing.OrgID != orgID {
 		return inventory.ErrInstanceNotFound
 	}
-	if err := s.authorizeResume(ctx, orgID, authorizationSubject); err != nil {
+	if err := s.authorizeResumeInstance(ctx, orgID, authorizationSubject, instanceID, "resource_instances.delete"); err != nil {
 		return err
 	}
 	if _, err := s.resolveDeploymentCluster(ctx, orgID, existing.ClusterID, authorizationSubject); err != nil {

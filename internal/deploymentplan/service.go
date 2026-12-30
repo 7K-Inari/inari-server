@@ -12,6 +12,7 @@ import (
 	observability "github.com/7K-Inari/inari-api/contract/observability/v1"
 	trustedsource "github.com/7K-Inari/inari-api/contract/trustedsource/v1"
 	"github.com/7K-Inari/inari-server/internal/artifactadmission"
+	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/inventory"
@@ -69,17 +70,18 @@ func (f TeamListerFunc) ListTeams(ctx context.Context, orgID string) ([]types.Te
 }
 
 type Service struct {
-	db        *db.DB
-	store     Store
-	catalog   Catalog
-	targets   Targets
-	charts    ChartFetcher
-	executor  AppExecutor
-	instances InstanceResolver
-	teams     TeamLister
-	gate      DeploymentGateStatus
-	now       func() time.Time
-	newID     func() string
+	db            *db.DB
+	store         Store
+	catalog       Catalog
+	targets       Targets
+	charts        ChartFetcher
+	executor      AppExecutor
+	instances     InstanceResolver
+	teams         TeamLister
+	gate          DeploymentGateStatus
+	now           func() time.Time
+	newID         func() string
+	semanticAuthz authz.SemanticAuthorizer
 }
 
 func NewService(d *db.DB, store Store) *Service {
@@ -417,6 +419,7 @@ func (s *Service) existingRequest(ctx context.Context, req PlanRequest, orgID, s
 }
 
 func (s *Service) Preflight(ctx context.Context, req PlanRequest, orgID, orgSlug, subject string) (*Preflight, error) {
+	ctx = s.bindSemanticSubject(ctx, orgID, subject)
 	if s.targets == nil {
 		return nil, errors.New("resource target resolver is not configured")
 	}
@@ -429,7 +432,7 @@ func (s *Service) Preflight(ctx context.Context, req PlanRequest, orgID, orgSlug
 	}
 	var appTarget *resourcetargets.ResolvedTarget
 	if req.Deployment.TargetID != "" {
-		appTarget, err = s.targets.Resolve(ctx, resourcetargets.ResolveInput{OrgID: orgID, Subject: subject, TargetID: req.Deployment.TargetID, Capability: resourcetargets.CapabilityDeploymentCluster, Action: resourcetargets.ActionUse, ExpectedRevision: req.Deployment.TargetRevision, Selection: json.RawMessage(`{}`)})
+		appTarget, err = s.targets.Resolve(ctx, resourcetargets.ResolveInput{OrgID: orgID, Subject: subject, TargetID: req.Deployment.TargetID, Capability: resourcetargets.CapabilityDeploymentCluster, Action: s.applicationTargetAction(), ExpectedRevision: req.Deployment.TargetRevision, Selection: json.RawMessage(`{}`)})
 		if err != nil {
 			return nil, err
 		}
@@ -437,6 +440,15 @@ func (s *Service) Preflight(ctx context.Context, req PlanRequest, orgID, orgSlug
 	normalized, err := s.normalizeSource(ctx, req, orgID, appTarget)
 	if err != nil {
 		return nil, err
+	}
+	if s.semanticAuthz != nil {
+		clusterID := ""
+		if appTarget != nil && appTarget.Cluster != nil {
+			clusterID = appTarget.Cluster.ID
+		}
+		if err := s.catalog.EnsureVisible(ctx, orgID, clusterID, normalized.app.ItemID); err != nil {
+			return nil, err
+		}
 	}
 	if normalized.capability != nil {
 		if err := normalized.capability.ValidateAppVersion(normalized.app.Version); err != nil {
@@ -492,7 +504,7 @@ func (s *Service) Preflight(ctx context.Context, req PlanRequest, orgID, orgSlug
 		}
 		plan.RenderIntent = &RenderIntent{AppSpec: overlaid}
 	}
-	deploymentTargets, err := s.targets.List(ctx, orgID, subject, resourcetargets.ListFilter{Capability: resourcetargets.CapabilityDeploymentCluster, Action: resourcetargets.ActionUse})
+	deploymentTargets, err := s.targets.List(ctx, orgID, subject, resourcetargets.ListFilter{Capability: resourcetargets.CapabilityDeploymentCluster, Action: s.applicationTargetAction()})
 	if err != nil {
 		return nil, err
 	}
@@ -554,6 +566,7 @@ func (s *Service) Preflight(ctx context.Context, req PlanRequest, orgID, orgSlug
 }
 
 func (s *Service) Submit(ctx context.Context, req PlanRequest, orgID, orgSlug, subject string) (*Plan, error) {
+	ctx = s.bindSemanticSubject(ctx, orgID, subject)
 	if req.PlanFingerprint == "" {
 		return nil, fmt.Errorf("%w: plan_stale: planFingerprint is required", ErrPlanConflict)
 	}
@@ -765,6 +778,7 @@ func (s *Service) unplannedInstanceObservability(ctx context.Context, orgID, ins
 }
 
 func (s *Service) InstanceObservability(ctx context.Context, orgID, instanceID, subject string) (*InstanceObservability, error) {
+	ctx = s.bindSemanticSubject(ctx, orgID, subject)
 	plan, err := s.store.LatestPlanForInstance(ctx, orgID, instanceID)
 	if errors.Is(err, ErrPlanNotFound) {
 		return s.unplannedInstanceObservability(ctx, orgID, instanceID)

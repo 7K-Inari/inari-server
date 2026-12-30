@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -31,9 +33,9 @@ func (s *Service) resolveMemberSubject(ctx context.Context, subject string) (*ty
 	return s.idp.GetUserByEmail(ctx, subject)
 }
 
-// AddMember validates the subject, joins them to the Keycloak org + team
-// group, then records the membership with audit + outbox in one tx.
-func (s *Service) AddMember(ctx context.Context, actor, slug, teamName, userID string) error {
+// InviteMember adds organization membership and optional teams without
+// replacing any existing membership or RoleBinding.
+func (s *Service) InviteMember(ctx context.Context, actor, slug, userID string, teamNames []string) error {
 	user, err := s.resolveMemberSubject(ctx, userID)
 	if err != nil {
 		return err
@@ -43,51 +45,104 @@ func (s *Service) AddMember(ctx context.Context, actor, slug, teamName, userID s
 	if err != nil {
 		return err
 	}
-	team, err := s.teamByName(ctx, org.ID, teamName)
-	if err != nil {
-		return err
+	uniqueNames := append([]string(nil), teamNames...)
+	sort.Strings(uniqueNames)
+	teams := make([]*types.Team, 0, len(uniqueNames))
+	previous := ""
+	for _, name := range uniqueNames {
+		if name == "" {
+			return ErrTeamNotFound
+		}
+		if name == previous {
+			continue
+		}
+		team, err := s.teamByName(ctx, org.ID, name)
+		if err != nil {
+			return err
+		}
+		teams = append(teams, team)
+		previous = name
 	}
 	releaseSeat, err := s.admitNewSeat(ctx, org, userID)
 	if err != nil {
 		return err
 	}
 	defer releaseSeat()
-	if err := s.idp.AddOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
-		return fmt.Errorf("tenancy: add org member: %w", err)
-	}
-	if err := s.idp.AddGroupMember(ctx, team.KeycloakGroupPath, userID); err != nil {
-		return fmt.Errorf("tenancy: add group member: %w", err)
-	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+			return err
+		}
+		// Re-resolve every team under the same organization lock used by
+		// retirement so an invite cannot join a concurrently retired team.
+		for index, team := range teams {
+			current, err := s.store.GetTeamByName(ctx, tx, org.ID, team.Name)
+			if err != nil {
+				return err
+			}
+			teams[index] = current
+		}
 		if err := s.store.UpsertUser(ctx, tx, user); err != nil {
 			return err
 		}
-		// The unique PK serializes concurrent adds: exactly one tx inserts the
-		// row, and only that tx emits audit + outbox. This keeps OpenFGA safe
-		// from duplicate membership tuples (which would stall the dispatcher).
-		inserted, err := s.store.AddMembership(ctx, tx, &types.Membership{
-			UserID: userID, OrgID: org.ID, TeamID: team.ID, RoleID: team.RoleID,
-		})
+		if err := s.idp.AddOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
+			return fmt.Errorf("tenancy: add org member: %w", err)
+		}
+		for _, team := range teams {
+			if err := s.idp.AddGroupMember(ctx, team.KeycloakGroupPath, userID); err != nil {
+				return fmt.Errorf("tenancy: add group member: %w", err)
+			}
+		}
+		organizationChanged, err := s.store.UpsertOrganizationMember(ctx, tx, org.ID, userID)
 		if err != nil {
 			return err
 		}
-		if !inserted {
+		for _, team := range teams {
+			inserted, err := s.store.AddTeamMembership(ctx, tx, org.ID, team.ID, userID)
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				continue
+			}
+			if err := s.audit.Record(ctx, tx, &types.AuditEvent{
+				OrgID: org.ID, Actor: actor, Action: "membership.added", ObjectType: "user", ObjectID: userID,
+				Payload: []byte(fmt.Sprintf(`{"teamId":%q,"team":%q}`, team.ID, team.Name)),
+			}); err != nil {
+				return err
+			}
+			if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, membershipEventPayload{
+				OrgID: org.ID, TeamID: team.ID, UserID: userID,
+			}); err != nil {
+				return err
+			}
+		}
+		if !organizationChanged {
 			return nil
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
-			OrgID: org.ID, Actor: actor, Action: "membership.added", ObjectType: "user", ObjectID: userID,
-			Payload: []byte(fmt.Sprintf(`{"teamId":%q,"team":%q,"role":%q}`, team.ID, team.Name, team.RoleName)),
+			OrgID: org.ID, Actor: actor, Action: "member.added", ObjectType: "user", ObjectID: userID,
 		}); err != nil {
 			return err
 		}
-		return audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, types.MembershipPayload{
-			OrgID: org.ID, TeamID: team.ID, UserID: userID, RoleID: team.RoleID,
+		return audit.AppendOutbox(ctx, tx, org.ID, iam.EventOrganizationMemberAdded, organizationMemberLifecyclePayload{
+			OrgID: org.ID, UserID: userID, Actor: actor,
 		})
 	})
 }
 
-// RemoveMember removes the group membership and records the removal with
-// audit + outbox in one tx.
+// AddMember validates the subject and delegates to the organization invitation
+// path with exactly one optional team.
+func (s *Service) AddMember(ctx context.Context, actor, slug, teamName, userID string) error {
+	teams := []string{}
+	if teamName != "" {
+		teams = append(teams, teamName)
+	}
+	return s.InviteMember(ctx, actor, slug, userID, teams)
+}
+
+// RemoveMember removes one team membership after checking that effective
+// administration survives. Organization membership and direct-user bindings
+// remain unchanged.
 func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userID string) error {
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
@@ -97,18 +152,35 @@ func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userI
 	if err != nil {
 		return err
 	}
-	// Keycloak removal is idempotent; run it even when no DB row exists (the
-	// group join may have landed while the recording tx crashed).
-	if err := s.idp.RemoveGroupMember(ctx, team.KeycloakGroupPath, userID); err != nil {
-		return fmt.Errorf("tenancy: remove group member: %w", err)
+	lifecycle, err := s.iamLifecycle()
+	if err != nil {
+		return err
+	}
+	if err := lifecycle.AssertTeamMemberRemoval(ctx, s.db.Pool, org.ID, team.ID, userID); err != nil {
+		return err
+	}
+	if err := s.store.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, team.ID, false); err != nil {
+		return err
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		// RowsAffected serializes concurrent removes: exactly one tx deletes
-		// the row and emits audit + outbox, so OpenFGA never sees a delete for
-		// an already-absent tuple.
-		removed, err := s.store.RemoveMembership(ctx, tx, &types.Membership{
-			UserID: userID, OrgID: org.ID, TeamID: team.ID,
-		})
+		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+			return err
+		}
+		current, err := s.store.GetTeamByName(ctx, tx, org.ID, team.Name)
+		if err != nil {
+			return err
+		}
+		team = current
+		if err := lifecycle.AssertTeamMemberRemoval(ctx, tx, org.ID, team.ID, userID); err != nil {
+			return err
+		}
+		if err := s.store.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, team.ID, false); err != nil {
+			return err
+		}
+		if err := s.idp.RemoveGroupMember(ctx, team.KeycloakGroupPath, userID); err != nil {
+			return fmt.Errorf("tenancy: remove group member: %w", err)
+		}
+		removed, err := s.store.RemoveTeamMembership(ctx, tx, org.ID, team.ID, userID)
 		if err != nil {
 			return err
 		}
@@ -121,8 +193,8 @@ func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userI
 		}); err != nil {
 			return err
 		}
-		return audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, types.MembershipPayload{
-			OrgID: org.ID, TeamID: team.ID, UserID: userID, RoleID: team.RoleID,
+		return audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, membershipEventPayload{
+			OrgID: org.ID, TeamID: team.ID, UserID: userID,
 		})
 	})
 }
@@ -178,163 +250,82 @@ func (s *Service) ListOrgMembers(ctx context.Context, orgID, query string) ([]Or
 	return members, nil
 }
 
-// SetMemberRole sets a user's org role by placing them in the role's anchor
-// team (built-in anchors for built-ins, a team named after a custom role —
-// materialized lazily) and removing them from every other team. Emits
-// member.added for new members and member.role_changed for existing ones.
-func (s *Service) SetMemberRole(ctx context.Context, actor, slug, userID, roleID string) error {
-	user, err := s.resolveMemberSubject(ctx, userID)
-	if err != nil {
-		return err
-	}
-	userID = user.ID
-	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
-	if err != nil {
-		return err
-	}
-	role, err := s.store.GetRoleByID(ctx, s.db.Pool, org.ID, roleID)
-	if errors.Is(err, ErrRoleNotFound) {
-		role, err = s.store.GetRoleByName(ctx, s.db.Pool, org.ID, roleID)
-	}
-	if err != nil {
-		return err
-	}
-	releaseSeat, err := s.admitNewSeat(ctx, org, userID)
-	if err != nil {
-		return err
-	}
-	defer releaseSeat()
-	anchor, err := s.ensureTeam(ctx, actor, org, AnchorTeamForRole(role), role)
-	if err != nil {
-		return err
-	}
-	current, err := s.store.ListMembershipsWithPaths(ctx, s.db.Pool, org.ID, userID)
-	if err != nil {
-		return err
-	}
-	// Keycloak mutations first (idempotent): join org + anchor group, leave
-	// every other team — PUT defines the caller's single org role.
-	if err := s.idp.AddOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
-		return fmt.Errorf("tenancy: add org member: %w", err)
-	}
-	if err := s.idp.AddGroupMember(ctx, anchor.KeycloakGroupPath, userID); err != nil {
-		return fmt.Errorf("tenancy: add group member: %w", err)
-	}
-	var removed []MembershipWithPath
-	for _, m := range current {
-		if m.TeamID == anchor.ID {
-			continue
-		}
-		if m.GroupPath != "" {
-			if err := s.idp.RemoveGroupMember(ctx, m.GroupPath, userID); err != nil {
-				return fmt.Errorf("tenancy: remove group member: %w", err)
-			}
-		}
-		removed = append(removed, m)
-	}
-	isNew := len(current) == 0
-	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		if err := s.store.UpsertUser(ctx, tx, user); err != nil {
-			return err
-		}
-		// Remove other-team rows first: memberships are keyed
-		// (user, org, role_id), so an insert would conflict (and be
-		// skipped) when the user already holds the same role via
-		// another team — leaving them with no row at all.
-		for _, m := range removed {
-			removedRow, err := s.store.RemoveMembership(ctx, tx, &types.Membership{
-				UserID: userID, OrgID: org.ID, TeamID: m.TeamID,
-			})
-			if err != nil {
-				return err
-			}
-			if removedRow {
-				if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, types.MembershipPayload{
-					OrgID: org.ID, TeamID: m.TeamID, UserID: userID, RoleID: m.RoleID,
-				}); err != nil {
-					return err
-				}
-			}
-		}
-		// Record the membership using the anchor team's actual role_id. If the
-		// anchor team has been remapped via PUT /rbac/mappings, the effective
-		// role is the team's current role, not the requested role name
-		// (ADR-0013). This prevents a membership row whose role_id disagrees
-		// with teams.role_id, which the projection would otherwise "correct"
-		// by adding a duplicate row (B8).
-		inserted, err := s.store.AddMembership(ctx, tx, &types.Membership{
-			UserID: userID, OrgID: org.ID, TeamID: anchor.ID, RoleID: anchor.RoleID,
-		})
-		if err != nil {
-			return err
-		}
-		if inserted {
-			if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, types.MembershipPayload{
-				OrgID: org.ID, TeamID: anchor.ID, UserID: userID, RoleID: anchor.RoleID,
-			}); err != nil {
-				return err
-			}
-		}
-		if inserted || len(removed) > 0 {
-			action := "member.role_changed"
-			if isNew {
-				action = "member.added"
-			}
-			if err := s.audit.Record(ctx, tx, &types.AuditEvent{
-				OrgID: org.ID, Actor: actor, Action: action, ObjectType: "user", ObjectID: userID,
-				Payload: []byte(fmt.Sprintf(`{"role":%q,"team":%q}`, anchor.RoleName, anchor.Name)),
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// RemoveOrgMember removes a user from all teams and the Keycloak org,
-// recording member.removed with one outbox event per removed tuple.
+// RemoveOrgMember removes a user from all teams and the Keycloak org after
+// proving that another effective administrator remains. The organization lock
+// is held across the transactional recheck and external mutations, closing the
+// concurrent last-admin TOCTOU race.
 func (s *Service) RemoveOrgMember(ctx context.Context, actor, slug, userID string) error {
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
 		return err
 	}
-	current, err := s.store.ListMembershipsWithPaths(ctx, s.db.Pool, org.ID, userID)
+	lifecycle, err := s.iamLifecycle()
 	if err != nil {
 		return err
 	}
-	// Keycloak removals are idempotent; run them even with no DB rows (the
-	// group joins may have landed while the recording tx crashed).
-	for _, m := range current {
-		if m.GroupPath != "" {
-			if err := s.idp.RemoveGroupMember(ctx, m.GroupPath, userID); err != nil {
-				return fmt.Errorf("tenancy: remove group member: %w", err)
-			}
-		}
+	if err := lifecycle.AssertOrganizationMemberRemoval(ctx, s.db.Pool, org.ID, userID); err != nil {
+		return err
 	}
-	if err := s.idp.RemoveOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
-		return fmt.Errorf("tenancy: remove org member: %w", err)
+	if err := s.store.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, "", true); err != nil {
+		return err
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
-		removed, err := s.store.RemoveMembershipsForUser(ctx, tx, org.ID, userID)
+		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+			return err
+		}
+		if err := lifecycle.AssertOrganizationMemberRemoval(ctx, tx, org.ID, userID); err != nil {
+			return err
+		}
+		if err := s.store.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, "", true); err != nil {
+			return err
+		}
+		current, err := s.store.ListTeamMembershipPaths(ctx, tx, org.ID, userID)
 		if err != nil {
 			return err
 		}
-		if len(removed) == 0 {
-			return nil
+		for _, membership := range current {
+			if err := s.idp.RemoveGroupMember(ctx, membership.GroupPath, userID); err != nil {
+				return fmt.Errorf("tenancy: remove group member: %w", err)
+			}
 		}
-		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
-			OrgID: org.ID, Actor: actor, Action: "member.removed", ObjectType: "user", ObjectID: userID,
-			Payload: []byte(fmt.Sprintf(`{"teams":%d}`, len(removed))),
-		}); err != nil {
-			return err
+		if err := s.idp.RemoveOrganizationMember(ctx, org.KeycloakOrgID, userID); err != nil {
+			return fmt.Errorf("tenancy: remove org member: %w", err)
 		}
-		for _, m := range removed {
-			if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, types.MembershipPayload{
-				OrgID: org.ID, TeamID: m.TeamID, UserID: userID, RoleID: m.RoleID,
+		removedTeams := 0
+		for _, membership := range current {
+			removed, err := s.store.RemoveTeamMembership(ctx, tx, org.ID, membership.TeamID, userID)
+			if err != nil {
+				return err
+			}
+			if !removed {
+				continue
+			}
+			removedTeams++
+			if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipRemoved, membershipEventPayload{
+				OrgID: org.ID, TeamID: membership.TeamID, UserID: userID,
 			}); err != nil {
 				return err
 			}
 		}
-		return nil
+		deactivated, revision, err := lifecycle.DeactivateDirectUserBindingsAfterGuard(ctx, tx, org.ID, userID, actor)
+		if err != nil {
+			return err
+		}
+		removedOrganization, err := s.store.RemoveOrganizationMember(ctx, tx, org.ID, userID)
+		if err != nil {
+			return err
+		}
+		if !removedOrganization && removedTeams == 0 && len(deactivated) == 0 {
+			return nil
+		}
+		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
+			OrgID: org.ID, Actor: actor, Action: "member.removed", ObjectType: "user", ObjectID: userID,
+			Payload: []byte(fmt.Sprintf(`{"teams":%d,"deactivatedRoleBindings":%d}`, removedTeams, len(deactivated))),
+		}); err != nil {
+			return err
+		}
+		return audit.AppendOutbox(ctx, tx, org.ID, iam.EventOrganizationMemberRemoved, organizationMemberLifecyclePayload{
+			OrgID: org.ID, UserID: userID, Actor: actor, PolicyRevision: revision.Revision,
+		})
 	})
 }

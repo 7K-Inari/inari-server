@@ -36,7 +36,9 @@ func (viewerOnly) ListObjects(context.Context, string, string, string) ([]string
 func newTenancyHTTPServer(t *testing.T, az authz.Authorizer) *httptest.Server {
 	t.Helper()
 	database := setupDB(t)
-	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	idp := newFakeIdP()
+	idp.users["user-1"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
 	if _, _, err := svc.CreateTenant(context.Background(), "user-1", "acme", "Acme"); err != nil {
 		t.Fatal(err)
 	}
@@ -87,10 +89,10 @@ func TestRBACWriteRoutesForbiddenWithoutManagePermissions(t *testing.T) {
 		{http.MethodDelete, "/api/v1/tenants/acme/roles/viewer", ""},
 		{http.MethodPut, "/api/v1/tenants/acme/rbac/mappings", `{"mappings":[{"team":"developers","roleId":"viewer"}]}`},
 		// Team management (tenant.teams.manage).
-		{http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"x","roleId":"viewer"}`},
+		{http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"x"}`},
 		{http.MethodDelete, "/api/v1/tenants/acme/teams/developers", ""},
 		// Member management (tenant.members.manage), including self-promotion.
-		{http.MethodPut, "/api/v1/tenants/acme/members/user-1", `{"roleId":"admin"}`},
+		{http.MethodPut, "/api/v1/tenants/acme/members/user-1", `{"teams":[]}`},
 		{http.MethodDelete, "/api/v1/tenants/acme/members/user-1", ""},
 	}
 	for _, tc := range forbidden {
@@ -122,12 +124,20 @@ func TestAdminGuardrailHTTP(t *testing.T) {
 		t.Errorf("mappings PUT 409 detail = %q, want it to name tenant.admin", detail)
 	}
 
-	// Give a custom team the admin role, then remap org-admins away from
-	// admin — legal now, the custom team retains tenant.admin.
-	code, body = rbacReq(t, srv, http.MethodPost, "/api/v1/tenants/acme/teams",
-		`{"name":"ops","roleId":"admin"}`)
+	// Give a custom team the V1 admin mapping and an active member, then remap
+	// org-admins away from admin — legal now.
+	code, body = rbacReq(t, srv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"ops"}`)
 	if code != http.StatusOK && code != http.StatusCreated {
 		t.Fatalf("create ops team: %d %v", code, body)
+	}
+	code, body = rbacReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/rbac/mappings",
+		`{"mappings":[{"team":"ops","roleId":"admin"}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("map ops to admin: %d %v", code, body)
+	}
+	code, body = rbacReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/members/user-1", `{"teams":["ops"]}`)
+	if code != http.StatusOK && code != http.StatusNoContent {
+		t.Fatalf("add active member to ops: %d %v", code, body)
 	}
 	code, body = rbacReq(t, srv, http.MethodPut, "/api/v1/tenants/acme/rbac/mappings",
 		`{"mappings":[{"team":"org-admins","roleId":"viewer"}]}`)

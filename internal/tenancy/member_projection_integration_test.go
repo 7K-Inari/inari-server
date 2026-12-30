@@ -4,8 +4,10 @@ package tenancy_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
@@ -70,8 +72,8 @@ func TestSyncTeamMembersUpsert(t *testing.T) {
 		t.Fatalf("members = %+v, want 2", members)
 	}
 	if members[0].UserID != "kc-u1" || members[0].Email != "ada@example.com" ||
-		members[0].DisplayName != "Ada Lovelace" || members[0].Role != "viewer" {
-		t.Errorf("members[0] = %+v, want projected kc-u1 viewer", members[0])
+		members[0].DisplayName != "Ada Lovelace" {
+		t.Errorf("members[0] = %+v, want projected kc-u1 profile", members[0])
 	}
 	if members[1].UserID != "kc-u2" || members[1].Email != "bob@example.com" {
 		t.Errorf("members[1] = %+v, want projected kc-u2", members[1])
@@ -158,7 +160,7 @@ func TestSyncTeamMembersConflictWithInvite(t *testing.T) {
 	}
 	var rows int
 	if err := database.Pool.QueryRow(ctx,
-		`SELECT count(*) FROM memberships WHERE org_id=$1 AND team_id=$2 AND user_id='kc-u3'`,
+		`SELECT count(*) FROM team_memberships WHERE org_id=$1 AND team_id=$2 AND user_id='kc-u3'`,
 		org.ID, ref.TeamID).Scan(&rows); err != nil {
 		t.Fatalf("count memberships: %v", err)
 	}
@@ -171,9 +173,9 @@ func TestSyncTeamMembersNeverDowngrades(t *testing.T) {
 	ctx, database, svc, idp, org, ref := setupProjectionTenant(t)
 	idp.users["kc-u1"] = true
 
-	// Invite flow grants the admin role via the anchor team.
-	if err := svc.SetMemberRole(ctx, "admin", "acme", "kc-u1", "admin"); err != nil {
-		t.Fatalf("SetMemberRole: %v", err)
+	// Invite flow grants V1 administration through the org-admins team.
+	if err := svc.InviteMember(ctx, "admin", "acme", "kc-u1", []string{"org-admins"}); err != nil {
+		t.Fatalf("InviteMember: %v", err)
 	}
 	// The IdP mapper also lands the user in the viewers group: the reconcile
 	// adds the viewer row but must not touch the admin row.
@@ -247,12 +249,79 @@ func TestSyncTeamMembersConcurrentWithInvite(t *testing.T) {
 	}
 	var rows int
 	if err := database.Pool.QueryRow(ctx,
-		`SELECT count(*) FROM memberships WHERE org_id=$1 AND team_id=$2 AND user_id='kc-u9'`,
+		`SELECT count(*) FROM team_memberships WHERE org_id=$1 AND team_id=$2 AND user_id='kc-u9'`,
 		org.ID, ref.TeamID).Scan(&rows); err != nil {
 		t.Fatalf("count memberships: %v", err)
 	}
 	if rows != 1 {
 		t.Errorf("membership rows for kc-u9 = %d, want exactly 1 after concurrent writers", rows)
+	}
+}
+
+func TestSyncTeamMembersSerializesWithTeamRetirement(t *testing.T) {
+	ctx, database, svc, _, org, ref := setupProjectionTenant(t)
+	lockTx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockTx.Rollback(context.Background()) }()
+	if err := tenancy.NewStore().LockOrgForGuardrail(ctx, lockTx, org.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	syncResult := make(chan error, 1)
+	go func() {
+		syncResult <- svc.SyncTeamMembers(ctx, ref, []*types.User{{ID: "kc-retirement-race"}})
+	}()
+	var syncErr error
+	syncReturned := false
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case syncErr = <-syncResult:
+			syncReturned = true
+		default:
+		}
+		if syncReturned {
+			break
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND pid<>pg_backend_pid()
+			  AND wait_event_type='Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("membership projection did not reach the organization lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Retire the stable team while the projection is serialized behind the
+	// organization lock. Its canonical scope must be re-read after the wait.
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET deleted_at=now() WHERE org_id=$1 AND id=$2`, org.ID, ref.TeamID); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !syncReturned {
+		syncErr = <-syncResult
+	}
+	if !errors.Is(syncErr, tenancy.ErrTeamNotFound) {
+		t.Fatalf("projection across retirement error = %v, want ErrTeamNotFound", syncErr)
+	}
+	var memberships int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM team_memberships
+		WHERE org_id=$1 AND team_id=$2 AND user_id='kc-retirement-race'`, org.ID, ref.TeamID).Scan(&memberships); err != nil {
+		t.Fatal(err)
+	}
+	if memberships != 0 {
+		t.Fatalf("projection left %d memberships on the retired team", memberships)
 	}
 }
 
@@ -327,8 +396,8 @@ func TestSyncTeamMembersConvergesAfterRoleChange(t *testing.T) {
 		t.Errorf("after operator sync roles = %v, want [operator]", names)
 	}
 	members := teamMembers(t, svc, org.ID, devTeam.ID)
-	if len(members) != 1 || members[0].Role != "operator" {
-		t.Errorf("after operator sync team members = %+v, want 1 operator", members)
+	if len(members) != 1 || members[0].UserID != "dev-user" {
+		t.Errorf("after operator sync team members = %+v, want the same pure member", members)
 	}
 
 	// Flip developers back to editor.
@@ -350,17 +419,14 @@ func TestSyncTeamMembersConvergesAfterRoleChange(t *testing.T) {
 		t.Errorf("after editor sync roles = %v, want [editor]", names)
 	}
 	members = teamMembers(t, svc, org.ID, devTeam.ID)
-	if len(members) != 1 || members[0].Role != "editor" {
-		t.Errorf("after editor sync team members = %+v, want 1 editor", members)
+	if len(members) != 1 || members[0].UserID != "dev-user" {
+		t.Errorf("after editor sync team members = %+v, want the same pure member", members)
 	}
 }
 
-// TestSetMemberRoleConvergesWithRemappedAnchor reproduces the second half of
-// B8: when the editor anchor team (developers) is remapped to operator via
-// PUT /rbac/mappings, a subsequent PUT /members/{subject} role=editor must not
-// leave a duplicate "editor" membership row. The effective role follows the
-// team's current mapping, and the projection converges to a single row.
-func TestSetMemberRoleConvergesWithRemappedAnchor(t *testing.T) {
+// TestInviteConvergesWithRemappedTeam proves pure invitation preserves the
+// current V1 role mapping without creating duplicate membership rows.
+func TestInviteConvergesWithRemappedTeam(t *testing.T) {
 	ctx, _, svc, idp, org, _ := setupProjectionTenant(t)
 	idp.users["dev-user"] = true
 
@@ -375,9 +441,9 @@ func TestSetMemberRoleConvergesWithRemappedAnchor(t *testing.T) {
 		t.Fatalf("SetRBACMappings operator: %v", err)
 	}
 
-	// Request "editor"; the anchor team is developers, which now grants operator.
-	if err := svc.SetMemberRole(ctx, "admin", "acme", "dev-user", "editor"); err != nil {
-		t.Fatalf("SetMemberRole editor: %v", err)
+	// Pure invitation joins developers without interpreting its V1 role.
+	if err := svc.InviteMember(ctx, "admin", "acme", "dev-user", []string{"developers"}); err != nil {
+		t.Fatalf("InviteMember developers: %v", err)
 	}
 
 	names, err := svc.ListMemberRoleNames(ctx, org.ID, "dev-user")
@@ -385,7 +451,7 @@ func TestSetMemberRoleConvergesWithRemappedAnchor(t *testing.T) {
 		t.Fatalf("ListMemberRoleNames: %v", err)
 	}
 	if len(names) != 1 || names[0] != "operator" {
-		t.Errorf("after SetMemberRole roles = %v, want [operator]", names)
+		t.Errorf("after invite roles = %v, want [operator]", names)
 	}
 
 	teams, err := svc.ListTeams(ctx, org.ID)

@@ -179,7 +179,10 @@ func (k *controlledKeycloak) remove(path, userID string) {
 
 type noopMemberProjector struct{}
 
-func (noopMemberProjector) SyncTeamMembers(context.Context, authz.TeamGroupRef, []*types.User) error {
+func (noopMemberProjector) SyncTeamMembers(ctx context.Context, _ authz.TeamGroupRef, _ []*types.User, reconciliation ...authz.TeamMembershipReconciliation) error {
+	if len(reconciliation) == 1 && reconciliation[0].Apply != nil {
+		return reconciliation[0].Apply(ctx)
+	}
 	return nil
 }
 

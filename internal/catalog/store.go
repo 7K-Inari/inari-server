@@ -20,6 +20,9 @@ var ErrItemNotFound = errors.New("catalog: item not found")
 // ErrVersionNotFound is returned when a catalog item version does not exist.
 var ErrVersionNotFound = errors.New("catalog: version not found")
 
+// ErrOwnershipConflict rejects every attempted ownership transfer or promotion.
+var ErrOwnershipConflict = errors.New("catalog: item ownership is immutable")
+
 // Store is the PostgreSQL projection of curated/platform catalog items,
 // versions, visibility rules, and tenant pins.
 type Store struct{}
@@ -40,8 +43,12 @@ func (s *Store) UpsertItem(ctx context.Context, q db.Querier, it *types.CatalogI
 		policy = types.ApprovalPolicyAuto
 	}
 	present := it.SnapshotPresent || it.SourceID == ""
-	const sql = `INSERT INTO catalog_items (id, source, source_id, trust_tier, unsigned, name, display_name, description, category, capability_ref, oci_ref, approval_policy, source_fingerprint, source_generation, snapshot_present)
-	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+	var orgID any
+	if it.OrgID != "" {
+		orgID = it.OrgID
+	}
+	const sql = `INSERT INTO catalog_items (id, org_id, source, source_id, trust_tier, unsigned, name, display_name, description, category, capability_ref, oci_ref, approval_policy, source_fingerprint, source_generation, snapshot_present)
+	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 	             ON CONFLICT (id) DO UPDATE SET
 	               source = EXCLUDED.source,
 	               source_id = EXCLUDED.source_id,
@@ -56,9 +63,16 @@ func (s *Store) UpsertItem(ctx context.Context, q db.Querier, it *types.CatalogI
 	               approval_policy = EXCLUDED.approval_policy,
 	               source_fingerprint = EXCLUDED.source_fingerprint,
 	               source_generation = EXCLUDED.source_generation,
-	               snapshot_present = EXCLUDED.snapshot_present`
-	_, err := q.Exec(ctx, sql, it.ID, it.Source, it.SourceID, it.TrustTier, it.Unsigned, it.Name, it.DisplayName, it.Description, it.Category, ref, it.OCIRef, policy, it.SourceFingerprint, it.SourceGeneration, present)
-	return err
+	               snapshot_present = EXCLUDED.snapshot_present
+	             WHERE catalog_items.org_id IS NOT DISTINCT FROM EXCLUDED.org_id`
+	tag, err := q.Exec(ctx, sql, it.ID, orgID, it.Source, it.SourceID, it.TrustTier, it.Unsigned, it.Name, it.DisplayName, it.Description, it.Category, ref, it.OCIRef, policy, it.SourceFingerprint, it.SourceGeneration, present)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: %s", ErrOwnershipConflict, it.ID)
+	}
+	return nil
 }
 
 func (s *Store) UpsertVersion(ctx context.Context, q db.Querier, v *types.CatalogItemVersion) error {
@@ -86,11 +100,15 @@ func (s *Store) UpsertVersion(ctx context.Context, q db.Querier, v *types.Catalo
 
 func scanItem(row pgx.Row) (*types.CatalogItem, error) {
 	var it types.CatalogItem
+	var orgID *string
 	var ref json.RawMessage
-	err := row.Scan(&it.ID, &it.Source, &it.SourceID, &it.TrustTier, &it.Unsigned, &it.Name, &it.DisplayName, &it.Description,
+	err := row.Scan(&it.ID, &orgID, &it.Source, &it.SourceID, &it.TrustTier, &it.Unsigned, &it.Name, &it.DisplayName, &it.Description,
 		&it.Category, &ref, &it.OCIRef, &it.ApprovalPolicy, &it.SourceFingerprint, &it.SourceGeneration, &it.SnapshotPresent, &it.CreatedAt)
 	if err != nil {
 		return nil, err
+	}
+	if orgID != nil {
+		it.OrgID = *orgID
 	}
 	if len(ref) > 0 {
 		var cr types.CapabilityRef
@@ -101,7 +119,7 @@ func scanItem(row pgx.Row) (*types.CatalogItem, error) {
 	return &it, nil
 }
 
-const itemCols = `id, source, source_id, trust_tier, unsigned, name, display_name, description, category, capability_ref, oci_ref, approval_policy, source_fingerprint, source_generation, snapshot_present, created_at`
+const itemCols = `id, org_id, source, source_id, trust_tier, unsigned, name, display_name, description, category, capability_ref, oci_ref, approval_policy, source_fingerprint, source_generation, snapshot_present, created_at`
 
 func (s *Store) GetItem(ctx context.Context, q db.Querier, itemID string) (*types.CatalogItem, error) {
 	it, err := scanItem(q.QueryRow(ctx, `SELECT `+itemCols+` FROM catalog_items WHERE id = $1`, itemID))

@@ -189,14 +189,14 @@ func (s *Store) tenantSnapshot(ctx context.Context, q db.Querier, org *types.Org
 		}
 		p.Teams = append(p.Teams, types.TeamSeed{TeamID: t.ID, Name: t.Name, Permissions: role.Permissions})
 	}
-	mrows, err := q.Query(ctx, `SELECT user_id, team_id, role_id FROM memberships WHERE org_id = $1 AND team_id IS NOT NULL`, org.ID)
+	mrows, err := q.Query(ctx, `SELECT user_id,team_id FROM team_memberships WHERE org_id=$1 ORDER BY team_id,user_id`, org.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer mrows.Close()
 	for mrows.Next() {
 		var m types.MembershipPayload
-		if err := mrows.Scan(&m.UserID, &m.TeamID, &m.RoleID); err != nil {
+		if err := mrows.Scan(&m.UserID, &m.TeamID); err != nil {
 			return nil, err
 		}
 		m.OrgID = org.ID

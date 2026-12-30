@@ -28,7 +28,9 @@ func setupRolesTenant(t *testing.T) (context.Context, *tenancy.Service, *types.O
 	t.Helper()
 	database := setupDB(t)
 	ctx := context.Background()
-	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	idp := newFakeIdP()
+	idp.users["user-1"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
@@ -209,6 +211,9 @@ func TestAdminGuardrail(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("add second admin team: %v", err)
 	}
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-1", []string{"viewers"}); err != nil {
+		t.Fatalf("activate second admin team: %v", err)
+	}
 	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
 		{Team: "org-admins", RoleID: operator.ID},
 	}); err != nil {
@@ -219,6 +224,9 @@ func TestAdminGuardrail(t *testing.T) {
 	// admin-bearing team (the built-in anchors are delete-protected for a
 	// different reason), then delete it.
 	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "backup-admins", admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-1", []string{"backup-admins"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
@@ -245,7 +253,9 @@ func TestAdminGuardrail(t *testing.T) {
 func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()
-	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	idp := newFakeIdP()
+	idp.users["user-1"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
 	if err != nil {
 		t.Fatal(err)
@@ -261,6 +271,9 @@ func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "backup-admins", admin2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-1", []string{"backup-admins"}); err != nil {
 		t.Fatal(err)
 	}
 	strip := func(perms []string) []string {
@@ -344,7 +357,9 @@ func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 func TestRoleUpdateTupleRewrite(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()
-	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	idp := newFakeIdP()
+	idp.users["user-1"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
 	if err != nil {
 		t.Fatal(err)
@@ -352,6 +367,16 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 	rec := &recordingStore{}
 	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
 	// Drain tenant.created.
+	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := svc.CreatePureTeam(ctx, "user-1", "acme", "retired-viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteTeam(ctx, "user-1", "acme", retired.Name); err != nil {
+		t.Fatal(err)
+	}
 	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +412,12 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 	if !delRead || !addDeploy {
 		t.Errorf("role.updated tuple rewrite: deleted=%v written=%v", rec.deleted, rec.written)
 	}
+	retiredUserset := authz.TeamMemberUserset(retired.ID)
+	for _, tuple := range append(append([]authz.Tuple(nil), rec.deleted...), rec.written...) {
+		if tuple.User == retiredUserset {
+			t.Fatalf("role update reprojected retired team %s: %+v", retired.ID, tuple)
+		}
+	}
 	_ = org
 }
 
@@ -420,7 +451,9 @@ func TestHasPermissionAndRoleNames(t *testing.T) {
 func TestRoleHTTPRoutes(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()
-	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	idp := newFakeIdP()
+	idp.users["user-1"] = true
+	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
 	if _, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme"); err != nil {
 		t.Fatal(err)
 	}

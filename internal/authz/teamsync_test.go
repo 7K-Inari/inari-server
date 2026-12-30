@@ -52,9 +52,19 @@ type fakeProjector struct {
 	errs  map[string]error
 }
 
-func (f *fakeProjector) SyncTeamMembers(_ context.Context, ref TeamGroupRef, members []*types.User) error {
+func (f *fakeProjector) SyncTeamMembers(ctx context.Context, ref TeamGroupRef, members []*types.User, reconciliation ...TeamMembershipReconciliation) error {
 	f.calls = append(f.calls, projectedCall{ref: ref, members: members})
-	return f.errs[ref.GroupPath]
+	var err error
+	if len(reconciliation) == 1 && reconciliation[0].Apply != nil {
+		err = reconciliation[0].Apply(ctx)
+	}
+	if projectionErr := f.errs[ref.GroupPath]; err == nil {
+		err = projectionErr
+	}
+	if err != nil && len(reconciliation) == 1 && reconciliation[0].Compensate != nil {
+		return errors.Join(err, reconciliation[0].Compensate(ctx))
+	}
+	return err
 }
 
 func TestOrgTeamSyncWritesNewMembers(t *testing.T) {
@@ -278,5 +288,28 @@ func TestOrgTeamSyncProjectionErrorIsolation(t *testing.T) {
 	}
 	if len(proj.calls) != 2 {
 		t.Errorf("projector calls = %d, want both groups attempted", len(proj.calls))
+	}
+	if len(st.deleted) != 1 || st.deleted[0].User != "user:u1" || st.deleted[0].Object != TeamObject("ta") {
+		t.Errorf("compensation deletes = %+v, want only the failed group's addition", st.deleted)
+	}
+}
+
+func TestApplyTeamMembershipCompensatesOnlyCurrentOperations(t *testing.T) {
+	st := &syncStore{existing: []Tuple{{User: "user:old", Relation: RelationMember, Object: TeamObject("t1")}}}
+	syncer := &OrgTeamSync{store: st}
+	desired := []Tuple{{User: "user:new", Relation: RelationMember, Object: TeamObject("t1")}}
+	compensate, err := syncer.applyTeamMembership(context.Background(), desired, TeamObject("t1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.written) != 1 || st.written[0].User != "user:new" || len(st.deleted) != 1 || st.deleted[0].User != "user:old" {
+		t.Fatalf("apply operations = writes:%+v deletes:%+v", st.written, st.deleted)
+	}
+	st.written, st.deleted = nil, nil
+	if err := compensate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.deleted) != 1 || st.deleted[0].User != "user:new" || len(st.written) != 1 || st.written[0].User != "user:old" {
+		t.Fatalf("inverse operations = writes:%+v deletes:%+v", st.written, st.deleted)
 	}
 }

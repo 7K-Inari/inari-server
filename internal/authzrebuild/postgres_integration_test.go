@@ -74,6 +74,47 @@ func seedCompleteProjection(t *testing.T, database *db.DB) {
 	}
 }
 
+func TestPostgresSourceAndRoleSyncExcludeSoftDeletedTeams(t *testing.T) {
+	database := integrationDatabase(t)
+	seedCompleteProjection(t, database)
+	ctx := context.Background()
+	const activeTeamID = "33333333-3333-3333-3333-333333333333"
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO teams(id,org_id,name,role_id,keycloak_group_path)
+		VALUES ($1,'org:acme','operators','11111111-1111-1111-1111-111111111111','tenant-acme/operators')`, activeTeamID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET deleted_at=now() WHERE id='22222222-2222-2222-2222-222222222222'`); err != nil {
+		t.Fatal(err)
+	}
+	source := NewPostgresSourceFromDB(database)
+	scope, err := source.ListRoleScope(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scope.Teams) != 1 || scope.Teams[0].TeamID != activeTeamID || scope.Teams[0].RoleID != "11111111-1111-1111-1111-111111111111" {
+		t.Fatalf("role scope after soft delete = %+v, want only unchanged active team", scope.Teams)
+	}
+
+	store := &memorySnapshotStore{}
+	if err := authz.NewOrgRoleSync(store, source).SyncOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	retiredUserset := authz.TeamMemberUserset("22222222-2222-2222-2222-222222222222")
+	activeUserset := authz.TeamMemberUserset(activeTeamID)
+	var retired, active int
+	for _, tuple := range store.tuples {
+		if tuple.User == retiredUserset {
+			retired++
+		}
+		if tuple.User == activeUserset && tuple.Relation == authz.RelationTenantRead {
+			active++
+		}
+	}
+	if retired != 0 || active != 1 {
+		t.Fatalf("role sync tuples = retired:%d activeRead:%d, want 0/1; all=%+v", retired, active, store.tuples)
+	}
+}
+
 func TestPostgresSourceCompleteSnapshot(t *testing.T) {
 	database := integrationDatabase(t)
 	seedCompleteProjection(t, database)

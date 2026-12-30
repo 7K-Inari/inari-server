@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -100,25 +98,13 @@ const (
 	ViewersTeamName    = "viewers"
 )
 
-// builtinAnchorTeam maps a built-in role name onto its anchor team. Anchor
-// teams are protected from rename/delete (ErrDefaultTeam); a custom role's
-// anchor is a team named after the role (materialized lazily on first
-// SetMemberRole).
-var builtinAnchorTeam = map[string]string{
-	authz.BuiltinRoleAdmin:    OrgAdminsTeamName,
-	authz.BuiltinRoleOperator: PlatformTeamName,
-	authz.BuiltinRoleEditor:   DevelopersTeamName,
-	authz.BuiltinRoleViewer:   ViewersTeamName,
-}
-
-// AnchorTeamForRole returns the name of the team granting the role.
-func AnchorTeamForRole(r *types.Role) string {
-	if r.Builtin {
-		if name, ok := builtinAnchorTeam[r.Name]; ok {
-			return name
+func isDefaultTeam(name string) bool {
+	for _, team := range DefaultTeams {
+		if team.Name == name {
+			return true
 		}
 	}
-	return r.Name
+	return false
 }
 
 // membersTeamName is the team materialized for a brokered IdP's Hardcoded
@@ -201,9 +187,15 @@ func (s *Store) ListOrganizations(ctx context.Context, q db.Querier) ([]types.Or
 }
 
 func (s *Store) CreateTeam(ctx context.Context, q db.Querier, team *types.Team) error {
-	const sql = `INSERT INTO teams (org_id, name, role_id, keycloak_group_path) VALUES ($1,$2,$3,$4) RETURNING id, created_at`
+	// A soft-retired row is reactivated with its stable ID so immutable IAM
+	// history remains attached. An active name conflict changes nothing.
+	const sql = `INSERT INTO teams (org_id, name, role_id, keycloak_group_path) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (org_id,name) DO UPDATE SET role_id=EXCLUDED.role_id,
+		  keycloak_group_path=EXCLUDED.keycloak_group_path,deleted_at=NULL
+		WHERE teams.deleted_at IS NOT NULL
+		RETURNING id, created_at`
 	err := q.QueryRow(ctx, sql, team.OrgID, team.Name, team.RoleID, team.KeycloakGroupPath).Scan(&team.ID, &team.CreatedAt)
-	if db.IsUniqueViolation(err) {
+	if db.IsUniqueViolation(err) || errors.Is(err, pgx.ErrNoRows) {
 		return ErrTeamNameTaken
 	}
 	return err
@@ -225,7 +217,7 @@ const teamJoin = ` FROM teams t JOIN roles r ON r.id = t.role_id`
 // UpdateTeamDisplayName updates a team's mutable display name and returns
 // the updated record (name and keycloak_group_path are immutable, ADR-0007).
 func (s *Store) UpdateTeamDisplayName(ctx context.Context, q db.Querier, orgID, name, displayName string) (*types.Team, error) {
-	const sql = `UPDATE teams SET display_name = $3 WHERE org_id = $1 AND name = $2
+	const sql = `UPDATE teams SET display_name = $3 WHERE org_id = $1 AND name = $2 AND deleted_at IS NULL
 	             RETURNING id, org_id, name, display_name, role_id, keycloak_group_path, created_at`
 	var t types.Team
 	err := q.QueryRow(ctx, sql, orgID, name, displayName).
@@ -239,10 +231,10 @@ func (s *Store) UpdateTeamDisplayName(ctx context.Context, q db.Querier, orgID, 
 	return &t, nil
 }
 
-// DeleteTeam removes a team row and returns the deleted record for audit
-// payloads; membership rows cascade away via FK.
+// DeleteTeam soft-retires a team so immutable IAM versions retain their
+// historical team reference. Current membership is removed explicitly.
 func (s *Store) DeleteTeam(ctx context.Context, q db.Querier, orgID, name string) (*types.Team, error) {
-	const sql = `DELETE FROM teams WHERE org_id = $1 AND name = $2
+	const sql = `UPDATE teams SET deleted_at=now() WHERE org_id=$1 AND name=$2 AND deleted_at IS NULL
 	             RETURNING id, org_id, name, display_name, role_id, keycloak_group_path, created_at`
 	var t types.Team
 	err := q.QueryRow(ctx, sql, orgID, name).Scan(&t.ID, &t.OrgID, &t.Name, &t.DisplayName, &t.RoleID, &t.KeycloakGroupPath, &t.CreatedAt)
@@ -256,14 +248,14 @@ func (s *Store) DeleteTeam(ctx context.Context, q db.Querier, orgID, name string
 }
 
 func (s *Store) ListTeams(ctx context.Context, q db.Querier, orgID string) ([]types.Team, error) {
-	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 ORDER BY t.name`
+	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 AND t.deleted_at IS NULL ORDER BY t.name`
 	return s.scanTeams(ctx, q, sql, orgID)
 }
 
 // ListAllTeams returns every team across all orgs (the authz org-team
 // reconciler enumerates team groups without an org scope).
 func (s *Store) ListAllTeams(ctx context.Context, q db.Querier) ([]types.Team, error) {
-	const sql = `SELECT ` + teamColumns + teamJoin + ` ORDER BY t.org_id, t.name`
+	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.deleted_at IS NULL ORDER BY t.org_id, t.name`
 	return s.scanTeams(ctx, q, sql)
 }
 
@@ -272,7 +264,7 @@ func (s *Store) ListAllTeams(ctx context.Context, q db.Querier) ([]types.Team, e
 // resurrect tuples the teardown is retracting (ADR-0006).
 func (s *Store) ListActiveTeams(ctx context.Context, q db.Querier) ([]types.Team, error) {
 	const sql = `SELECT ` + teamColumns + teamJoin + ` JOIN organizations o ON o.id = t.org_id
-	             WHERE o.status = 'active' ORDER BY t.org_id, t.name`
+	             WHERE o.status = 'active' AND t.deleted_at IS NULL ORDER BY t.org_id, t.name`
 	return s.scanTeams(ctx, q, sql)
 }
 
@@ -308,25 +300,58 @@ func (s *Store) UpsertUser(ctx context.Context, q db.Querier, u *types.User) err
 // AddMembership inserts a membership row, reporting whether a row was
 // actually inserted (false on conflict). Callers use the flag to emit
 // outbox events exactly once even under concurrent adds.
-func (s *Store) AddMembership(ctx context.Context, q db.Querier, m *types.Membership) (bool, error) {
-	const sql = `INSERT INTO memberships (user_id, org_id, team_id, role_id) VALUES ($1,$2,$3,$4)
-	             ON CONFLICT (user_id, org_id, role_id) DO NOTHING`
-	var teamID *string
-	if m.TeamID != "" {
-		teamID = &m.TeamID
-	}
-	tag, err := q.Exec(ctx, sql, m.UserID, m.OrgID, teamID, m.RoleID)
+// membershipEventPayload is the pure membership contract shared with the
+// existing V1 tuple writer. Legacy RoleID remains only in the old shared type.
+type membershipEventPayload struct {
+	OrgID  string `json:"orgId"`
+	TeamID string `json:"teamId"`
+	UserID string `json:"userId"`
+}
+
+// UpsertOrganizationMember activates an organization member and reports whether
+// the active row was inserted or reactivated. Rejoining never changes IAM
+// RoleBinding lifecycle state.
+func (s *Store) UpsertOrganizationMember(ctx context.Context, q db.Querier, orgID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `INSERT INTO organization_members(org_id,user_id) VALUES ($1,$2)
+		ON CONFLICT (org_id,user_id) DO UPDATE SET removed_at=NULL,updated_at=now()
+		WHERE organization_members.removed_at IS NOT NULL`, orgID, userID)
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
 }
 
-// RemoveMembership deletes a user's team membership row, reporting whether
-// a row was actually deleted (drives exactly-once outbox emission).
-func (s *Store) RemoveMembership(ctx context.Context, q db.Querier, m *types.Membership) (bool, error) {
-	const sql = `DELETE FROM memberships WHERE user_id = $1 AND org_id = $2 AND team_id = $3`
-	tag, err := q.Exec(ctx, sql, m.UserID, m.OrgID, m.TeamID)
+// AddTeamMembership inserts one pure team membership and reports whether it
+// changed. The composite foreign keys enforce canonical organization scope.
+func (s *Store) AddTeamMembership(ctx context.Context, q db.Querier, orgID, teamID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `INSERT INTO team_memberships(org_id,team_id,user_id) VALUES ($1,$2,$3)
+		ON CONFLICT (org_id,team_id,user_id) DO NOTHING`, orgID, teamID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// RemoveTeamMembership deletes one current team membership.
+func (s *Store) RemoveTeamMembership(ctx context.Context, q db.Querier, orgID, teamID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `DELETE FROM team_memberships WHERE org_id=$1 AND team_id=$2 AND user_id=$3`, orgID, teamID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// DeleteTeamMemberships removes only current memberships for a retired team.
+func (s *Store) DeleteTeamMemberships(ctx context.Context, q db.Querier, orgID, teamID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM team_memberships WHERE org_id=$1 AND team_id=$2`, orgID, teamID)
+	return err
+}
+
+// RemoveOrganizationMember soft-removes the organization row so immutable
+// direct-user RoleBinding versions retain their historical FK target.
+func (s *Store) RemoveOrganizationMember(ctx context.Context, q db.Querier, orgID, userID string) (bool, error) {
+	tag, err := q.Exec(ctx, `UPDATE organization_members SET removed_at=now(),updated_at=now()
+		WHERE org_id=$1 AND user_id=$2 AND removed_at IS NULL`, orgID, userID)
 	if err != nil {
 		return false, err
 	}
@@ -338,89 +363,51 @@ func (s *Store) RemoveMembership(ctx context.Context, q db.Querier, m *types.Mem
 type MembershipWithPath struct {
 	TeamID    string
 	GroupPath string
-	RoleID    string
 }
 
-// ListMembershipsWithPaths returns all of a user's memberships in an org
-// with the group's Keycloak path.
-func (s *Store) ListMembershipsWithPaths(ctx context.Context, q db.Querier, orgID, userID string) ([]MembershipWithPath, error) {
-	const sql = `SELECT m.team_id, COALESCE(t.keycloak_group_path,''), m.role_id
-	             FROM memberships m LEFT JOIN teams t ON t.id = m.team_id
-	             WHERE m.org_id = $1 AND m.user_id = $2`
-	rows, err := q.Query(ctx, sql, orgID, userID)
+// ListTeamMembershipPaths lists current pure team memberships and their
+// canonical Keycloak paths for guarded organization-member removal.
+func (s *Store) ListTeamMembershipPaths(ctx context.Context, q db.Querier, orgID, userID string) ([]MembershipWithPath, error) {
+	rows, err := q.Query(ctx, `SELECT tm.team_id,t.keycloak_group_path FROM team_memberships tm
+		JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		WHERE tm.org_id=$1 AND tm.user_id=$2 ORDER BY tm.team_id`, orgID, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []MembershipWithPath
 	for rows.Next() {
-		var mp MembershipWithPath
-		var teamID *string
-		if err := rows.Scan(&teamID, &mp.GroupPath, &mp.RoleID); err != nil {
+		var membership MembershipWithPath
+		if err := rows.Scan(&membership.TeamID, &membership.GroupPath); err != nil {
 			return nil, err
 		}
-		if teamID != nil {
-			mp.TeamID = *teamID
-		}
-		out = append(out, mp)
+		out = append(out, membership)
 	}
 	return out, rows.Err()
 }
 
-// RemoveMembershipsForUser deletes all of a user's membership rows in an
-// org, returning the removed rows so exactly one outbox event is emitted
-// per removed tuple.
-func (s *Store) RemoveMembershipsForUser(ctx context.Context, q db.Querier, orgID, userID string) ([]types.Membership, error) {
-	const sql = `DELETE FROM memberships WHERE org_id = $1 AND user_id = $2 RETURNING team_id, role_id`
-	rows, err := q.Query(ctx, sql, orgID, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []types.Membership
-	for rows.Next() {
-		var m types.Membership
-		var teamID *string
-		if err := rows.Scan(&teamID, &m.RoleID); err != nil {
-			return nil, err
-		}
-		m.OrgID = orgID
-		m.UserID = userID
-		if teamID != nil {
-			m.TeamID = *teamID
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// OrgMemberView is the org-wide console view of a user: profile, the roles
-// they hold (custom roles have no total order, so this is a sorted set, not
-// a "highest" role), and the teams they belong to.
+// OrgMemberView is the pure organization membership and team projection.
 type OrgMemberView struct {
 	UserID      string   `json:"userId"`
 	Email       string   `json:"email"`
 	DisplayName string   `json:"displayName"`
-	Roles       []string `json:"roles"`
 	Teams       []string `json:"teams"`
 }
 
-// ListOrgMembers returns org members grouped per user with their role set.
-// A non-empty query filters by case-insensitive email substring (access
-// console user picker).
+// ListOrgMembers returns active organization members and their active teams.
 func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query string) ([]OrgMemberView, error) {
-	sql := `SELECT m.user_id, COALESCE(u.email,''), COALESCE(u.display_name,''), COALESCE(r.name,''), COALESCE(t.name,'')
-	             FROM memberships m
-	             LEFT JOIN users u ON u.id = m.user_id
-	             LEFT JOIN roles r ON r.id = m.role_id
-	             LEFT JOIN teams t ON t.id = m.team_id
-	             WHERE m.org_id = $1`
+	sql := `SELECT om.user_id,COALESCE(u.email,''),COALESCE(u.display_name,''),COALESCE(t.name,'')
+		FROM organization_members om
+		LEFT JOIN users u ON u.id=om.user_id
+		LEFT JOIN team_memberships tm ON tm.org_id=om.org_id AND tm.user_id=om.user_id
+		LEFT JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		WHERE om.org_id=$1 AND om.removed_at IS NULL`
 	args := []any{orgID}
 	if query != "" {
 		sql += ` AND u.email ILIKE '%' || $2 || '%' ESCAPE '\'`
 		args = append(args, escapeLike(query))
 	}
-	sql += ` ORDER BY m.user_id`
+	sql += ` ORDER BY om.user_id,t.name`
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -429,8 +416,8 @@ func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query s
 	byUser := map[string]*OrgMemberView{}
 	var order []string
 	for rows.Next() {
-		var userID, email, displayName, roleName, teamName string
-		if err := rows.Scan(&userID, &email, &displayName, &roleName, &teamName); err != nil {
+		var userID, email, displayName, teamName string
+		if err := rows.Scan(&userID, &email, &displayName, &teamName); err != nil {
 			return nil, err
 		}
 		mv, ok := byUser[userID]
@@ -445,9 +432,6 @@ func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query s
 		if displayName != "" {
 			mv.DisplayName = displayName
 		}
-		if roleName != "" && !slices.Contains(mv.Roles, roleName) {
-			mv.Roles = append(mv.Roles, roleName)
-		}
 		if teamName != "" {
 			mv.Teams = append(mv.Teams, teamName)
 		}
@@ -457,16 +441,14 @@ func (s *Store) ListOrgMembers(ctx context.Context, q db.Querier, orgID, query s
 	}
 	out := make([]OrgMemberView, 0, len(order))
 	for _, id := range order {
-		mv := byUser[id]
-		sort.Strings(mv.Roles)
-		out = append(out, *mv)
+		out = append(out, *byUser[id])
 	}
 	return out, nil
 }
 
 // GetTeamByName resolves a team within an org.
 func (s *Store) GetTeamByName(ctx context.Context, q db.Querier, orgID, name string) (*types.Team, error) {
-	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 AND t.name = $2`
+	const sql = `SELECT ` + teamColumns + teamJoin + ` WHERE t.org_id = $1 AND t.name = $2 AND t.deleted_at IS NULL`
 	var t types.Team
 	err := q.QueryRow(ctx, sql, orgID, name).Scan(&t.ID, &t.OrgID, &t.Name, &t.DisplayName, &t.RoleID, &t.RoleName, &t.KeycloakGroupPath, &t.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -478,29 +460,27 @@ func (s *Store) GetTeamByName(ctx context.Context, q db.Querier, orgID, name str
 	return &t, nil
 }
 
-// MemberView is a membership row joined with the user profile (console
-// view); Role is the granted role's name.
+// MemberView is one pure team membership joined with the user profile.
 type MemberView struct {
 	UserID      string `json:"userId"`
 	Email       string `json:"email"`
 	DisplayName string `json:"displayName"`
-	Role        string `json:"role"`
 }
 
-// ListMembers returns team members with their user profiles. A non-empty
-// query filters by case-insensitive email substring (access console user
-// picker).
+// ListMembers returns active members of an active team with user profiles.
 func (s *Store) ListMembers(ctx context.Context, q db.Querier, orgID, teamID, query string) ([]MemberView, error) {
-	sql := `SELECT m.user_id, COALESCE(u.email,''), COALESCE(u.display_name,''), COALESCE(r.name,'')
-	             FROM memberships m LEFT JOIN users u ON u.id = m.user_id
-	             LEFT JOIN roles r ON r.id = m.role_id
-	             WHERE m.org_id = $1 AND m.team_id = $2`
+	sql := `SELECT tm.user_id,COALESCE(u.email,''),COALESCE(u.display_name,'')
+		FROM team_memberships tm
+		JOIN organization_members om ON om.org_id=tm.org_id AND om.user_id=tm.user_id AND om.removed_at IS NULL
+		JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		LEFT JOIN users u ON u.id=tm.user_id
+		WHERE tm.org_id=$1 AND tm.team_id=$2`
 	args := []any{orgID, teamID}
 	if query != "" {
 		sql += ` AND u.email ILIKE '%' || $3 || '%' ESCAPE '\'`
 		args = append(args, escapeLike(query))
 	}
-	sql += ` ORDER BY m.user_id`
+	sql += ` ORDER BY tm.user_id`
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -509,7 +489,7 @@ func (s *Store) ListMembers(ctx context.Context, q db.Querier, orgID, teamID, qu
 	var out []MemberView
 	for rows.Next() {
 		var mv MemberView
-		if err := rows.Scan(&mv.UserID, &mv.Email, &mv.DisplayName, &mv.Role); err != nil {
+		if err := rows.Scan(&mv.UserID, &mv.Email, &mv.DisplayName); err != nil {
 			return nil, err
 		}
 		out = append(out, mv)
@@ -553,6 +533,7 @@ type Service struct {
 	planLimits     planlimits.PlanLimitsProvider
 	limitEvaluator planlimits.Evaluator
 	metering       planlimits.MeteringEventEmitter
+	iamDefaults    IAMDefaultsSeeder
 }
 
 func NewService(d *db.DB, idp IdentityProvider, store *Store, auditStore *audit.Store) *Service {
@@ -734,6 +715,10 @@ func (s *Service) createTenant(ctx context.Context, actor, creatorUserID, slug, 
 				return err
 			}
 		}
+		// All stable team IDs exist before RoleBinding subject resolution.
+		if err := s.seedIAMDefaults(ctx, tx, org.ID); err != nil {
+			return fmt.Errorf("tenancy: seed IAM defaults: %w", err)
+		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: org.ID, Actor: actor, Action: "tenant.created", ObjectType: "organization", ObjectID: org.ID,
 		}); err != nil {
@@ -816,10 +801,11 @@ func (s *Service) createTenant(ctx context.Context, actor, creatorUserID, slug, 
 			if err := s.store.UpsertUser(ctx, tx, &types.User{ID: creatorUserID}); err != nil {
 				return err
 			}
+			if _, err := s.store.UpsertOrganizationMember(ctx, tx, org.ID, creatorUserID); err != nil {
+				return err
+			}
 			for _, j := range joins {
-				if _, err := s.store.AddMembership(ctx, tx, &types.Membership{
-					UserID: creatorUserID, OrgID: org.ID, TeamID: j.team.ID, RoleID: j.team.RoleID,
-				}); err != nil {
+				if _, err := s.store.AddTeamMembership(ctx, tx, org.ID, j.team.ID, creatorUserID); err != nil {
 					return err
 				}
 				if err := s.audit.Record(ctx, tx, &types.AuditEvent{
@@ -827,8 +813,8 @@ func (s *Service) createTenant(ctx context.Context, actor, creatorUserID, slug, 
 				}); err != nil {
 					return err
 				}
-				if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, types.MembershipPayload{
-					OrgID: org.ID, TeamID: j.team.ID, UserID: creatorUserID, RoleID: j.team.RoleID,
+				if err := audit.AppendOutbox(ctx, tx, org.ID, types.EventMembershipAdded, membershipEventPayload{
+					OrgID: org.ID, TeamID: j.team.ID, UserID: creatorUserID,
 				}); err != nil {
 					return err
 				}
@@ -956,6 +942,9 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 	if pending {
 		return nil, ErrTeamDeletionPending
 	}
+	if err := s.assertTeamReactivationReady(ctx, s.db.Pool, org.ID, team.Name); err != nil {
+		return nil, err
+	}
 	// The Keycloak group is created first (idempotent by path); the DB tx
 	// then records the projection + audit + outbox atomically. The active
 	// tombstone check is repeated under the org lock. A completed intent for
@@ -972,6 +961,9 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 		}
 		err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 			if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
+				return err
+			}
+			if err := s.assertTeamReactivationReady(ctx, tx, org.ID, team.Name); err != nil {
 				return err
 			}
 			pending, err := s.store.HasPendingGroupIntent(ctx, tx, team.KeycloakGroupPath)
@@ -1018,6 +1010,13 @@ func (s *Service) CreateTeam(ctx context.Context, actor, slug, name, roleID stri
 	return team, nil
 }
 
+// CreatePureTeam creates a team without exposing caller-selected role
+// assignment. The built-in viewer association is private V1 storage
+// compatibility only; no IAM document or RoleBinding is changed.
+func (s *Service) CreatePureTeam(ctx context.Context, actor, slug, name string) (*types.Team, error) {
+	return s.CreateTeam(ctx, actor, slug, name, authz.BuiltinRoleViewer)
+}
+
 // EnsureTeam returns the named team, creating it (Keycloak group + DB row
 // + audit/outbox) bound to the named org role when missing — the scaffold
 // binding-rbac seam (M8.W4, plan §6): component maintainer teams follow
@@ -1059,10 +1058,8 @@ func (s *Service) ensureTeam(ctx context.Context, actor string, org *types.Organ
 // by the stable team ID are immutable (ADR-0007), so no Keycloak call or
 // outbox event is needed — only the DB projection and audit row change.
 func (s *Service) UpdateTeam(ctx context.Context, actor, slug, name, displayName string) (*types.Team, error) {
-	for _, anchor := range builtinAnchorTeam {
-		if anchor == name {
-			return nil, ErrDefaultTeam
-		}
+	if isDefaultTeam(name) {
+		return nil, ErrDefaultTeam
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
@@ -1110,16 +1107,21 @@ func resourceTargetGrantsForTeam(ctx context.Context, q db.Querier, teamID strin
 	return out, rows.Err()
 }
 
+// deleteResourceTargetGrantsForTeam preserves the existing V1 retraction now
+// that team retirement no longer hard-cascades legacy grants.
+func deleteResourceTargetGrantsForTeam(ctx context.Context, q db.Querier, teamID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM resource_target_grants WHERE team_id=$1`, teamID)
+	return err
+}
+
 // DeleteTeam removes a non-default team: membership rows, the DB row, and
 // the Keycloak group. The outbox team.deleted event retracts the team's
 // org permission tuples from OpenFGA. The admin guardrail is re-checked
 // inside the TX: deleting the last team whose role carries tenant.admin is
 // rejected (tenant lockout).
 func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) error {
-	for _, anchor := range builtinAnchorTeam {
-		if anchor == name {
-			return ErrDefaultTeam
-		}
+	if isDefaultTeam(name) {
+		return ErrDefaultTeam
 	}
 	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
 	if err != nil {
@@ -1145,8 +1147,11 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 	if err != nil {
 		return err
 	}
-	role, err := s.store.GetRoleByID(ctx, s.db.Pool, org.ID, existing.RoleID)
+	lifecycle, err := s.iamLifecycle()
 	if err != nil {
+		return err
+	}
+	if err := lifecycle.ValidateTeamRetirement(ctx, s.db.Pool, org.ID, existing.ID); err != nil {
 		return err
 	}
 	resolver, ok := s.idp.(groupIDResolver)
@@ -1166,12 +1171,28 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 		if err := s.store.LockOrgForGuardrail(ctx, tx, org.ID); err != nil {
 			return err
 		}
+		if err := lifecycle.ValidateTeamRetirement(ctx, tx, org.ID, existing.ID); err != nil {
+			return err
+		}
+		// Soft retirement locks the stable team row before the V1 grant snapshot.
+		// SetGrant takes the same row lock and rechecks active state, so every
+		// committed grant is either included here or rejected after retirement.
+		deleted, err = s.store.DeleteTeam(ctx, tx, org.ID, name)
+		if err != nil {
+			return err
+		}
+		role, err := s.store.GetRoleByID(ctx, tx, org.ID, deleted.RoleID)
+		if err != nil {
+			return err
+		}
 		targetGrants, err := resourceTargetGrantsForTeam(ctx, tx, existing.ID)
 		if err != nil {
 			return err
 		}
-		deleted, err = s.store.DeleteTeam(ctx, tx, org.ID, name)
-		if err != nil {
+		if err := deleteResourceTargetGrantsForTeam(ctx, tx, existing.ID); err != nil {
+			return err
+		}
+		if err := s.store.DeleteTeamMemberships(ctx, tx, org.ID, existing.ID); err != nil {
 			return err
 		}
 		ok, err := s.store.AdminGuardrailHolds(ctx, tx, org.ID)

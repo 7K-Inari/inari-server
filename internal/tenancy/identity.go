@@ -538,9 +538,15 @@ func (s *Store) SetIdentityClientStatus(ctx context.Context, q db.Querier, orgID
 
 // UpdateTeamRole sets the org role a team grants (RBAC mappings route).
 func (s *Store) UpdateTeamRole(ctx context.Context, q db.Querier, teamID, roleID string) error {
-	const sql = `UPDATE teams SET role_id=$2 WHERE id=$1`
-	_, err := q.Exec(ctx, sql, teamID, roleID)
-	return err
+	const sql = `UPDATE teams SET role_id=$2 WHERE id=$1 AND deleted_at IS NULL`
+	tag, err := q.Exec(ctx, sql, teamID, roleID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrTeamNotFound
+	}
+	return nil
 }
 
 type rowScanner interface {

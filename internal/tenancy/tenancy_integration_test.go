@@ -956,183 +956,6 @@ func TestTeamLifecycle(t *testing.T) {
 	}
 }
 
-func TestOrgMemberRoleLifecycle(t *testing.T) {
-	database := setupDB(t)
-	ctx := context.Background()
-	idp := newFakeIdP()
-	idp.users["user-2"] = true
-	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
-	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Unknown user rejected.
-	if err := svc.SetMemberRole(ctx, "user-1", "acme", "ghost", "viewer"); !errors.Is(err, tenancy.ErrUserNotFound) {
-		t.Fatalf("SetMemberRole ghost: %v, want ErrUserNotFound", err)
-	}
-
-	// New member via PUT.
-	if err := svc.SetMemberRole(ctx, "user-1", "acme", "user-2", "viewer"); err != nil {
-		t.Fatalf("SetMemberRole: %v", err)
-	}
-	if got := idp.orgMembers[org.KeycloakOrgID]; len(got) != 2 {
-		t.Errorf("org members = %v, want 2", got)
-	}
-	if got := idp.grpMembers["tenant-acme/viewers"]; len(got) != 1 || got[0] != "user-2" {
-		t.Errorf("viewers members = %v", got)
-	}
-
-	// Org-wide view groups per user with highest role.
-	members, err := svc.ListOrgMembers(ctx, org.ID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(members) != 2 {
-		t.Fatalf("org members = %+v", members)
-	}
-	var u2 *tenancy.OrgMemberView
-	for i := range members {
-		if members[i].UserID == "user-2" {
-			u2 = &members[i]
-		}
-	}
-	if u2 == nil || len(u2.Roles) != 1 || u2.Roles[0] != "viewer" || u2.Email != "user-2@example.com" {
-		t.Errorf("user-2 view = %+v", u2)
-	}
-	if len(u2.Teams) != 1 || u2.Teams[0] != "viewers" {
-		t.Errorf("user-2 teams = %v", u2.Teams)
-	}
-
-	// Role change: viewer → org-admin (lazily materializes org-admins).
-	if err := svc.SetMemberRole(ctx, "user-1", "acme", "user-2", "admin"); err != nil {
-		t.Fatalf("SetMemberRole org-admin: %v", err)
-	}
-	if got := idp.grpMembers["tenant-acme/viewers"]; len(got) != 0 {
-		t.Errorf("viewers members after change = %v", got)
-	}
-	if got := idp.grpMembers["tenant-acme/org-admins"]; len(got) != 2 {
-		t.Errorf("org-admins members = %v, want creator + user-2", got)
-	}
-	hasRole, err := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-2", "deployments.create")
-	if err != nil || !hasRole {
-		t.Errorf("user-2 lacks deployments.create: err=%v", err)
-	}
-
-	// The org-admins team now exists and grants admin via the outbox.
-	rec := &recordingStore{}
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	adminTuple := false
-	for _, tp := range rec.written {
-		if tp.Relation == "tenant_admin" && tp.Object == authz.OrgObject(org.ID) {
-			adminTuple = true
-		}
-	}
-	if !adminTuple {
-		t.Errorf("no tenant_admin tuple written; got %v", rec.written)
-	}
-
-	// Audit: member.added then member.role_changed.
-	events, err := audit.NewStore().List(ctx, database.Pool, org.ID, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var added, changed bool
-	for _, e := range events {
-		if e.Action == "member.added" && e.ObjectID == "user-2" {
-			added = true
-		}
-		if e.Action == "member.role_changed" && e.ObjectID == "user-2" {
-			changed = true
-		}
-	}
-	if !added || !changed {
-		t.Errorf("audit member.added=%v member.role_changed=%v", added, changed)
-	}
-
-	// Idempotent re-PUT: no new audit rows.
-	if err := svc.SetMemberRole(ctx, "user-1", "acme", "user-2", "admin"); err != nil {
-		t.Fatal(err)
-	}
-	events2, _ := audit.NewStore().List(ctx, database.Pool, org.ID, 30)
-	if len(events2) != len(events) {
-		t.Errorf("idempotent PUT added audit rows: %d -> %d", len(events), len(events2))
-	}
-
-	// Remove from the org entirely.
-	if err := svc.RemoveOrgMember(ctx, "user-1", "acme", "user-2"); err != nil {
-		t.Fatalf("RemoveOrgMember: %v", err)
-	}
-	if got := idp.orgMembers[org.KeycloakOrgID]; len(got) != 1 {
-		t.Errorf("org members after remove = %v, want [user-1]", got)
-	}
-	if got := idp.grpMembers["tenant-acme/org-admins"]; len(got) != 1 || got[0] != "user-1" {
-		t.Errorf("org-admins members after remove = %v, want only creator", got)
-	}
-	if has, _ := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-2", "tenant.read"); has {
-		t.Error("user-2 still has a role after org removal")
-	}
-	events3, _ := audit.NewStore().List(ctx, database.Pool, org.ID, 30)
-	removedAudit := false
-	for _, e := range events3 {
-		if e.Action == "member.removed" && e.ObjectID == "user-2" {
-			removedAudit = true
-		}
-	}
-	if !removedAudit {
-		t.Error("no member.removed audit event")
-	}
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	memberDeleted := false
-	for _, tp := range rec.deleted {
-		if tp.User == "user:user-2" && tp.Relation == "member" {
-			memberDeleted = true
-		}
-	}
-	if !memberDeleted {
-		t.Errorf("no membership tuple deleted; got %v", rec.deleted)
-	}
-
-	// Removing a non-member is a no-op (idempotent).
-	if err := svc.RemoveOrgMember(ctx, "user-1", "acme", "user-2"); err != nil {
-		t.Errorf("repeat RemoveOrgMember: %v", err)
-	}
-}
-
-// TestSetMemberRoleSameRoleDifferentTeam reproduces a membership loss bug:
-// memberships are keyed (user_id, org_id, role), so when a user holds role R
-// via custom team T and PUT sets role R (anchor team A), the anchor insert
-// conflicts and is skipped while T's row is removed — leaving zero rows.
-func TestSetMemberRoleSameRoleDifferentTeam(t *testing.T) {
-	database := setupDB(t)
-	ctx := context.Background()
-	idp := newFakeIdP()
-	idp.users["user-2"] = true
-	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
-	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "ops", "viewer"); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.AddMember(ctx, "user-1", "acme", "ops", "user-2"); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.SetMemberRole(ctx, "user-1", "acme", "user-2", "viewer"); err != nil {
-		t.Fatal(err)
-	}
-	hasRole, err := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-2", "tenant.read")
-	if err != nil || !hasRole {
-		t.Errorf("user-2 lost viewer role after same-role PUT: err=%v", err)
-	}
-}
-
 // relationGate grants a fixed relation on any org object (fine PEP stub).
 // Like the OpenFGA model, admin implies viewer.
 // relationGate grants a coarse persona's permission relations: "admin"
@@ -1225,7 +1048,7 @@ func TestTenantSettingsHTTP(t *testing.T) {
 	if code, _ := do(viewerSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"x"}`); code != http.StatusForbidden {
 		t.Errorf("viewer POST team: got %d, want 403", code)
 	}
-	if code, _ := do(viewerSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"roleId":"viewer"}`); code != http.StatusForbidden {
+	if code, _ := do(viewerSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"teams":[]}`); code != http.StatusForbidden {
 		t.Errorf("viewer PUT member: got %d, want 403", code)
 	}
 
@@ -1240,7 +1063,7 @@ func TestTenantSettingsHTTP(t *testing.T) {
 	}
 
 	// Admin: team CRUD.
-	if code, body := do(adminSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"ops","roleId":"editor"}`); code != http.StatusOK {
+	if code, body := do(adminSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"ops"}`); code != http.StatusOK {
 		t.Fatalf("admin POST team: got %d %s, want 200", code, body)
 	}
 	if code, _ := do(adminSrv, http.MethodPost, "/api/v1/tenants/acme/teams", `{"name":"ops"}`); code != http.StatusConflict {
@@ -1253,12 +1076,12 @@ func TestTenantSettingsHTTP(t *testing.T) {
 		t.Errorf("delete team: got %d, want 200/204", code)
 	}
 
-	// Admin: member role PUT/DELETE.
-	if code, body := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"roleId":"editor"}`); code != http.StatusOK && code != http.StatusNoContent {
+	// Admin: optional-team invitation and removal.
+	if code, body := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"teams":["developers"]}`); code != http.StatusOK && code != http.StatusNoContent {
 		t.Fatalf("admin PUT member: got %d %s", code, body)
 	}
-	if code, _ := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"roleId":"bogus"}`); code != http.StatusBadRequest {
-		t.Errorf("invalid role: got %d, want 400", code)
+	if code, _ := do(adminSrv, http.MethodPut, "/api/v1/tenants/acme/members/user-2", `{"teams":["ghost"]}`); code != http.StatusNotFound {
+		t.Errorf("invalid team: got %d, want 404", code)
 	}
 	if code, body := do(adminSrv, http.MethodGet, "/api/v1/tenants/acme/members", ""); code != http.StatusOK {
 		t.Fatalf("admin GET members: got %d %s", code, body)
@@ -1317,12 +1140,15 @@ func TestMemberEmailResolution(t *testing.T) {
 	if err != nil || !hasRole {
 		t.Errorf("user-2 lacks deployments.create: err=%v", err)
 	}
-	// SetMemberRole by email resolves too.
-	if err := svc.SetMemberRole(ctx, "user-1", "acme", "user-2@example.com", "viewer"); err != nil {
-		t.Fatalf("SetMemberRole by email: %v", err)
+	// Invitation by email adds another team without replacing the first.
+	if err := svc.InviteMember(ctx, "user-1", "acme", "user-2@example.com", []string{"viewers"}); err != nil {
+		t.Fatalf("InviteMember by email: %v", err)
 	}
 	isViewer, err := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-2", "tenant.read")
 	if err != nil || !isViewer {
-		t.Errorf("user-2 lost viewer role after email SetMemberRole: err=%v", err)
+		t.Errorf("user-2 lost viewer role after email invite: err=%v", err)
+	}
+	if got := idp.grpMembers["tenant-acme/developers"]; len(got) != 1 || got[0] != "user-2" {
+		t.Errorf("developers membership was replaced by later invite: %v", got)
 	}
 }

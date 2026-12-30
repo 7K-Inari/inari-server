@@ -169,8 +169,30 @@ func (s *Store) DeleteRole(ctx context.Context, q db.Querier, orgID, id string) 
 	return nil
 }
 
-// ListTeamIDsForRole returns the IDs of teams bound to a role (drives the
-// role.updated tuple rewrite).
+// ListActiveTeamIDsForRole returns only active teams for role.updated tuple
+// rewrites. Retired stable IDs retain their role FK for history but must not
+// receive fresh V1 organization permissions.
+func (s *Store) ListActiveTeamIDsForRole(ctx context.Context, q db.Querier, roleID string) ([]string, error) {
+	const sql = `SELECT id FROM teams WHERE role_id = $1 AND deleted_at IS NULL ORDER BY name`
+	rows, err := q.Query(ctx, sql, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListTeamIDsForRole returns every current or retired team referencing a role.
+// Role deletion must retain this historical-reference check because the FK
+// still prevents deleting the role row.
 func (s *Store) ListTeamIDsForRole(ctx context.Context, q db.Querier, roleID string) ([]string, error) {
 	const sql = `SELECT id FROM teams WHERE role_id = $1 ORDER BY name`
 	rows, err := q.Query(ctx, sql, roleID)
@@ -206,8 +228,13 @@ func (s *Store) LockOrgForGuardrail(ctx context.Context, q db.Querier, orgID str
 // violating change rolls back.
 func (s *Store) AdminGuardrailHolds(ctx context.Context, q db.Querier, orgID string) (bool, error) {
 	const sql = `SELECT EXISTS(
-		SELECT 1 FROM teams t JOIN roles r ON r.id = t.role_id
-		WHERE t.org_id = $1 AND r.permissions @> '["tenant.admin"]'::jsonb)`
+		SELECT 1 FROM teams t JOIN roles r ON r.id=t.role_id
+		WHERE t.org_id=$1 AND t.deleted_at IS NULL AND r.permissions @> '["tenant.admin"]'::jsonb
+		  AND EXISTS (
+		    SELECT 1 FROM team_memberships tm
+		    JOIN organization_members om ON om.org_id=tm.org_id AND om.user_id=tm.user_id AND om.removed_at IS NULL
+		    WHERE tm.org_id=t.org_id AND tm.team_id=t.id
+		  ))`
 	var ok bool
 	return ok, q.QueryRow(ctx, sql, orgID).Scan(&ok)
 }
@@ -217,8 +244,11 @@ func (s *Store) AdminGuardrailHolds(ctx context.Context, q db.Querier, orgID str
 // tuple sweep (approvals fallback, issue #74).
 func (s *Store) HasPermission(ctx context.Context, q db.Querier, orgID, userID, permission string) (bool, error) {
 	const sql = `SELECT EXISTS(
-		SELECT 1 FROM memberships m JOIN roles r ON r.id = m.role_id
-		WHERE m.org_id = $1 AND m.user_id = $2 AND r.permissions @> $3::jsonb)`
+		SELECT 1 FROM organization_members om
+		JOIN team_memberships tm ON tm.org_id=om.org_id AND tm.user_id=om.user_id
+		JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		JOIN roles r ON r.org_id=t.org_id AND r.id=t.role_id
+		WHERE om.org_id=$1 AND om.user_id=$2 AND om.removed_at IS NULL AND r.permissions @> $3::jsonb)`
 	needle, err := jsonBytes([]string{permission})
 	if err != nil {
 		return false, err
@@ -230,8 +260,11 @@ func (s *Store) HasPermission(ctx context.Context, q db.Querier, orgID, userID, 
 // ListMemberRoleNames returns the distinct role names a user holds in an
 // org via memberships (the /me/permissions roles projection).
 func (s *Store) ListMemberRoleNames(ctx context.Context, q db.Querier, orgID, userID string) ([]string, error) {
-	const sql = `SELECT DISTINCT r.name FROM memberships m JOIN roles r ON r.id = m.role_id
-	             WHERE m.org_id = $1 AND m.user_id = $2 ORDER BY r.name`
+	const sql = `SELECT DISTINCT r.name FROM organization_members om
+		JOIN team_memberships tm ON tm.org_id=om.org_id AND tm.user_id=om.user_id
+		JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id AND t.deleted_at IS NULL
+		JOIN roles r ON r.org_id=t.org_id AND r.id=t.role_id
+		WHERE om.org_id=$1 AND om.user_id=$2 AND om.removed_at IS NULL ORDER BY r.name`
 	rows, err := q.Query(ctx, sql, orgID, userID)
 	if err != nil {
 		return nil, err
@@ -403,7 +436,7 @@ func (s *Service) UpdateRole(ctx context.Context, actor, slug, name string, patc
 		if !ok {
 			return ErrAdminGuardrail
 		}
-		teamIDs, err := s.store.ListTeamIDsForRole(ctx, tx, role.ID)
+		teamIDs, err := s.store.ListActiveTeamIDsForRole(ctx, tx, role.ID)
 		if err != nil {
 			return err
 		}

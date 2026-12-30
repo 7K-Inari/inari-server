@@ -44,13 +44,21 @@ type GroupUserLister interface {
 	ListGroupMemberUsers(ctx context.Context, groupPath string) ([]*types.User, error)
 }
 
+// TeamMembershipReconciliation coordinates the current invocation's V1 tuple
+// changes with the pure DB projection. Compensate undoes only Apply's own
+// additions/deletions; it never restores a wholesale stale snapshot.
+type TeamMembershipReconciliation struct {
+	Apply      func(context.Context) error
+	Compensate func(context.Context) error
+}
+
 // TeamMemberProjector projects a Keycloak team group's membership into the
 // DB users/memberships projection (tenancy.Service seam). Implementations
 // must be idempotent and must NOT emit membership outbox events: this
 // reconciler converges the FGA tuples itself, and the outbox tuple writer
 // stays scoped to the invite API (single-writer discipline, ADR-0004).
 type TeamMemberProjector interface {
-	SyncTeamMembers(ctx context.Context, ref TeamGroupRef, members []*types.User) error
+	SyncTeamMembers(ctx context.Context, ref TeamGroupRef, members []*types.User, reconciliation ...TeamMembershipReconciliation) error
 }
 
 // OrgTeamSync reconciles Keycloak org-team group membership to
@@ -94,10 +102,9 @@ func (s *OrgTeamSync) SyncOnce(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// reconcileTeamGroup fetches the group's members once and converges both
-// derived states from it. Tuple convergence and DB projection are
-// independent: a failure in one does not suppress the other, and both
-// retry on the next tick.
+// reconcileTeamGroup fetches the group's members once and coordinates both
+// derived states through the tenancy organization lock. The projector decides
+// whether to commit or compensate this invocation's V1 tuple changes.
 func (s *OrgTeamSync) reconcileTeamGroup(ctx context.Context, g TeamGroupRef) error {
 	users, err := s.users.ListGroupMemberUsers(ctx, g.GroupPath)
 	if err != nil {
@@ -114,14 +121,74 @@ func (s *OrgTeamSync) reconcileTeamGroup(ctx context.Context, g TeamGroupRef) er
 		}
 		desired = append(desired, tuple)
 	}
-	var errs []error
-	if err := reconcileDesiredTuples(ctx, s.store, desired, TeamObject(g.TeamID), RelationMember); err != nil {
-		errs = append(errs, err)
+	var compensate func(context.Context) error
+	reconciliation := TeamMembershipReconciliation{
+		Apply: func(applyCtx context.Context) error {
+			var err error
+			compensate, err = s.applyTeamMembership(applyCtx, desired, TeamObject(g.TeamID))
+			return err
+		},
+		Compensate: func(compensateCtx context.Context) error {
+			if compensate == nil {
+				return nil
+			}
+			return compensate(compensateCtx)
+		},
 	}
-	if err := s.projection.SyncTeamMembers(ctx, g, users); err != nil {
-		errs = append(errs, err)
+	return s.projection.SyncTeamMembers(ctx, g, users, reconciliation)
+}
+
+// applyTeamMembership records only this invocation's changes and returns their
+// idempotent inverse. It does not snapshot or restore unrelated tuple writes.
+func (s *OrgTeamSync) applyTeamMembership(ctx context.Context, desired []Tuple, object string) (func(context.Context) error, error) {
+	existing, err := s.store.ReadTuples(ctx, object, RelationMember)
+	if err != nil {
+		return nil, err
 	}
-	return errors.Join(errs...)
+	want := make(map[string]bool, len(desired))
+	for _, tuple := range desired {
+		want[tuple.User] = true
+	}
+	actual := make(map[string]bool, len(existing))
+	for _, tuple := range existing {
+		actual[tuple.User] = true
+	}
+	var writes, deletes []Tuple
+	for _, tuple := range desired {
+		if !actual[tuple.User] {
+			writes = append(writes, tuple)
+		}
+	}
+	for _, tuple := range existing {
+		if !want[tuple.User] {
+			deletes = append(deletes, tuple)
+		}
+	}
+	compensate := func(compensateCtx context.Context) error {
+		var errs []error
+		if len(writes) > 0 {
+			if err := s.store.DeleteTuples(compensateCtx, writes); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if len(deletes) > 0 {
+			if err := s.store.WriteTuples(compensateCtx, deletes); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	}
+	if len(writes) > 0 {
+		if err := s.store.WriteTuples(ctx, writes); err != nil {
+			return compensate, err
+		}
+	}
+	if len(deletes) > 0 {
+		if err := s.store.DeleteTuples(ctx, deletes); err != nil {
+			return compensate, err
+		}
+	}
+	return compensate, nil
 }
 
 // Run reconciles on a ticker until ctx is cancelled; errors are logged, not

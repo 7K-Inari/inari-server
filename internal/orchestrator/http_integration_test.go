@@ -105,8 +105,15 @@ func itDatabase(t *testing.T) *db.DB {
 		INSERT INTO roles (org_id, name, display_name, builtin, permissions) VALUES
 		  ('org:1','editor','Developer',true,'["tenant.read","catalog.manage","deployments.create","extensions.invoke","approvals.manage"]'),
 		  ('org:1','operator','Platform Engineer',true,'["tenant.read","tenant.members.manage","clusters.register","cloudaccounts.manage","zones.manage","fleet.manage","policies.manage","secretstores.manage","extensions.manage","extensions.invoke","catalog.manage","deployments.create","approvals.manage"]');
-		INSERT INTO memberships (user_id, org_id, role_id) SELECT 'user-1','org:1',id FROM roles WHERE org_id='org:1' AND name='editor';
-		INSERT INTO memberships (user_id, org_id, role_id) SELECT 'user-2','org:1',id FROM roles WHERE org_id='org:1' AND name='operator';
+		INSERT INTO teams (org_id,name,role_id,keycloak_group_path)
+		  SELECT 'org:1','editors',id,'tenant-acme/editors' FROM roles WHERE org_id='org:1' AND name='editor';
+		INSERT INTO teams (org_id,name,role_id,keycloak_group_path)
+		  SELECT 'org:1','operators',id,'tenant-acme/operators' FROM roles WHERE org_id='org:1' AND name='operator';
+		INSERT INTO organization_members (org_id,user_id) VALUES ('org:1','user-1'),('org:1','user-2');
+		INSERT INTO team_memberships (org_id,team_id,user_id)
+		  SELECT 'org:1',id,'user-1' FROM teams WHERE org_id='org:1' AND name='editors';
+		INSERT INTO team_memberships (org_id,team_id,user_id)
+		  SELECT 'org:1',id,'user-2' FROM teams WHERE org_id='org:1' AND name='operators';
 		INSERT INTO clusters (id, org_id, name, state) VALUES ('cluster-1','org:1','kind-dev','active');
 		INSERT INTO tenant_git_repos (id, org_id, name, repo, scope, commit_policy, base_branch, is_default)
 		  VALUES ('baseline-1','org:1','baseline','inari-dev/acme-inari-state','platform','direct','main',true);`

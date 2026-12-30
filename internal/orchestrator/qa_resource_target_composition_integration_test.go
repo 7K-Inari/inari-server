@@ -116,7 +116,10 @@ func newQADeploymentEnvironment(t *testing.T) *qaDeploymentEnvironment {
 		VALUES ('org:1', 'qa-deployers', $1, '/tenant-acme/qa-deployers') RETURNING id`, roleID).Scan(&teamID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `UPDATE memberships SET team_id=$1 WHERE org_id='org:1' AND user_id='user-1'`, teamID); err != nil {
+	if _, err := database.Pool.Exec(ctx, `DELETE FROM team_memberships WHERE org_id='org:1' AND user_id='user-1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO team_memberships(org_id,team_id,user_id) VALUES ('org:1',$1,'user-1')`, teamID); err != nil {
 		t.Fatal(err)
 	}
 	authorizer := &qaDeploymentAuthorizer{allow: true}
@@ -194,7 +197,7 @@ func TestQARealResolverApprovalResumeRevocation(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "membership":
-				if _, err := env.database.Pool.Exec(ctx, `DELETE FROM memberships WHERE org_id='org:1' AND user_id='user-1'`); err != nil {
+				if _, err := env.database.Pool.Exec(ctx, `DELETE FROM team_memberships WHERE org_id='org:1' AND user_id='user-1'`); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -44,9 +44,19 @@ func setupStore(t *testing.T) (*db.DB, context.Context, string, string) {
 	if _, err := database.Pool.Exec(ctx, `INSERT INTO users (id) VALUES ('alice')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `INSERT INTO memberships (user_id, org_id, team_id, role_id)
-		VALUES ('alice', 'org:store', $1, $2)`, teamID, roleID); err != nil {
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO organization_members(org_id,user_id) VALUES ('org:store','alice')`); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO team_memberships(org_id,team_id,user_id)
+		VALUES ('org:store',$1,'alice')`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	var legacyRows int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM memberships`).Scan(&legacyRows); err != nil {
+		t.Fatal(err)
+	}
+	if legacyRows != 0 {
+		t.Fatalf("fixture requires zero legacy membership rows, got %d", legacyRows)
 	}
 	return database, ctx, teamID, roleID
 }
@@ -117,6 +127,74 @@ func TestStoreTargetRevisionAndGrantFence(t *testing.T) {
 	allowed, err = s.GrantAllows(ctx, database.Pool, target.OrgID, "alice", []string{target.ID}, ActionView)
 	if err != nil || allowed[target.ID] {
 		t.Errorf("revoked grant still allows view: %v, %v", allowed, err)
+	}
+}
+
+func TestGrantAllowsRequiresActivePureOrganizationAndTeamMembership(t *testing.T) {
+	database, ctx, teamID, _ := setupStore(t)
+	s := NewStore()
+	if err := s.Create(ctx, database.Pool, testTarget("target-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetGrant(ctx, database.Pool, &Grant{TargetID: "target-1", TeamID: teamID, Relation: ActionUse}); err != nil {
+		t.Fatal(err)
+	}
+	allows := func() bool {
+		t.Helper()
+		allowed, err := s.GrantAllows(ctx, database.Pool, "org:store", "user:alice", []string{"target-1"}, ActionUse)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return allowed["target-1"]
+	}
+	if !allows() {
+		t.Fatal("active pure membership did not allow the granted target")
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE organization_members SET removed_at=now() WHERE org_id='org:store' AND user_id='alice'`); err != nil {
+		t.Fatal(err)
+	}
+	if allows() {
+		t.Fatal("removed organization member retained target access")
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE organization_members SET removed_at=NULL WHERE org_id='org:store' AND user_id='alice'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `DELETE FROM team_memberships WHERE org_id='org:store' AND team_id=$1 AND user_id='alice'`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	if allows() {
+		t.Fatal("stale team membership retained target access")
+	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO team_memberships(org_id,team_id,user_id) VALUES ('org:store',$1,'alice')`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET deleted_at=now() WHERE id=$1`, teamID); err != nil {
+		t.Fatal(err)
+	}
+	if allows() {
+		t.Fatal("retired team retained target access")
+	}
+	err := s.SetGrant(ctx, database.Pool, &Grant{TargetID: "target-1", TeamID: teamID, Relation: ActionProvision})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("grant on retired team error = %v, want ErrConflict", err)
+	}
+	var retiredRelation string
+	if err := database.Pool.QueryRow(ctx, `SELECT relation FROM resource_target_grants WHERE target_id='target-1' AND team_id=$1`, teamID).Scan(&retiredRelation); err != nil {
+		t.Fatal(err)
+	}
+	if retiredRelation != string(ActionUse) {
+		t.Fatalf("retired team grant changed to %q, want unchanged %q", retiredRelation, ActionUse)
+	}
+	allowed, err := s.GrantAllows(ctx, database.Pool, "org:other", "alice", []string{"target-1"}, ActionUse)
+	if err != nil || allowed["target-1"] {
+		t.Fatalf("cross-organization fence = %v, %v; want deny", allowed, err)
+	}
+	var legacy int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM memberships`).Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy != 0 {
+		t.Fatalf("legacy membership rows = %d, want zero", legacy)
 	}
 }
 

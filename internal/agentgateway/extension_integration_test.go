@@ -321,9 +321,10 @@ func TestExtensionInvokeDisconnectDuringWait(t *testing.T) {
 	header.Set(MetadataCluster, cluster.ID)
 	header.Set(MetadataTenant, "org:1")
 	header.Set("Authorization", "Bearer ext-jwt")
-	session := mustAdmitSession(t, r.gw, cluster.ID)
+	r.gw.cfg.SessionRenewInterval = 20 * time.Millisecond
 	liveStore := &observedLiveSessionStore{sessionStore: r.gw.sessionStore, observed: make(chan liveObservation, 4)}
 	r.gw.sessionStore = liveStore
+	session := mustAdmitSession(t, r.gw, cluster.ID)
 
 	invokeCtx, cancelInvoke := context.WithCancel(ctx)
 	defer cancelInvoke()

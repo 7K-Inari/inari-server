@@ -127,7 +127,7 @@ func (s *SemanticService) listKind(ctx context.Context, subject authz.Subject, o
 	end := min(opts.Offset+opts.Limit, len(candidates))
 	pageCandidates := candidates[opts.Offset:end]
 	page := &SemanticListPage{}
-	if len(candidates) > end {
+	if len(candidates) > end && end <= capabilities.MaxSemanticOffset {
 		next := end
 		page.NextOffset = &next
 	}

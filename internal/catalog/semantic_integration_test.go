@@ -272,4 +272,15 @@ func TestSemanticListPaginationBoundsAndDeniedProgress(t *testing.T) {
 	if len(page.Items) != 1 || page.Items[0].ID != "global/item-100" || page.NextOffset != nil {
 		t.Fatalf("page after denied first page = %+v, want the 101st candidate", page)
 	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO catalog_items(id,source,name,snapshot_present)
+		SELECT 'global/bulk-' || g,'platform','bulk-' || g,TRUE FROM generate_series(1,9901) AS g`); err != nil {
+		t.Fatal(err)
+	}
+	page, err = service.ListVisible(ctx, subject, "org:a", types.CatalogListOptions{Limit: 1, Offset: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.NextOffset != nil {
+		t.Fatalf("maximum-offset page = %+v, want one item and no out-of-range continuation", page)
+	}
 }

@@ -17,9 +17,10 @@ import (
 // projection. The response is a flat struct so new flags are additive,
 // non-breaking changes.
 type MeHandler struct {
-	authz   authz.Authorizer
-	tenants MeTenantResolver
-	members MeMembershipResolver
+	authz    authz.Authorizer
+	tenants  MeTenantResolver
+	members  MeMembershipResolver
+	semantic SemanticEffectiveAccess
 }
 
 // MeTenantResolver resolves a tenant slug to its record (tenancy.Service).
@@ -85,6 +86,12 @@ func (h *MeHandler) getMyPermissions(ctx context.Context, _ *struct{}) (*myPermi
 	}
 	out := &myPermissionsOutput{}
 	out.Body.CanCreateOrganizations = ok
+	if h.semantic != nil {
+		if err := h.populateSemanticPermissions(ctx, id, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
 	if h.tenants != nil && h.members != nil && len(id.Organizations) > 0 {
 		out.Body.Roles = map[string][]string{}
 		out.Body.Tenants = map[string]TenantCapabilities{}

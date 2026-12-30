@@ -5,6 +5,7 @@ package audit_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,6 +222,78 @@ func TestWorkerRenewsBatchAcrossFastHandlers(t *testing.T) {
 	if secondN != 0 || deliveredOnce != batch || attempts != batch || recorder.count() != batch {
 		t.Fatalf("second pass n=%d delivered-once=%d/%d attempts=%d calls=%d; want 0/%d/%d/%d",
 			secondN, deliveredOnce, batch, attempts, recorder.count(), batch, batch, batch)
+	}
+}
+
+func TestWorkerRenewalLossCancelsWithoutOutcome(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	database := workerDB(t)
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	recorder := &workerRecorder{fn: func(ctx context.Context, _ *types.OutboxEvent) error {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return ctx.Err()
+	}}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("renewal-loss-worker", types.EventTenantCreated)},
+		audit.WithWorkerBatch(2), audit.WithWorkerLease(240*time.Millisecond), audit.WithWorkerListener(false))
+	first := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "first"})
+	second := appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]string{"event": "second"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := worker.DeliverOnce(ctx)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first handler did not start")
+	}
+	if _, err := database.Pool.Exec(ctx, `UPDATE outbox_deliveries SET lease_expires_at=now()-interval '1 second'
+		WHERE outbox_event_id=$1 AND handler_name='renewal-loss-worker'`, second); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := audit.NewDeliveryStore(database).Claim(ctx, "renewal-loss-worker", "competitor", 1, time.Minute)
+	if err != nil || len(replacement) != 1 || replacement[0].Event.ID != second || replacement[0].Attempts != 2 || !replacement[0].Recovered {
+		t.Fatalf("replacement claim = %+v, err=%v; want recovered second attempt", replacement, err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "no longer owned") {
+			t.Fatalf("delivery error = %v, want outstanding ownership loss", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("renewal loss did not stop delivery")
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("renewal loss returned without cancelling the active handler")
+	}
+	if recorder.count() != 1 {
+		t.Fatalf("handler calls = %d, want only the blocked first handler", recorder.count())
+	}
+	for _, tc := range []struct {
+		id          int64
+		wantStatus  string
+		wantAttempt int
+	}{
+		{id: first, wantStatus: "claimed", wantAttempt: 1},
+		{id: second, wantStatus: "claimed", wantAttempt: 2},
+	} {
+		var status, claimToken string
+		var attempts int
+		var completedAt *time.Time
+		if err := database.Pool.QueryRow(ctx, `SELECT status,attempts,claim_token,completed_at FROM outbox_deliveries
+			WHERE outbox_event_id=$1 AND handler_name='renewal-loss-worker'`, tc.id).Scan(&status, &attempts, &claimToken, &completedAt); err != nil {
+			t.Fatal(err)
+		}
+		if status != tc.wantStatus || attempts != tc.wantAttempt || claimToken == "" || completedAt != nil {
+			t.Errorf("event %d outcome = status=%s attempts=%d token=%q completed_at=%v; want unfinished claim %s/%d",
+				tc.id, status, attempts, claimToken, completedAt, tc.wantStatus, tc.wantAttempt)
+		}
 	}
 }
 

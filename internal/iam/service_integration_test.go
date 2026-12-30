@@ -459,6 +459,81 @@ func pageContainsPolicy(page PolicyPage, name string) bool {
 	return false
 }
 
+func TestServiceResourcePolicyUpdateRequiresReplacedDomainPermissions(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		initialAction  authz.Action
+		incomingAction authz.Action
+	}{
+		{name: "catalog to template", initialAction: "catalog.items.publish", incomingAction: "templates.templates.publish"},
+		{name: "template to catalog", initialAction: "templates.templates.publish", incomingAction: "catalog.items.publish"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			incomingPermission := ActionCatalogResourceApply
+			if test.incomingAction == "templates.templates.publish" {
+				incomingPermission = ActionTemplateResourceApply
+			}
+			checker := principalActionChecker{
+				"user-a": {ActionIAMRead: true, ActionIAMApply: true, ActionCatalogResourceApply: true, ActionTemplateResourceApply: true},
+				"user-b": {ActionIAMRead: true, incomingPermission: true},
+			}
+			fixture, service, revision := newServiceIntegrationFixture(t, checker)
+			ctx := context.Background()
+			orgID := fixture.orgs[0]
+			admin := Actor{UserID: "user-a", Source: "integration"}
+			restricted := Actor{UserID: "user-b", Source: "integration"}
+			initial := serviceTestResourcePolicy(orgID, "shared-publication", string(test.initialAction))
+			initial.Statements = append(initial.Statements, ResourcePolicyStatement{
+				Sid: "DenyExisting", Effect: EffectDeny, Action: string(test.initialAction), Resources: append([]string(nil), initial.Statements[0].Resources...),
+			})
+			created, err := service.Plan(ctx, admin, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{ResourcePolicies: []ResourcePolicy{initial}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			createdOutcome, err := service.Apply(ctx, admin, created, "create-shared-publication")
+			if err != nil {
+				t.Fatal(err)
+			}
+			incoming := serviceTestResourcePolicy(orgID, initial.Name, string(test.incomingAction))
+			updateRequest := PlanRequest{OrgID: orgID, ExpectedRevision: &createdOutcome.Revision, Bundle: Bundle{ResourcePolicies: []ResourcePolicy{incoming}}}
+			reviewed, err := service.Plan(ctx, admin, updateRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Plan(ctx, restricted, updateRequest); !errors.Is(err, ErrPermissionDenied) {
+				t.Errorf("restricted replacement Plan error = %v, want ErrPermissionDenied", err)
+			}
+			if _, err := service.Apply(ctx, restricted, reviewed, "restricted-replacement-apply"); !errors.Is(err, ErrPermissionDenied) {
+				t.Errorf("restricted replacement Apply error = %v, want ErrPermissionDenied", err)
+			}
+			fixture.requireRevision(t, orgID, createdOutcome.Revision)
+			stored, err := fixture.store.GetResourcePolicy(ctx, orgID, initial.Name)
+			if err != nil || stored.ActiveVersion != 1 || len(stored.Policy.Statements) != 2 {
+				t.Fatalf("restricted replacement changed desired state: %+v, %v", stored, err)
+			}
+			var audits, events int
+			if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM audit_events WHERE org_id=$1),
+				(SELECT count(*) FROM outbox WHERE org_id=$1)`, orgID).Scan(&audits, &events); err != nil {
+				t.Fatal(err)
+			}
+			// Initial creation is one aggregate + one document + one projection
+			// audit, and one document + one projection outbox event.
+			if audits != 3 || events != 2 {
+				t.Fatalf("restricted replacement emitted audit=%d outbox=%d events", audits, events)
+			}
+			outcome, err := service.Apply(ctx, admin, reviewed, "both-domain-replacement-apply")
+			if err != nil {
+				t.Fatalf("both-domain replacement Apply: %v", err)
+			}
+			stored, err = fixture.store.GetResourcePolicy(ctx, orgID, initial.Name)
+			if err != nil || stored.ActiveVersion != 2 || len(stored.Policy.Statements) != 1 || stored.Policy.Statements[0].Action != string(test.incomingAction) {
+				t.Fatalf("both-domain replacement did not create immutable v2: %+v, %v (revision %d)", stored, err, outcome.Revision)
+			}
+		})
+	}
+}
+
 func TestServiceDelegatedAuthoringAndCuratorBoundaries(t *testing.T) {
 	checker := principalActionChecker{
 		"user-a": {ActionIAMRead: true, ActionIAMApply: true, ActionCatalogResourceApply: true, ActionTemplateResourceApply: true},

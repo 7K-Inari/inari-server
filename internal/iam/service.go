@@ -1351,8 +1351,20 @@ func (s *Service) authorizePlan(ctx context.Context, tx pgx.Tx, actor Actor, req
 	}
 	for _, policy := range request.Bundle.ResourcePolicies {
 		for _, stored := range snapshot.ResourcePolicies {
-			if stored.Policy.Name == policy.Name && stored.DeletedAt == nil && stored.Ownership != OwnershipOrganization {
-				return fmt.Errorf("%w: platform ResourcePolicy requires dedicated curator", ErrPermissionDenied)
+			if stored.Policy.Name == policy.Name && stored.DeletedAt == nil {
+				if stored.Ownership != OwnershipOrganization {
+					return fmt.Errorf("%w: platform ResourcePolicy requires dedicated curator", ErrPermissionDenied)
+				}
+				// Replacing a ResourcePolicy also removes every active statement
+				// from its previous immutable head. Require authority over both
+				// sides of that transition, including explicit-deny removal.
+				for _, statement := range stored.Policy.Statements {
+					action, err := resourcePolicyApplyAction(statement)
+					if err != nil {
+						return err
+					}
+					required[action] = struct{}{}
+				}
 			}
 		}
 		for _, statement := range policy.Statements {

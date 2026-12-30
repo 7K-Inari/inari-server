@@ -2101,11 +2101,12 @@ const (
 	EventScaffoldRunFailed      = "scaffold.failed"
 	EventScaffoldRunCancelled   = "scaffold.cancelled"
 	EventScaffoldRunRetried     = "scaffold.run_retried"
+	EventScaffoldRunReaped      = "scaffold.run_reaped"
 	EventScaffoldGitFallback    = "scaffold.git.fallback"
 )
 
 // ScaffoldRunPayload is the outbox payload for scaffold run lifecycle
-// events (created / cancelled / step-updated / completed / failed).
+// events (created / cancelled / step-updated / completed / failed / reaped).
 type ScaffoldRunPayload struct {
 	OrgID        string `json:"orgId"`
 	RunID        string `json:"runId"`

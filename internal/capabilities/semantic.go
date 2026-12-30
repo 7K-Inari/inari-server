@@ -33,14 +33,14 @@ type SemanticCandidate struct {
 }
 
 // ListSemanticCandidates returns one bounded, deterministic live candidate window.
-func (s *Store) ListSemanticCandidates(ctx context.Context, q db.Querier, orgID, clusterID string, limit, offset int) ([]SemanticCandidate, error) {
+func (s *Store) ListSemanticCandidates(ctx context.Context, q db.Querier, orgID, clusterID, query string, limit, offset int) ([]SemanticCandidate, error) {
 	if q == nil {
 		return nil, errors.New("capabilities: semantic querier is required")
 	}
 	if err := validateSemanticRead(orgID, clusterID, limit, offset); err != nil {
 		return nil, err
 	}
-	query, args := semanticCandidateQuery(orgID, clusterID, "", limit, offset)
+	query, args := semanticCandidateQuery(orgID, clusterID, "", query, limit, offset)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -76,7 +76,7 @@ func (s *Store) GetSemanticCandidate(ctx context.Context, q db.Querier, orgID, c
 	if err := validateSemanticRead(orgID, clusterID, 2, 0); err != nil {
 		return nil, err
 	}
-	query, args := semanticCandidateQuery(orgID, clusterID, stableID, 2, 0)
+	query, args := semanticCandidateQuery(orgID, clusterID, stableID, "", 2, 0)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -120,7 +120,7 @@ func validateSemanticRead(orgID, clusterID string, limit, offset int) error {
 	return nil
 }
 
-func semanticCandidateQuery(orgID, clusterID, exactID string, limit, offset int) (string, []any) {
+func semanticCandidateQuery(orgID, clusterID, exactID, queryFilter string, limit, offset int) (string, []any) {
 	args := []any{orgID}
 	where := []string{"cl.org_id = $1", "c.deleted_at IS NULL", "cl.state IN ('active','degraded','cordoned')", "c.kind <> 'cluster-metadata'"}
 	if clusterID != "" {
@@ -135,10 +135,19 @@ func semanticCandidateQuery(orgID, clusterID, exactID string, limit, offset int)
 		WHERE ` + strings.Join(where, " AND ") + `),
 	candidates AS (SELECT id,cluster_id,kind,name,"group",version,first_seen_at,last_seen_at,org_id,capability_checksum FROM live WHERE version_rank=1)
 	SELECT cluster_id,kind,name,"group",version,first_seen_at,last_seen_at,org_id,capability_checksum FROM candidates`
+	displayName := `CASE WHEN "group" <> '' AND strpos(name,'.')=0 THEN name || '.' || "group" ELSE name END`
+	var filters []string
+	if queryFilter != "" {
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(queryFilter)
+		args = append(args, "%"+escaped+"%")
+		filters = append(filters, fmt.Sprintf("(name ILIKE $%d OR %s ILIKE $%d)", len(args), displayName, len(args)))
+	}
 	if exactID != "" {
 		args = append(args, exactID)
-		displayName := `CASE WHEN "group" <> '' AND strpos(name,'.')=0 THEN name || '.' || "group" ELSE name END`
-		query += ` WHERE 'discovered:' || cluster_id || ':' || kind || '/' || ` + displayName + fmt.Sprintf(" = $%d", len(args))
+		filters = append(filters, fmt.Sprintf("'discovered:' || cluster_id || ':' || kind || '/' || %s = $%d", displayName, len(args)))
+	}
+	if len(filters) > 0 {
+		query += ` WHERE ` + strings.Join(filters, " AND ")
 	}
 	query += ` ORDER BY cluster_id,kind,"group",name,version,id`
 	args = append(args, limit, offset)

@@ -18,7 +18,7 @@ var ErrSemanticPermissionDenied = errors.New("catalog: semantic permission denie
 
 // SemanticDiscoveries supplies live discovered candidates from current PostgreSQL state.
 type SemanticDiscoveries interface {
-	ListSemanticCandidates(ctx context.Context, q db.Querier, orgID, clusterID string, limit, offset int) ([]capabilities.SemanticCandidate, error)
+	ListSemanticCandidates(ctx context.Context, q db.Querier, orgID, clusterID, query string, limit, offset int) ([]capabilities.SemanticCandidate, error)
 	GetSemanticCandidate(ctx context.Context, q db.Querier, orgID, clusterID, stableID string) (*capabilities.SemanticCandidate, error)
 }
 
@@ -110,7 +110,7 @@ func (s *SemanticService) listKind(ctx context.Context, subject authz.Subject, o
 	}
 	candidates := append(make([]capabilities.SemanticCandidate, 0, len(stored)+readLimit), stored...)
 	if kind == "catalog_item" && cluster != nil && semanticLiveDiscoverySelected(opts) {
-		live, err := s.discoveries.ListSemanticCandidates(ctx, s.svc.db.Pool, orgID, cluster.ID, readLimit, 0)
+		live, err := s.discoveries.ListSemanticCandidates(ctx, s.svc.db.Pool, orgID, cluster.ID, opts.Query, readLimit, 0)
 		if err != nil {
 			return nil, err
 		}

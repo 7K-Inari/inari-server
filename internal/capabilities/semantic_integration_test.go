@@ -38,7 +38,7 @@ func TestSemanticCandidatesUseLiveSameOrgAttestationAndRetract(t *testing.T) {
 		}
 	}
 
-	candidates, err := store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", 100, 0)
+	candidates, err := store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", "", 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestSemanticCandidatesUseLiveSameOrgAttestationAndRetract(t *testing.T) {
 	if err := store.Upsert(ctx, database.Pool, "cluster:a", types.CapabilityItem{Kind: types.CapabilityKindCRD, Name: "widgets", Group: "acme.io", Version: "v2"}); err != nil {
 		t.Fatal(err)
 	}
-	candidates, err = store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", 100, 0)
+	candidates, err = store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", "", 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestSemanticCandidatesUseLiveSameOrgAttestationAndRetract(t *testing.T) {
 	if changed, err := store.SoftDelete(ctx, database.Pool, "cluster:a", item); err != nil || !changed {
 		t.Fatalf("soft delete = %t, %v", changed, err)
 	}
-	candidates, err = store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", 100, 0)
+	candidates, err = store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", "", 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +112,41 @@ func TestSemanticCandidatesUseLiveSameOrgAttestationAndRetract(t *testing.T) {
 	}
 	if _, err := store.GetSemanticCandidate(ctx, database.Pool, "org:a", "a", wantID); err != ErrSemanticCandidateNotFound {
 		t.Fatalf("exact retracted candidate error = %v, want ErrSemanticCandidateNotFound", err)
+	}
+}
+
+func TestSemanticCandidatesApplyQueryBeforeLimit(t *testing.T) {
+	ctx := context.Background()
+	pg, err := testutil.SharedPostgres(ctx)
+	if err != nil {
+		t.Skipf("testcontainers unavailable: %v", err)
+	}
+	database, err := testdb.NewDatabase(t, pg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `INSERT INTO organizations(id,slug,display_name,keycloak_org_id) VALUES ('org:a','a','A','kc-a');
+		INSERT INTO clusters(id,org_id,name,state) VALUES ('cluster:a','org:a','a','active')`); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore()
+	for _, name := range []string{"aaa", "bbb", "zzz-target", "literal%percent"} {
+		if err := store.Upsert(ctx, database.Pool, "cluster:a", types.CapabilityItem{Kind: types.CapabilityKindCRD, Name: name, Version: "v1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidates, err := store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", "zzz-target", 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Item.Name != "zzz-target" {
+		t.Fatalf("query/limit candidates = %+v, want only zzz-target", candidates)
+	}
+	candidates, err = store.ListSemanticCandidates(ctx, database.Pool, "org:a", "a", "%", 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].Item.Name != "literal%percent" {
+		t.Fatalf("literal wildcard candidates = %+v, want only literal%%percent", candidates)
 	}
 }

@@ -123,6 +123,9 @@ func (s *SemanticService) CheckApproval(ctx context.Context, subject authz.Subje
 }
 
 func (s *SemanticService) CheckPack(ctx context.Context, subject authz.Subject, orgID, packID string) error {
+	if subject.OrgID != authz.OrgID(orgID) {
+		return ErrNotFound
+	}
 	var owner *string
 	if err := s.svc.db.Pool.QueryRow(ctx, `SELECT org_id FROM policy_packs WHERE id=$1`, packID).Scan(&owner); err != nil {
 		return err
@@ -211,6 +214,9 @@ func (s *SemanticService) filter(ctx context.Context, subject authz.Subject, org
 }
 
 func (s *SemanticService) List(ctx context.Context, subject authz.Subject, orgID string, options SemanticListOptions) ([]any, string, error) {
+	if subject.OrgID != authz.OrgID(orgID) {
+		return nil, "", errors.New("fleetmanager: semantic subject organization mismatch")
+	}
 	if options.Limit == 0 {
 		options.Limit = semanticFleetDefaultLimit
 	}

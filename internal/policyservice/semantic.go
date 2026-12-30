@@ -33,6 +33,9 @@ func NewSemanticService(svc *Service, authorizer authz.SemanticAuthorizer, targe
 }
 
 func (s *SemanticService) CheckOrganization(ctx context.Context, subject authz.Subject, orgID string, action authz.Action) error {
+	if subject.OrgID != authz.OrgID(orgID) {
+		return ErrPackNotFound
+	}
 	request, err := orgauth.OrganizationCheckRequest(orgID, subject.UserID, action)
 	if err != nil {
 		return err
@@ -88,6 +91,9 @@ func (s *SemanticService) ResolveEvaluationCluster(ctx context.Context, subject 
 }
 
 func (s *SemanticService) ListPacks(ctx context.Context, subject authz.Subject, orgID string, limit int, cursor string) ([]types.PolicyPack, string, error) {
+	if subject.OrgID != authz.OrgID(orgID) {
+		return nil, "", ErrPackNotFound
+	}
 	candidates, next, err := s.svc.store.listSemanticCandidates(ctx, s.svc.db.Pool, "policy_packs", orgID, "", limit, cursor)
 	if err != nil {
 		return nil, "", err

@@ -47,12 +47,13 @@ type Sources struct {
 }
 
 type Service struct {
-	db       *db.DB
-	store    *Store
-	registry *Registry
-	authz    authz.Authorizer
-	audit    *audit.Store
-	sources  Sources
+	db            *db.DB
+	store         *Store
+	registry      *Registry
+	authz         authz.Authorizer
+	semanticAuthz authz.SemanticAuthorizer
+	audit         *audit.Store
+	sources       Sources
 }
 
 func NewService(d *db.DB, store *Store, registry *Registry, az authz.Authorizer, auditStore *audit.Store, sources Sources) *Service {
@@ -112,6 +113,9 @@ func (s *Service) Create(ctx context.Context, orgID, actor string, in CreateInpu
 		OrgID: orgID, Name: in.Name, ResourceRef: in.ResourceRef, Capabilities: []string{in.Capability},
 		Config: config, Enabled: true, IsDefault: in.IsDefault, Revision: 1, CreatedBy: actor,
 	}
+	if err := s.authorizeCreate(ctx, orgID, actor); err != nil {
+		return nil, err
+	}
 	snapshot, err := s.loadSnapshot(ctx, target)
 	if err != nil {
 		return nil, err
@@ -158,6 +162,9 @@ func (s *Service) Update(ctx context.Context, orgID, targetID, actor string, in 
 	}
 	target, err := s.store.Get(ctx, s.db.Pool, orgID, targetID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeManage(ctx, orgID, actor, targetID); err != nil {
 		return nil, err
 	}
 	if in.Name == nil && in.Config == nil && in.Enabled == nil && in.IsDefault == nil {
@@ -250,13 +257,19 @@ func (s *Service) Delete(ctx context.Context, orgID, targetID, actor string) err
 	if err != nil {
 		return err
 	}
-	grants, err := s.store.ListGrants(ctx, s.db.Pool, orgID, targetID)
-	if err != nil {
+	if err := s.authorizeManage(ctx, orgID, actor, targetID); err != nil {
 		return err
 	}
-	snapshot := make([]types.ResourceTargetGrant, 0, len(grants))
-	for _, grant := range grants {
-		snapshot = append(snapshot, types.ResourceTargetGrant{TargetID: targetID, TeamID: grant.TeamID, Relation: string(grant.Relation)})
+	snapshot := []types.ResourceTargetGrant{}
+	if s.semanticAuthz == nil {
+		grants, err := s.store.ListGrants(ctx, s.db.Pool, orgID, targetID)
+		if err != nil {
+			return err
+		}
+		snapshot = make([]types.ResourceTargetGrant, 0, len(grants))
+		for _, grant := range grants {
+			snapshot = append(snapshot, types.ResourceTargetGrant{TargetID: targetID, TeamID: grant.TeamID, Relation: string(grant.Relation)})
+		}
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.store.Delete(ctx, tx, orgID, targetID); err != nil {
@@ -368,6 +381,10 @@ func relationForAction(action Action) (string, error) {
 }
 
 func (s *Service) isManager(ctx context.Context, orgID, subject string) (bool, error) {
+	if s.semanticAuthz != nil {
+		// Semantic target access has no organization-wide manager bypass.
+		return false, nil
+	}
 	if s.authz == nil {
 		return false, fmt.Errorf("resourcetargets: authorizer is not configured")
 	}
@@ -381,6 +398,24 @@ func (s *Service) isManager(ctx context.Context, orgID, subject string) (bool, e
 // authorize combines the OpenFGA decision with a current-DB narrowing fence.
 // The fence never grants access by itself.
 func (s *Service) authorize(ctx context.Context, q db.Querier, orgID, subject, targetID string, action Action, manager bool) error {
+	if s.semanticAuthz != nil {
+		canonical, err := semanticTargetAction(action)
+		if err != nil {
+			return err
+		}
+		request, err := semanticTargetRequest(orgID, subject, targetID, canonical)
+		if err != nil {
+			return err
+		}
+		allowed, err := s.semanticAuthz.Check(ctx, request)
+		if err != nil {
+			return &AuthorizationError{Err: err}
+		}
+		if !allowed {
+			return ErrTargetDenied
+		}
+		return nil
+	}
 	if manager {
 		return nil
 	}
@@ -458,6 +493,13 @@ func (s *Service) describeSnapshot(ctx context.Context, q db.Querier, target *Ta
 }
 
 func (s *Service) List(ctx context.Context, orgID, subject string, filter ListFilter) ([]Target, error) {
+	if s.semanticAuthz != nil {
+		page, err := s.ListPage(ctx, orgID, subject, filter)
+		if err != nil {
+			return nil, err
+		}
+		return page.Targets, nil
+	}
 	if filter.Action == "" {
 		filter.Action = ActionView
 	}

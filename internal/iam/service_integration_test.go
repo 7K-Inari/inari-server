@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 type integrationActionChecker struct {
@@ -65,6 +67,121 @@ func serviceTestResourcePolicy(orgID, name, action string) ResourcePolicy {
 			Sid: "Publish", Effect: EffectAllow, Action: action,
 			Resources: []string{NewWholeTypeIRN(orgID, kind)},
 		}},
+	}
+}
+
+func TestServiceApplyEventFailureRollsBackEverything(t *testing.T) {
+	injected := errors.New("injected event failure")
+	for _, test := range []struct {
+		name   string
+		inject func(*Service)
+	}{
+		{name: "audit", inject: func(service *Service) {
+			service.audit = AuditRecorderFunc(func(context.Context, db.Querier, *types.AuditEvent) error { return injected })
+		}},
+		{name: "outbox", inject: func(service *Service) {
+			service.appendOutbox = func(context.Context, db.Querier, string, string, any) error { return injected }
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
+			ctx := context.Background()
+			orgID := fixture.orgs[0]
+			actor := Actor{UserID: "user-a", Source: "integration"}
+			plan, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{RoleBindings: []RoleBinding{{
+				DocumentMeta: DocumentMeta{OrgID: orgID, Name: "event-rollback-admin"}, RoleRef: "admin", Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}},
+			}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := fixture.store.GetProjectionStatus(ctx, orgID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.inject(service)
+			_, err = service.Apply(ctx, actor, plan, "event-rollback-"+test.name)
+			if !errors.Is(err, injected) {
+				t.Fatalf("Apply error = %v, want injected failure", err)
+			}
+			fixture.requireRevision(t, orgID, revision)
+			if _, err := fixture.store.GetRoleBinding(ctx, orgID, "event-rollback-admin"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("desired state survived event failure: %v", err)
+			}
+			after, err := fixture.store.GetProjectionStatus(ctx, orgID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.DesiredPolicyRevision != before.DesiredPolicyRevision || after.DesiredDocumentHash != before.DesiredDocumentHash || after.DesiredSelectorHash != before.DesiredSelectorHash || after.DesiredPublicationHash != before.DesiredPublicationHash {
+				t.Fatalf("projection desired state changed after rollback: before %+v after %+v", before, after)
+			}
+			var audits, events int
+			if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM audit_events WHERE org_id=$1),
+				(SELECT count(*) FROM outbox WHERE org_id=$1)`, orgID).Scan(&audits, &events); err != nil {
+				t.Fatal(err)
+			}
+			if audits != 0 || events != 0 {
+				t.Fatalf("event failure left audit=%d outbox=%d rows", audits, events)
+			}
+		})
+	}
+}
+
+func TestServiceApplyRejectsSelectionAndSourceGenerationDrift(t *testing.T) {
+	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	actor := Actor{UserID: "user-a", Source: "integration"}
+	request := PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{
+		Policies: []Policy{{
+			DocumentMeta: DocumentMeta{OrgID: orgID, Name: "dynamic-catalog-read"},
+			Statements: []Statement{{
+				Sid: "Dynamic", Effect: EffectAllow, Actions: []string{"catalog.items.read"},
+				ResourceSelector: &ResourceSelector{ResourceType: "catalog_item", Source: "curated", SourceID: "core"},
+			}},
+		}},
+		Roles: []Role{{DocumentMeta: DocumentMeta{OrgID: orgID, Name: "dynamic-reader"}, PolicyRefs: []string{"dynamic-catalog-read"}}},
+		RoleBindings: []RoleBinding{{
+			DocumentMeta: DocumentMeta{OrgID: orgID, Name: "dynamic-user-b"}, RoleRef: "dynamic-reader", Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}},
+		}},
+	}}
+	plan, err := service.Plan(ctx, actor, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &types.CatalogItem{ID: "core/payments", Source: types.CatalogSourceCurated, SourceID: "core", Name: "payments", SourceGeneration: 1, SnapshotPresent: true}
+	if err := upsertCatalogItemFixture(ctx, fixture.database.Pool, item); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Apply(ctx, actor, plan, "dynamic-selection-v1")
+	if !errors.Is(err, ErrResourceSelectionChanged) {
+		t.Fatalf("new selector match Apply error = %v, want ErrResourceSelectionChanged", err)
+	}
+	fixture.requireRevision(t, orgID, revision)
+	if _, err := fixture.store.GetPolicy(ctx, orgID, "dynamic-catalog-read"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale selection persisted Policy: %v", err)
+	}
+
+	plan, err = service.Plan(ctx, actor, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `UPDATE catalog_items SET source_generation=2 WHERE id='core/payments'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Apply(ctx, actor, plan, "dynamic-source-v2")
+	if !errors.Is(err, ErrSourceGenerationChanged) {
+		t.Fatalf("generation-only Apply error = %v, want ErrSourceGenerationChanged", err)
+	}
+	fixture.requireRevision(t, orgID, revision)
+	var audits, events int
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM audit_events WHERE org_id=$1),
+		(SELECT count(*) FROM outbox WHERE org_id=$1)`, orgID).Scan(&audits, &events); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 0 || events != 0 {
+		t.Fatalf("stale plans left audit=%d outbox=%d rows", audits, events)
 	}
 }
 

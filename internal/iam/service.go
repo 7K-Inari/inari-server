@@ -173,6 +173,18 @@ type EffectivePage struct {
 	NextCursor string           `json:"nextCursor,omitempty"`
 }
 
+// AuditRecorder accepts transactional audit writes.
+type AuditRecorder interface {
+	Record(ctx context.Context, q db.Querier, event *types.AuditEvent) error
+}
+
+// AuditRecorderFunc adapts an audit function for focused failure testing.
+type AuditRecorderFunc func(ctx context.Context, q db.Querier, event *types.AuditEvent) error
+
+func (f AuditRecorderFunc) Record(ctx context.Context, q db.Querier, event *types.AuditEvent) error {
+	return f(ctx, q, event)
+}
+
 // Service coordinates reviewed IAM desired-state changes.
 type Service struct {
 	database     *db.DB
@@ -180,7 +192,7 @@ type Service struct {
 	compiler     *Compiler
 	actions      ActionChecker
 	curator      PlatformCuratorChecker
-	audit        *audit.Store
+	audit        AuditRecorder
 	appendOutbox func(context.Context, db.Querier, string, string, any) error
 }
 
@@ -1532,10 +1544,12 @@ func compareReviewedPlan(reviewed, expected Plan) error {
 		return ErrPlanHash
 	}
 	switch {
+	case reviewed.SourceGenerationHash != expected.SourceGenerationHash && sameSourceGenerationKeys(reviewed.SourceGenerations, expected.SourceGenerations):
+		return ErrSourceGenerationChanged
 	case reviewed.SelectorHash != expected.SelectorHash || reviewed.ResourceHash != expected.ResourceHash:
 		return ErrResourceSelectionChanged
 	case reviewed.SourceGenerationHash != expected.SourceGenerationHash:
-		return ErrSourceGenerationChanged
+		return ErrResourceSelectionChanged
 	case reviewed.PublicationHash != expected.PublicationHash:
 		return ErrPublicationChanged
 	case reviewed.PlanHash != expected.PlanHash:
@@ -1543,6 +1557,18 @@ func compareReviewedPlan(reviewed, expected Plan) error {
 	default:
 		return nil
 	}
+}
+
+func sameSourceGenerationKeys(left, right map[string]string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for key := range left {
+		if _, exists := right[key]; !exists {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) committedIdempotentOutcome(ctx context.Context, tx pgx.Tx, actor Actor, orgID, key string) (applyEventPayload, bool, error) {

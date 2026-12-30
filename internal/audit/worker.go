@@ -185,6 +185,13 @@ func (w *Worker) deliverHandler(ctx context.Context, handler NamedHandler) (int,
 		return 0, err
 	}
 	processed := 0
+	renewalInterval := w.lease / 3
+	if renewalInterval <= 0 {
+		renewalInterval = time.Millisecond
+	}
+	// Preserve one batch schedule across claims. Resetting this deadline after
+	// every fast handler can let cumulative processing expire the unhandled suffix.
+	nextRenewal := time.Now().Add(renewalInterval)
 	for index, claim := range claims {
 		if claim.Recovered {
 			w.metrics.RecordRetry(ctx, handler.Name(), RetryClaimExpired)
@@ -192,7 +199,7 @@ func (w *Worker) deliverHandler(ctx context.Context, handler NamedHandler) (int,
 		// Claims are executed serially, so renew the whole still-outstanding
 		// suffix. Otherwise a slow first handler can expire a later claim in
 		// the same live batch before that handler even starts.
-		if err := w.handleClaim(ctx, handler, claim, claims[index:]); err != nil {
+		if err := w.handleClaim(ctx, handler, claim, claims[index:], &nextRenewal); err != nil {
 			return processed, err
 		}
 		processed++
@@ -203,24 +210,24 @@ func (w *Worker) deliverHandler(ctx context.Context, handler NamedHandler) (int,
 	return processed, nil
 }
 
-func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Claim, outstanding []Claim) error {
+func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Claim, outstanding []Claim, nextRenewal *time.Time) error {
 	started := time.Now()
+	renewalInterval := w.lease / 3
+	if renewalInterval <= 0 {
+		renewalInterval = time.Millisecond
+	}
 	handlerCtx, cancel := context.WithCancel(ctx)
 	renewalLost := make(chan error, 1)
 	renewalDone := make(chan struct{})
 	go func() {
 		defer close(renewalDone)
-		interval := w.lease / 3
-		if interval <= 0 {
-			interval = time.Millisecond
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(time.Until(*nextRenewal))
+		defer timer.Stop()
 		for {
 			select {
 			case <-handlerCtx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				renewed, err := w.store.Renew(handlerCtx, outstanding, w.lease)
 				if err == nil {
 					for _, candidate := range outstanding {
@@ -241,6 +248,8 @@ func (w *Worker) handleClaim(ctx context.Context, handler NamedHandler, claim Cl
 					cancel()
 					return
 				}
+				*nextRenewal = time.Now().Add(renewalInterval)
+				timer.Reset(time.Until(*nextRenewal))
 			}
 		}
 	}()

@@ -185,6 +185,45 @@ func TestWorkerRenewsAllOutstandingBatchClaims(t *testing.T) {
 	}
 }
 
+func TestWorkerRenewsBatchAcrossFastHandlers(t *testing.T) {
+	const (
+		lease        = 900 * time.Millisecond
+		handlerDelay = 100 * time.Millisecond
+		batch        = 10
+	)
+	if handlerDelay >= lease/3 || batch*handlerDelay <= lease {
+		t.Fatal("fixture must finish every handler before lease/3 while exceeding the lease cumulatively")
+	}
+	ctx := context.Background()
+	database := workerDB(t)
+	recorder := &workerRecorder{fn: func(context.Context, *types.OutboxEvent) error {
+		time.Sleep(handlerDelay)
+		return nil
+	}}
+	worker := newWorker(t, database, []audit.NamedHandler{recorder.handler("fast-batch-renewal-worker", types.EventTenantCreated)},
+		audit.WithWorkerBatch(batch), audit.WithWorkerLease(lease), audit.WithWorkerListener(false))
+	ids := make([]int64, 0, batch)
+	for i := 0; i < batch; i++ {
+		ids = append(ids, appendWorkerEvent(t, ctx, database, types.EventTenantCreated, map[string]int{"event": i}))
+	}
+	if n, err := worker.DeliverOnce(ctx); err != nil || n != batch {
+		t.Fatalf("fast batch delivery n=%d err=%v, want %d", n, err, batch)
+	}
+	secondN, err := worker.DeliverOnce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deliveredOnce, attempts int
+	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status='delivered' AND attempts=1),COALESCE(sum(attempts),0)
+		FROM outbox_deliveries WHERE outbox_event_id=ANY($1::bigint[])`, ids).Scan(&deliveredOnce, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if secondN != 0 || deliveredOnce != batch || attempts != batch || recorder.count() != batch {
+		t.Fatalf("second pass n=%d delivered-once=%d/%d attempts=%d calls=%d; want 0/%d/%d/%d",
+			secondN, deliveredOnce, batch, attempts, recorder.count(), batch, batch, batch)
+	}
+}
+
 func TestWorkerRunCancellationReleasesClaim(t *testing.T) {
 	ctx := context.Background()
 	database := workerDB(t)

@@ -60,3 +60,39 @@ func TestOpenFGAPublicationCheckerRejectsLegacyAndStoreFailures(t *testing.T) {
 		t.Fatalf("backend failure returned published=%t err=%v, want fail closed", published, err)
 	}
 }
+
+type fakeSemanticAuthorizer struct {
+	check   func(authz.CheckRequest) (bool, error)
+	batch   func(authz.BatchCheckRequest) ([]authz.BatchCheckDecision, error)
+	checks  []authz.CheckRequest
+	batches []authz.BatchCheckRequest
+}
+
+func (a *fakeSemanticAuthorizer) Check(_ context.Context, request authz.CheckRequest) (bool, error) {
+	a.checks = append(a.checks, request)
+	if a.check == nil {
+		return false, nil
+	}
+	return a.check(request)
+}
+
+func (a *fakeSemanticAuthorizer) BatchCheck(_ context.Context, request authz.BatchCheckRequest) ([]authz.BatchCheckDecision, error) {
+	a.batches = append(a.batches, request)
+	if a.batch == nil {
+		return nil, nil
+	}
+	return a.batch(request)
+}
+
+type fakePublicationChecker struct {
+	published func(parent, resource authz.ResourceRef) (bool, error)
+	calls     [][2]authz.ResourceRef
+}
+
+func (c *fakePublicationChecker) Published(_ context.Context, parent, resource authz.ResourceRef) (bool, error) {
+	c.calls = append(c.calls, [2]authz.ResourceRef{parent, resource})
+	if c.published == nil {
+		return false, nil
+	}
+	return c.published(parent, resource)
+}

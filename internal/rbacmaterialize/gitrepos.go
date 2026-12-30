@@ -42,3 +42,24 @@ func (a *inventoryGitRepos) ListTeamGitRepos(ctx context.Context, orgID string) 
 	}
 	return out, nil
 }
+
+type inventoryClusterGitRepos struct {
+	db    *db.DB
+	store *inventory.Store
+}
+
+// NewInventoryClusterGitRepos resolves each exact cluster's bound-or-default repository.
+func NewInventoryClusterGitRepos(database *db.DB, store *inventory.Store) ClusterGitRepoResolver {
+	return &inventoryClusterGitRepos{db: database, store: store}
+}
+
+func (a *inventoryClusterGitRepos) ResolveClusterGitRepo(ctx context.Context, orgID, clusterID string) (*types.TenantGitRepo, error) {
+	repos, err := a.store.ListClusterBaselineRepos(ctx, a.db.Pool, orgID)
+	if errors.Is(err, inventory.ErrRepoNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return repos[clusterID], nil
+}

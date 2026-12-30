@@ -62,12 +62,16 @@ func TestSemanticCatalogHTTPMembershipOrganizationAndBoundedPages(t *testing.T) 
 		t.Fatal(err)
 	}
 	organizationRead, pinAllowed := true, false
+	var pinCheckErr error
 	authorizer := &fakeSemanticAuthorizer{}
 	authorizer.check = func(request authz.CheckRequest) (bool, error) {
 		switch request.Action {
 		case "organization.read":
 			return organizationRead, nil
 		case "catalog.items.pin":
+			if pinCheckErr != nil {
+				return false, pinCheckErr
+			}
 			return pinAllowed, nil
 		default:
 			return true, nil
@@ -136,6 +140,12 @@ func TestSemanticCatalogHTTPMembershipOrganizationAndBoundedPages(t *testing.T) 
 	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM catalog_pins`).Scan(&pins); err != nil || pins != 0 {
 		t.Fatalf("denied pin persisted %d rows, %v", pins, err)
 	}
+	pinCheckErr = errors.New("semantic backend secret")
+	code, body = request(http.MethodPut, "/api/v1/tenants/a/catalog/global/one/pin", "member", `{"version":"1.0.0"}`)
+	if code != http.StatusInternalServerError || strings.Contains(body, "semantic backend secret") {
+		t.Fatalf("pin backend failure = %d %s, want generic 500 without internal details", code, body)
+	}
+	pinCheckErr = nil
 	pinAllowed = true
 	code, _ = request(http.MethodPut, "/api/v1/tenants/a/catalog/global/one/pin", "member", `{"version":"1.0.0"}`)
 	if code != http.StatusNoContent {

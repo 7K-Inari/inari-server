@@ -107,7 +107,10 @@ func (h *SemanticHandler) setPin(ctx context.Context, in *pinInput) (*struct{}, 
 		if errors.Is(err, ErrItemNotFound) {
 			return nil, huma.Error404NotFound("catalog item not found")
 		}
-		return nil, huma.Error400BadRequest(err.Error())
+		if errors.Is(err, ErrVersionNotFound) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return nil, huma.Error500InternalServerError("catalog pin failed")
 	}
 	return nil, nil
 }

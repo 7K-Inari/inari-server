@@ -250,6 +250,33 @@ func TestExtensionInvokeDisconnectedFailsBeforeEnqueue(t *testing.T) {
 	}
 }
 
+func waitForInvokeCommand(t *testing.T, r *rig, clusterID string, invokeDone <-chan error) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		due, err := r.gw.Queue().Due(ctx, clusterID, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(due) == 1 {
+			return due[0].ID
+		}
+		if len(due) > 1 {
+			t.Fatalf("invoke enqueued %d commands, want one", len(due))
+		}
+		select {
+		case err := <-invokeDone:
+			t.Fatalf("invoke returned before disconnect: %v", err)
+		case <-ctx.Done():
+			t.Fatal("invoke did not enqueue while connected before timeout")
+		case <-ticker.C:
+		}
+	}
+}
+
 func TestExtensionInvokeDisconnectDuringWait(t *testing.T) {
 	r := newRig(t, false)
 	ctx := context.Background()
@@ -266,30 +293,23 @@ func TestExtensionInvokeDisconnectDuringWait(t *testing.T) {
 	header.Set("Authorization", "Bearer ext-jwt")
 	session := mustAdmitSession(t, r.gw, cluster.ID)
 
+	invokeCtx, cancelInvoke := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelInvoke()
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.gw.invokeExtension(ctx, &agentv1.InvokeAction{Action: "sync"}, header, auth, 100*time.Millisecond)
+		_, err := r.gw.invokeExtension(invokeCtx, &agentv1.InvokeAction{Action: "sync"}, header, auth, time.Hour)
 		done <- err
 	}()
-	var commandID string
-	for range 40 {
-		due, err := r.gw.Queue().Due(ctx, cluster.ID, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(due) == 1 {
-			commandID = due[0].ID
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if commandID == "" {
-		t.Fatal("invoke did not enqueue while connected")
-	}
+	commandID := waitForInvokeCommand(t, r, cluster.ID, done)
 	r.gw.unregisterSession(cluster.ID, session)
 	r.gw.releaseSession(cluster.ID, session)
-	if err := <-done; connect.CodeOf(err) != connect.CodeUnavailable {
-		t.Fatalf("disconnect during wait err = %v, want UNAVAILABLE", err)
+	select {
+	case err := <-done:
+		if connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Fatalf("disconnect during wait for %s err = %v, want UNAVAILABLE", commandID, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("invoke for %s did not return after disconnect", commandID)
 	}
 }
 

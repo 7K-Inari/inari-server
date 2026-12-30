@@ -310,6 +310,7 @@ func canonicalPlanRequest(request PlanRequest, orgID string) (PlanRequest, error
 		if bundleOrg != orgID {
 			return PlanRequest{}, &ValidationError{Field: "orgId", Code: "cross_organization", Message: "bundle cannot cross organizations"}
 		}
+		sortBundleDocuments(&request.Bundle)
 		total += bundleSize(request.Bundle)
 	}
 	if total == 0 {
@@ -344,6 +345,13 @@ func canonicalPlanRequest(request PlanRequest, orgID string) (PlanRequest, error
 
 func bundleSize(bundle Bundle) int {
 	return len(bundle.Policies) + len(bundle.Roles) + len(bundle.RoleBindings) + len(bundle.ResourcePolicies)
+}
+
+func sortBundleDocuments(bundle *Bundle) {
+	sort.Slice(bundle.Policies, func(i, j int) bool { return bundle.Policies[i].Name < bundle.Policies[j].Name })
+	sort.Slice(bundle.Roles, func(i, j int) bool { return bundle.Roles[i].Name < bundle.Roles[j].Name })
+	sort.Slice(bundle.RoleBindings, func(i, j int) bool { return bundle.RoleBindings[i].Name < bundle.RoleBindings[j].Name })
+	sort.Slice(bundle.ResourcePolicies, func(i, j int) bool { return bundle.ResourcePolicies[i].Name < bundle.ResourcePolicies[j].Name })
 }
 
 func bundleDocumentRefs(bundle Bundle) []DocumentRef {

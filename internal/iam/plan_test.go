@@ -26,6 +26,34 @@ func planTestSnapshot() OrganizationSnapshot {
 	}
 }
 
+func TestPlanCanonicalizesDocumentOrder(t *testing.T) {
+	orgID := "org:acme"
+	policy := func(name string) Policy {
+		return Policy{DocumentMeta: DocumentMeta{OrgID: orgID, Name: name}, Statements: []Statement{{
+			Sid: "Read", Effect: EffectAllow, Actions: []string{"catalog.items.read"}, Resources: []string{NewWholeTypeIRN(orgID, "catalog_item")},
+		}}}
+	}
+	left, err := canonicalPlanRequest(PlanRequest{OrgID: orgID, Bundle: Bundle{Policies: []Policy{policy("bravo"), policy("alpha")}}}, orgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := canonicalPlanRequest(PlanRequest{OrgID: orgID, Bundle: Bundle{Policies: []Policy{policy("alpha"), policy("bravo")}}}, orgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftHash, err := canonicalHash(left.Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightHash, err := canonicalHash(right.Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leftHash != rightHash {
+		t.Fatalf("equivalent document order changed canonical bundle hash: %s != %s", leftHash, rightHash)
+	}
+}
+
 func TestMakePlanDeterministicAndImpactAware(t *testing.T) {
 	before := planTestSnapshot()
 	beforeCompilation := Compilation{

@@ -57,7 +57,8 @@ type ProxyConfig struct {
 // ProxyHandler terminates user kubectl requests and tunnels them over the
 // cluster's live tunnel-agent session.
 type ProxyHandler struct {
-	cfg ProxyConfig
+	cfg       ProxyConfig
+	authorize func(ctx context.Context, org, subject, clusterID string) (bool, error)
 	// orgIDs caches slug → organizations.id for audit attribution.
 	orgIDs sync.Map
 }
@@ -73,7 +74,11 @@ func NewProxyHandler(cfg ProxyConfig) *ProxyHandler {
 	if cfg.Sessions == nil {
 		cfg.Sessions = NewSessionRegistry()
 	}
-	return &ProxyHandler{cfg: cfg}
+	h := &ProxyHandler{cfg: cfg}
+	h.authorize = func(ctx context.Context, _ string, subject, clusterID string) (bool, error) {
+		return cfg.Authz.Check(ctx, authz.UserObject(subject), authz.RelationKubectl, authz.ClusterObject(clusterID))
+	}
+	return h
 }
 
 // hopByHop are stripped from forwarded heads (the tunnel agent re-creates
@@ -106,8 +111,8 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 		return
 	}
-	// Fine PEP: FGA cluster:kubectl per request (cached, fail-open).
-	allowed, err := h.cfg.Authz.Check(ctx, authz.UserObject(id.Subject), authz.RelationKubectl, authz.ClusterObject(clusterID))
+	// Fine PEP: one selected authorization contract on every proxied request.
+	allowed, err := h.authorize(ctx, org, id.Subject, clusterID)
 	if err != nil {
 		slog.Error("kubeproxy: FGA check failed", "cluster", clusterID, "error", err)
 		http.Error(w, `{"error":"authorization unavailable"}`, http.StatusBadGateway)

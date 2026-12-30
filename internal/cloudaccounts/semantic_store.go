@@ -59,7 +59,7 @@ func (s *Store) ListSemanticCandidates(ctx context.Context, q db.Querier, orgID 
 	args := []any{orgID}
 	if cursor != nil {
 		args = append(args, cursor.CreatedAt, cursor.ID)
-		where += fmt.Sprintf(" AND (created_at > $2 OR (created_at = $2 AND id > $3))")
+		where += " AND (created_at > $2 OR (created_at = $2 AND id > $3))"
 	}
 	args = append(args, limit+1)
 	query := `SELECT ` + accountCols + ` FROM cloud_accounts WHERE ` + where + fmt.Sprintf(" ORDER BY created_at,id LIMIT $%d", len(args))

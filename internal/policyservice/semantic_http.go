@@ -143,6 +143,7 @@ func (h *SemanticHandler) deletePolicy(ctx context.Context, in *policyIDInput) (
 func (h *SemanticHandler) evaluate(ctx context.Context, in *evaluateInput) (*evaluateOutput, error) {
 	action := authz.Action("organization.read")
 	if in.Body.ClusterID == "" {
+		// ORG_WIDE_RESOURCE_INSTANCE_CREATE: no target exists for an org-wide simulation.
 		action = "resource_instances.create"
 	}
 	org, id, err := h.authorize(ctx, in.Org, action)
@@ -303,6 +304,7 @@ func (h *SemanticHandler) unassignPack(ctx context.Context, in *unassignPackInpu
 }
 
 func (h *SemanticHandler) requestExemption(ctx context.Context, in *requestExemptionInput) (*exemptionOutput, error) {
+	// ORG_WIDE_RESOURCE_INSTANCE_CREATE: current exemptions cover all policy violations in the org.
 	org, id, err := h.authorize(ctx, in.Org, "resource_instances.create")
 	if err != nil {
 		return nil, err

@@ -130,6 +130,7 @@ func (h *SemanticHandler) update(ctx context.Context, in *updateInput) (*repoOut
 	if !needsSettings && !settingsWrite {
 		allowed := false
 		if row.Scope == types.GitRepoScopeTeam {
+			// ORG_WIDE_RESOURCE_INSTANCE_CREATE: shared repo policy/branch affects every target.
 			create, err := h.checkOrganization(ctx, id, org.ID, "resource_instances.create")
 			if err != nil {
 				return nil, err

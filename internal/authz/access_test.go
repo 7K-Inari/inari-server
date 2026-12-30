@@ -97,6 +97,24 @@ func TestDirectSemanticAuthorizerCanonicalCheck(t *testing.T) {
 	}
 }
 
+func TestDirectSemanticAuthorizerOrganizationResourceTargetManage(t *testing.T) {
+	store, fake := newSemanticCheckTestStore(t, ModelV2Version)
+	authorizer := newSemanticCheckTestAuthorizer(t, store)
+	request := canonicalCheckRequest()
+	request.Action = "resource_targets.manage"
+	request.Resource = ResourceRef{OrgID: "org:acme", Kind: "organization", ID: "acme"}
+	allowed, err := authorizer.Check(context.Background(), request)
+	if err != nil || !allowed {
+		t.Fatalf("organization resource target manage Check = %t, %v", allowed, err)
+	}
+	want := map[string]string{"user": "user:user-1", "relation": "resource_targets_manage", "object": "organization:acme"}
+	for key, value := range want {
+		if fake.tupleKey[key] != value {
+			t.Errorf("Check tuple %s = %q, want %q", key, fake.tupleKey[key], value)
+		}
+	}
+}
+
 func TestDirectSemanticAuthorizerRejectsInvalidRequestBeforeNetwork(t *testing.T) {
 	tests := []struct {
 		name   string

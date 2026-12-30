@@ -58,6 +58,21 @@ func TestCanonicalActionRegistryValidAndDeterministic(t *testing.T) {
 	}
 }
 
+func TestResourceTargetManageSupportsOrganizationCreateScope(t *testing.T) {
+	registry := CanonicalActionRegistry()
+	action, ok := registry.LookupAction("resource_targets.manage")
+	if !ok || !action.Sensitive || !action.HighRisk {
+		t.Fatalf("resource target manage metadata = %+v, %t", action, ok)
+	}
+	if !reflect.DeepEqual(action.Resources, []string{"organization", "resource_target"}) {
+		t.Fatalf("resource target manage resources = %v, want organization and resource_target", action.Resources)
+	}
+	relation, err := registry.IdentityRelation("resource_targets.manage", "organization")
+	if err != nil || relation != "resource_targets_manage" {
+		t.Fatalf("organization resource target manage relation = %q, %v", relation, err)
+	}
+}
+
 func TestCanonicalClusterActionSpellings(t *testing.T) {
 	registry := CanonicalActionRegistry()
 	for _, actionID := range []string{"clusters.register", "clusters.kubectl"} {

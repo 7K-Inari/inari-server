@@ -662,7 +662,7 @@ var canonicalActionRegistry = Registry{
 		sensitiveIdentityAction("resource_instances.delete", "Delete resource instances", "Delete deployed resource instances", "resource_instance"),
 		identityAction("resource_targets.read", "Read resource targets", "Read organization resource targets", "resource_target"),
 		identityAction("resource_targets.use", "Use resource targets", "Consume organization resource targets", "resource_target"),
-		sensitiveIdentityAction("resource_targets.manage", "Manage resource targets", "Administer organization resource targets", "resource_target"),
+		sensitiveIdentityAction("resource_targets.manage", "Manage resource targets", "Administer organization resource targets", "organization", "resource_target"),
 		identityAction("cloud_accounts.read", "Read cloud accounts", "Read organization cloud accounts", "cloud_account"),
 		identityAction("cloud_accounts.manage", "Manage cloud accounts", "Administer organization cloud accounts", "cloud_account"),
 		identityAction("policies.packs.read", "Read policy packs", "Read organization policy packs", "policy_pack"),

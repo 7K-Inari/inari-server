@@ -125,10 +125,6 @@ func previewSnapshot(request PlanRequest, before OrganizationSnapshot, ownership
 	if canonical.ExpectedRevision != nil && *canonical.ExpectedRevision != before.Revision {
 		return OrganizationSnapshot{}, fmt.Errorf("%w: expected %d, current %d", ErrStalePlan, *canonical.ExpectedRevision, before.Revision)
 	}
-	if len(canonical.Deletes) > 0 {
-		return OrganizationSnapshot{}, errors.New("iam delete preview is not implemented")
-	}
-
 	policyIndexes := make(map[string]int, len(after.Policies))
 	for index := range after.Policies {
 		policyIndexes[after.Policies[index].Policy.Name] = index
@@ -238,6 +234,55 @@ func previewSnapshot(request PlanRequest, before OrganizationSnapshot, ownership
 		resourceIndexes[policy.Name] = len(after.ResourcePolicies) - 1
 	}
 
+	for _, ref := range canonical.Deletes {
+		tombstone := deletedTime()
+		switch ref.Kind {
+		case DocumentPolicy:
+			index, exists := policyIndexes[ref.Name]
+			if !exists || after.Policies[index].DeletedAt != nil {
+				return OrganizationSnapshot{}, ErrNotFound
+			}
+			if after.Policies[index].Origin == OriginDefault {
+				return OrganizationSnapshot{}, ErrDefaultReadOnly
+			}
+			after.Policies[index].DeletedAt = tombstone
+		case DocumentRole:
+			index, exists := roleIndexes[ref.Name]
+			if !exists || after.Roles[index].DeletedAt != nil {
+				return OrganizationSnapshot{}, ErrNotFound
+			}
+			if after.Roles[index].Origin == OriginDefault {
+				return OrganizationSnapshot{}, ErrDefaultReadOnly
+			}
+			after.Roles[index].DeletedAt = tombstone
+		case DocumentRoleBinding:
+			index, exists := bindingIndexes[ref.Name]
+			if !exists || after.RoleBindings[index].DeletedAt != nil {
+				return OrganizationSnapshot{}, ErrNotFound
+			}
+			if after.RoleBindings[index].Origin == OriginDefault {
+				return OrganizationSnapshot{}, ErrDefaultReadOnly
+			}
+			after.RoleBindings[index].DeletedAt = tombstone
+			after.RoleBindings[index].Active = false
+		case DocumentResourcePolicy:
+			index, exists := resourceIndexes[ref.Name]
+			if !exists || after.ResourcePolicies[index].DeletedAt != nil {
+				return OrganizationSnapshot{}, ErrNotFound
+			}
+			if after.ResourcePolicies[index].Origin == OriginDefault {
+				return OrganizationSnapshot{}, ErrDefaultReadOnly
+			}
+			if after.ResourcePolicies[index].Ownership != ownership {
+				return OrganizationSnapshot{}, fmt.Errorf("%w: ResourcePolicy %s requires its server-controlled ownership path", ErrConflict, ref.Name)
+			}
+			after.ResourcePolicies[index].DeletedAt = tombstone
+		}
+	}
+	if err := validatePreviewReferences(after); err != nil {
+		return OrganizationSnapshot{}, err
+	}
+
 	sort.Slice(after.Policies, func(i, j int) bool { return after.Policies[i].Policy.Name < after.Policies[j].Policy.Name })
 	sort.Slice(after.Roles, func(i, j int) bool { return after.Roles[i].Role.Name < after.Roles[j].Role.Name })
 	sort.Slice(after.RoleBindings, func(i, j int) bool { return after.RoleBindings[i].Binding.Name < after.RoleBindings[j].Binding.Name })
@@ -314,6 +359,44 @@ func bundleDocumentRefs(bundle Bundle) []DocumentRef {
 		refs = append(refs, DocumentRef{Kind: DocumentResourcePolicy, Name: document.Name})
 	}
 	return refs
+}
+
+func validatePreviewReferences(snapshot OrganizationSnapshot) error {
+	policies := make(map[string]StoredPolicy, len(snapshot.Policies))
+	for _, stored := range snapshot.Policies {
+		policies[stored.Policy.Name] = stored
+	}
+	roles := make(map[string]StoredRole, len(snapshot.Roles))
+	for _, stored := range snapshot.Roles {
+		roles[stored.Role.Name] = stored
+	}
+	for _, role := range snapshot.Roles {
+		if role.DeletedAt != nil {
+			continue
+		}
+		for _, ref := range role.Role.PolicyRefs {
+			policy, exists := policies[ref]
+			if !exists {
+				return fmt.Errorf("%w: Role %s references missing Policy %s", ErrInvalidReference, role.Role.Name, ref)
+			}
+			if policy.DeletedAt != nil {
+				return fmt.Errorf("%w: Role %s references Policy %s deleted in this plan", ErrConflict, role.Role.Name, ref)
+			}
+		}
+	}
+	for _, binding := range snapshot.RoleBindings {
+		if binding.DeletedAt != nil || !binding.Active {
+			continue
+		}
+		role, exists := roles[binding.Binding.RoleRef]
+		if !exists {
+			return fmt.Errorf("%w: RoleBinding %s references missing Role %s", ErrInvalidReference, binding.Binding.Name, binding.Binding.RoleRef)
+		}
+		if role.DeletedAt != nil {
+			return fmt.Errorf("%w: RoleBinding %s references Role %s deleted in this plan", ErrConflict, binding.Binding.Name, binding.Binding.RoleRef)
+		}
+	}
+	return nil
 }
 
 func deletedTime() *time.Time {

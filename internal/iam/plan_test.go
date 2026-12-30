@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -20,6 +21,47 @@ func planTestSnapshot() OrganizationSnapshot {
 			ID: "11111111-1111-1111-1111-111111111111", Policy: policy,
 			Origin: OriginCustom, ActiveVersion: 2, ContentHash: "sha256:old",
 		}},
+	}
+}
+
+func TestPlanPreviewDeletesAndRevalidatesActiveReferences(t *testing.T) {
+	before := planTestSnapshot()
+	before.Roles = []StoredRole{{
+		ID:     "22222222-2222-2222-2222-222222222222",
+		Role:   Role{DocumentMeta: DocumentMeta{OrgID: before.OrgID, Name: "reader"}, PolicyRefs: []string{"payments-read"}},
+		Origin: OriginCustom, ActiveVersion: 4, ContentHash: "sha256:role",
+	}}
+	before.RoleBindings = []StoredRoleBinding{{
+		ID: "33333333-3333-3333-3333-333333333333",
+		Binding: RoleBinding{
+			DocumentMeta: DocumentMeta{OrgID: before.OrgID, Name: "alice-reader"}, RoleRef: "reader",
+			Subjects: []Subject{{Kind: SubjectUser, Name: "alice"}},
+		},
+		Origin: OriginCustom, ActiveVersion: 2, Active: true, ContentHash: "sha256:binding",
+	}}
+
+	after, err := previewSnapshot(PlanRequest{OrgID: before.OrgID, Deletes: []DocumentRef{
+		{Kind: DocumentPolicy, Name: "payments-read"},
+		{Kind: DocumentRoleBinding, Name: "alice-reader"},
+		{Kind: DocumentRole, Name: "reader"},
+	}}, before, OwnershipOrganization)
+	if err != nil {
+		t.Fatalf("coordinated delete preview returned an unexpected error: %v", err)
+	}
+	if after.Policies[0].DeletedAt == nil || after.Roles[0].DeletedAt == nil || after.RoleBindings[0].DeletedAt == nil || after.RoleBindings[0].Active {
+		t.Fatalf("delete preview did not tombstone every head and deactivate the binding: %+v", after)
+	}
+	if before.Policies[0].DeletedAt != nil || before.RoleBindings[0].Active != true {
+		t.Fatalf("delete preview mutated before state: %+v", before)
+	}
+
+	_, err = previewSnapshot(PlanRequest{OrgID: before.OrgID, Deletes: []DocumentRef{{Kind: DocumentPolicy, Name: "payments-read"}}}, before, OwnershipOrganization)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("deleting a still-referenced Policy error = %v, want ErrConflict", err)
+	}
+	_, err = previewSnapshot(PlanRequest{OrgID: before.OrgID, Deletes: []DocumentRef{{Kind: DocumentRole, Name: "reader"}}}, before, OwnershipOrganization)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("deleting a still-bound Role error = %v, want ErrConflict", err)
 	}
 }
 

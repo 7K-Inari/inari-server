@@ -401,6 +401,23 @@ func TestServiceDocumentVersionsCloneAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defaultDetail, err := service.GetPolicy(ctx, actor, orgID, "iam-read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultDocument := defaultDetail.Policy.Policy
+	defaultDocument.Description = "ordinary default mutation"
+	if _, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &outcome.Revision, Bundle: Bundle{Policies: []Policy{defaultDocument}}}); !errors.Is(err, ErrDefaultReadOnly) {
+		t.Fatalf("ordinary default mutation error = %v, want ErrDefaultReadOnly", err)
+	}
+	defaultClone, err := service.ClonePolicy(ctx, actor, orgID, "iam-read", "cloned-default-iam-read", &outcome.Revision)
+	if err != nil || defaultClone.Bundle.Policies[0].Name != "cloned-default-iam-read" {
+		t.Fatalf("default ClonePolicy = %+v, %v", defaultClone, err)
+	}
+	outcome, err = service.Apply(ctx, actor, defaultClone, "document-lifecycle-clone-default")
+	if err != nil {
+		t.Fatalf("apply cloned default Policy: %v", err)
+	}
 	if _, err := service.Plan(ctx, actor, PlanRequest{OrgID: orgID, ExpectedRevision: &outcome.Revision, Deletes: []DocumentRef{{Kind: DocumentPolicy, Name: policy.Name}}}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("referenced Policy delete error = %v, want ErrConflict", err)
 	}
@@ -700,5 +717,13 @@ func TestServicePlanApplyCommitsReviewedStateAndEvents(t *testing.T) {
 	}
 	if decoded.PlanHash != plan.PlanHash || decoded.Revision != outcome.Revision || decoded.IdempotencyKey != "apply-backup-admin-v1" || decoded.DocumentHash != plan.DocumentHash {
 		t.Fatalf("audit payload = %+v", decoded)
+	}
+	fixture.requireRevision(t, fixture.orgs[1], 0)
+	var otherOrgEvents int
+	if err := fixture.database.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM audit_events WHERE org_id=$1)+(SELECT count(*) FROM outbox WHERE org_id=$1)`, fixture.orgs[1]).Scan(&otherOrgEvents); err != nil {
+		t.Fatal(err)
+	}
+	if otherOrgEvents != 0 {
+		t.Fatalf("organization B received %d audit/outbox rows from organization A apply", otherOrgEvents)
 	}
 }

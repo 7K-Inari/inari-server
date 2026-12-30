@@ -8,6 +8,23 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authz"
 )
 
+func TestApplicationEventTypesAreStableAndUnique(t *testing.T) {
+	events := ApplicationEventTypes()
+	if len(events) != 9 {
+		t.Fatalf("ApplicationEventTypes = %v, want nine stable events", events)
+	}
+	seen := map[string]struct{}{}
+	for _, event := range events {
+		if _, duplicate := seen[event]; duplicate {
+			t.Fatalf("duplicate application event %q", event)
+		}
+		seen[event] = struct{}{}
+	}
+	if _, ok := seen["iam.projection.requested"]; !ok {
+		t.Fatal("projection trigger is absent from application events")
+	}
+}
+
 func TestCompareReviewedPlanConflictCategories(t *testing.T) {
 	reviewed := Plan{
 		OrgID: "org:acme", ExpectedPolicySetRevision: 4,

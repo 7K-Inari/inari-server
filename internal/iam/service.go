@@ -1799,6 +1799,17 @@ func (s *Service) recordAppliedEvents(ctx context.Context, tx pgx.Tx, actor Acto
 	return s.appendOutbox(ctx, tx, plan.OrgID, "iam.projection.requested", payload)
 }
 
+// ApplicationEventTypes returns the stable transactional outbox contract for runtime composition.
+func ApplicationEventTypes() []string {
+	return []string{
+		"iam.policy.applied", "iam.policy.deleted",
+		"iam.role.applied", "iam.role.deleted",
+		"iam.role_binding.applied", "iam.role_binding.deleted",
+		"iam.resource_policy.applied", "iam.resource_policy.deleted",
+		"iam.projection.requested",
+	}
+}
+
 func documentEvent(change DocumentChange) (string, string) {
 	var prefix, objectType string
 	switch change.Document.Kind {

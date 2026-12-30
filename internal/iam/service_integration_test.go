@@ -48,6 +48,80 @@ func newServiceIntegrationFixture(t *testing.T, checker ActionChecker) (*iamStor
 	return fixture, service, seeded.Revision
 }
 
+type principalActionChecker map[string]map[authz.Action]bool
+
+func (c principalActionChecker) Check(_ context.Context, request authz.CheckRequest) (bool, error) {
+	return c[request.Subject.UserID][request.Action], nil
+}
+
+func serviceTestResourcePolicy(orgID, name, action string) ResourcePolicy {
+	kind := "catalog_item"
+	if action == "templates.templates.publish" {
+		kind = "template"
+	}
+	return ResourcePolicy{
+		DocumentMeta: DocumentMeta{OrgID: orgID, Name: name},
+		Statements: []ResourcePolicyStatement{{
+			Sid: "Publish", Effect: EffectAllow, Action: action,
+			Resources: []string{NewWholeTypeIRN(orgID, kind)},
+		}},
+	}
+}
+
+func TestServiceDelegatedAuthoringAndCuratorBoundaries(t *testing.T) {
+	checker := principalActionChecker{
+		"user-a": {ActionIAMRead: true, ActionIAMApply: true, ActionCatalogResourceApply: true, ActionTemplateResourceApply: true},
+		"user-b": {ActionIAMRead: true, ActionCatalogResourceApply: true},
+	}
+	fixture, service, revision := newServiceIntegrationFixture(t, checker)
+	service.curator = PlatformCuratorFunc(func(_ context.Context, userID string) (bool, error) { return userID == "curator", nil })
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	catalog := serviceTestResourcePolicy(orgID, "catalog-publication", "catalog.items.publish")
+	if _, err := service.Plan(ctx, Actor{UserID: "user-b"}, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{ResourcePolicies: []ResourcePolicy{catalog}}}); err != nil {
+		t.Fatalf("same-domain organization ResourcePolicy was denied: %v", err)
+	}
+	identitySmuggling := PlanRequest{OrgID: orgID, Bundle: Bundle{
+		ResourcePolicies: []ResourcePolicy{catalog},
+		RoleBindings: []RoleBinding{{
+			DocumentMeta: DocumentMeta{OrgID: orgID, Name: "smuggled-admin"}, RoleRef: "admin", Subjects: []Subject{{Kind: SubjectUser, Name: "user-b"}},
+		}},
+	}}
+	if _, err := service.Plan(ctx, Actor{UserID: "user-b"}, identitySmuggling); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("identity-document smuggling error = %v, want ErrPermissionDenied", err)
+	}
+	templatePolicy := serviceTestResourcePolicy(orgID, "template-publication", "templates.templates.publish")
+	if _, err := service.Plan(ctx, Actor{UserID: "user-b"}, PlanRequest{OrgID: orgID, Bundle: Bundle{ResourcePolicies: []ResourcePolicy{templatePolicy}}}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("cross-domain ResourcePolicy error = %v, want ErrPermissionDenied", err)
+	}
+
+	platformPolicy := serviceTestResourcePolicy(orgID, "platform-publication", "catalog.items.publish")
+	platformPolicy.Statements[0].Resources = []string{NewWholeTypeIRN(orgID, "catalog_item")}
+	if _, err := service.PlanPlatformResourcePolicy(ctx, Actor{UserID: "user-a"}, platformPolicy, &revision); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("tenant admin curator impersonation error = %v, want ErrPermissionDenied", err)
+	}
+	curator := Actor{UserID: "curator", Source: "integration"}
+	platformPlan, err := service.PlanPlatformResourcePolicy(ctx, curator, platformPolicy, &revision)
+	if err != nil {
+		t.Fatalf("dedicated curator PlanPlatformResourcePolicy: %v", err)
+	}
+	if _, err := service.Apply(ctx, Actor{UserID: "user-a"}, platformPlan, "tenant-admin-platform-apply"); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("ordinary Apply accepted a platform plan: %v", err)
+	}
+	outcome, err := service.ApplyPlatformResourcePolicy(ctx, curator, platformPlan, "curator-platform-v1")
+	if err != nil {
+		t.Fatalf("ApplyPlatformResourcePolicy: %v", err)
+	}
+	stored, err := fixture.store.GetResourcePolicy(ctx, orgID, platformPolicy.Name)
+	if err != nil || stored.Ownership != OwnershipPlatform || stored.ActiveVersion != 1 {
+		t.Fatalf("platform ResourcePolicy = %+v, %v", stored, err)
+	}
+	platformPolicy.Description = "tenant mutation"
+	if _, err := service.Plan(ctx, Actor{UserID: "user-a"}, PlanRequest{OrgID: orgID, ExpectedRevision: &outcome.Revision, Bundle: Bundle{ResourcePolicies: []ResourcePolicy{platformPolicy}}}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("tenant admin updated platform ownership through ordinary path: %v", err)
+	}
+}
+
 func TestServiceApplyIdempotencyAndStalePlan(t *testing.T) {
 	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
 	ctx := context.Background()

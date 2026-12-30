@@ -256,6 +256,25 @@ func validatePlanSubjects(ctx context.Context, q db.Querier, bindings []RoleBind
 	return nil
 }
 
+// PlanPlatformResourcePolicy creates a non-mutating curator-only review.
+func (s *Service) PlanPlatformResourcePolicy(ctx context.Context, actor Actor, policy ResourcePolicy, expectedRevision *int64) (Plan, error) {
+	request := PlanRequest{
+		OrgID: policy.OrgID, ExpectedRevision: expectedRevision,
+		Bundle: Bundle{ResourcePolicies: []ResourcePolicy{policy}},
+	}
+	return s.planWithOwnership(ctx, actor, request, OwnershipPlatform, true)
+}
+
+// ApplyPlatformResourcePolicy applies a curator-reviewed platform-owned document.
+func (s *Service) ApplyPlatformResourcePolicy(ctx context.Context, actor Actor, plan Plan, idempotencyKey string) (ApplyOutcome, error) {
+	if len(plan.Bundle.Policies) != 0 || len(plan.Bundle.Roles) != 0 || len(plan.Bundle.RoleBindings) != 0 ||
+		len(plan.Bundle.ResourcePolicies) != 1 || len(plan.Deletes) != 0 || len(plan.DocumentChanges) != 1 ||
+		plan.DocumentChanges[0].Document.Kind != DocumentResourcePolicy || plan.DocumentChanges[0].Ownership != OwnershipPlatform {
+		return ApplyOutcome{}, &ValidationError{Field: "plan", Code: "invalid_platform_plan", Message: "platform curator apply accepts exactly one platform-owned ResourcePolicy upsert"}
+	}
+	return s.applyWithOwnership(ctx, actor, plan, idempotencyKey, OwnershipPlatform, true)
+}
+
 // Apply revalidates and atomically applies one complete reviewed plan.
 func (s *Service) Apply(ctx context.Context, actor Actor, plan Plan, idempotencyKey string) (ApplyOutcome, error) {
 	return s.applyWithOwnership(ctx, actor, plan, idempotencyKey, OwnershipOrganization, false)

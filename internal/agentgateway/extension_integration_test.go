@@ -4,6 +4,7 @@ package agentgateway
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -250,30 +251,59 @@ func TestExtensionInvokeDisconnectedFailsBeforeEnqueue(t *testing.T) {
 	}
 }
 
-func waitForInvokeCommand(t *testing.T, r *rig, clusterID string, invokeDone <-chan error) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+type liveObservation struct {
+	live bool
+	err  error
+}
+
+type observedLiveSessionStore struct {
+	sessionStore
+	observed chan liveObservation
+}
+
+func (s *observedLiveSessionStore) HasLive(ctx context.Context, clusterID string) (bool, error) {
+	live, err := s.sessionStore.HasLive(ctx, clusterID)
+	s.observed <- liveObservation{live: live, err: err}
+	return live, err
+}
+
+func waitForInvokeCommand(ctx context.Context, pollDue func(context.Context) ([]types.AgentCommand, error), invokeDone <-chan error) (string, error) {
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		due, err := r.gw.Queue().Due(ctx, clusterID, 10)
+		due, err := pollDue(ctx)
 		if err != nil {
-			t.Fatal(err)
+			return "", err
 		}
 		if len(due) == 1 {
-			return due[0].ID
+			select {
+			case err := <-invokeDone:
+				return "", fmt.Errorf("invoke returned before disconnect: %v", err)
+			default:
+			}
+			return due[0].ID, nil
 		}
 		if len(due) > 1 {
-			t.Fatalf("invoke enqueued %d commands, want one", len(due))
+			return "", fmt.Errorf("invoke enqueued %d commands, want one", len(due))
 		}
 		select {
 		case err := <-invokeDone:
-			t.Fatalf("invoke returned before disconnect: %v", err)
+			return "", fmt.Errorf("invoke returned before disconnect: %v", err)
 		case <-ctx.Done():
-			t.Fatal("invoke did not enqueue while connected before timeout")
+			return "", fmt.Errorf("invoke did not enqueue while connected: %w", ctx.Err())
 		case <-ticker.C:
 		}
+	}
+}
+
+func TestWaitForInvokeCommandRejectsCompletedInvoke(t *testing.T) {
+	done := make(chan error, 1)
+	done <- connect.NewError(connect.CodeUnavailable, "early disconnect")
+	commandID, err := waitForInvokeCommand(context.Background(), func(context.Context) ([]types.AgentCommand, error) {
+		return []types.AgentCommand{{ID: "command-1"}}, nil
+	}, done)
+	if err == nil || commandID != "" {
+		t.Fatalf("command/error = %q/%v, want completed invocation rejection", commandID, err)
 	}
 }
 
@@ -292,15 +322,45 @@ func TestExtensionInvokeDisconnectDuringWait(t *testing.T) {
 	header.Set(MetadataTenant, "org:1")
 	header.Set("Authorization", "Bearer ext-jwt")
 	session := mustAdmitSession(t, r.gw, cluster.ID)
+	liveStore := &observedLiveSessionStore{sessionStore: r.gw.sessionStore, observed: make(chan liveObservation, 4)}
+	r.gw.sessionStore = liveStore
 
-	invokeCtx, cancelInvoke := context.WithTimeout(ctx, 10*time.Second)
+	invokeCtx, cancelInvoke := context.WithCancel(ctx)
 	defer cancelInvoke()
+	r.gw.cfg.CommandAckFallback = time.Hour
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.gw.invokeExtension(invokeCtx, &agentv1.InvokeAction{Action: "sync"}, header, auth, time.Hour)
 		done <- err
 	}()
-	commandID := waitForInvokeCommand(t, r, cluster.ID, done)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	commandID, err := waitForInvokeCommand(waitCtx, func(ctx context.Context) ([]types.AgentCommand, error) {
+		return r.gw.Queue().Due(ctx, cluster.ID, 10)
+	}, done)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The first live check gates enqueue; the second is awaitAck's initial
+	// check after waiter registration. With its fallback and caller cancellation
+	// disabled, two live observations leave invoke blocked until release signals
+	// that waiter. An earlier Unavailable therefore cannot satisfy this test.
+	observationTimeout := time.NewTimer(5 * time.Second)
+	defer observationTimeout.Stop()
+	for range 2 {
+		select {
+		case err := <-done:
+			t.Fatalf("invoke for %s returned before deliberate disconnect: %v", commandID, err)
+		case observation := <-liveStore.observed:
+			if observation.err != nil || !observation.live {
+				t.Fatalf("pre-disconnect presence observation = %+v, want live without error", observation)
+			}
+		case <-observationTimeout.C:
+			t.Fatal("invoke did not reach its registered live-session wait")
+		}
+	}
+
 	r.gw.unregisterSession(cluster.ID, session)
 	r.gw.releaseSession(cluster.ID, session)
 	select {

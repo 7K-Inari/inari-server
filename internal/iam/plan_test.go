@@ -3,6 +3,8 @@ package iam
 import (
 	"errors"
 	"testing"
+
+	"github.com/7K-Inari/inari-server/internal/authz"
 )
 
 func planTestSnapshot() OrganizationSnapshot {
@@ -21,6 +23,96 @@ func planTestSnapshot() OrganizationSnapshot {
 			ID: "11111111-1111-1111-1111-111111111111", Policy: policy,
 			Origin: OriginCustom, ActiveVersion: 2, ContentHash: "sha256:old",
 		}},
+	}
+}
+
+func TestMakePlanDeterministicAndImpactAware(t *testing.T) {
+	before := planTestSnapshot()
+	beforeCompilation := Compilation{
+		OrgID: before.OrgID, Revision: before.Revision,
+		Relationships: []authz.Tuple{{User: "user:alice", Relation: "allow_catalog_items_read", Object: "organization:acme"}},
+		SelectorHash:  "sha256:selector-before", PublicationHash: "sha256:publication-before", ResourceHash: "sha256:resource-before",
+	}
+	beforeHash, err := canonicalSnapshotHash(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeCompilation.DocumentHash = beforeHash
+
+	updated := before.Policies[0].Policy
+	updated.Description = "reviewed update"
+	publication := ResourcePolicy{
+		DocumentMeta: DocumentMeta{OrgID: before.OrgID, Name: "publish-payments"},
+		Statements: []ResourcePolicyStatement{{
+			Sid: "Publish", Effect: EffectAllow, Action: "catalog.items.publish",
+			Resources: []string{NewWholeTypeIRN(before.OrgID, "catalog_item")},
+		}},
+	}
+	request := PlanRequest{OrgID: before.OrgID, Bundle: Bundle{
+		Policies: []Policy{updated},
+		Roles:    []Role{{DocumentMeta: DocumentMeta{OrgID: before.OrgID, Name: "payments-reader"}, PolicyRefs: []string{"payments-read"}}},
+		RoleBindings: []RoleBinding{{
+			DocumentMeta: DocumentMeta{OrgID: before.OrgID, Name: "payments-alice"}, RoleRef: "payments-reader",
+			Subjects: []Subject{{Kind: SubjectUser, Name: "alice"}},
+		}},
+		ResourcePolicies: []ResourcePolicy{publication},
+	}}
+	proposed, err := previewSnapshot(request, before, OwnershipOrganization)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposedHash, err := canonicalSnapshotHash(proposed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := authz.ResourceRef{OrgID: "org:acme", Kind: "catalog_item", ID: "core/payments"}
+	parent := authz.ResourceRef{OrgID: "org:acme", Kind: "organization", ID: "acme"}
+	edge := authz.Tuple{User: "organization:acme", Relation: authz.RelationParent, Object: "catalog_item:core/payments"}
+	afterCompilation := Compilation{
+		OrgID: before.OrgID, Revision: before.Revision,
+		DocumentHash: proposedHash, SelectorHash: "sha256:selector-after", PublicationHash: "sha256:publication-after", ResourceHash: "sha256:resource-after",
+		SourceGenerations: map[string]string{"catalog": "17", "discovery": "9"},
+		Relationships: []authz.Tuple{
+			{User: "user:alice", Relation: "allow_catalog_items_read", Object: "organization:acme"},
+			{User: "user:alice", Relation: "allow_catalog_items_pin", Object: "organization:acme"}, edge,
+		},
+		Dependencies: []Dependency{{
+			Policy: "payments-read", PolicyVersion: 3, Role: "payments-reader", RoleVersion: 1,
+			RoleBinding: "payments-alice", RoleBindingVersion: 1, Subjects: []string{"user:alice"},
+		}},
+		Publications: []PublicationDecision{{Resource: resource, Parent: parent, Ownership: OwnershipOrganization, Published: true, Edge: &edge}},
+	}
+	guard := GuardrailResult{Allowed: true, RetainedAdministrators: []string{"admin-b", "admin-a"}}
+
+	plan, err := makePlan(request, before, proposed, beforeCompilation, afterCompilation, guard)
+	if err != nil {
+		t.Fatalf("makePlan returned an unexpected error: %v", err)
+	}
+	if plan.ExpectedPolicySetRevision != 7 || plan.BaseDocumentHash != beforeHash || plan.DocumentHash != proposedHash {
+		t.Fatalf("plan revision/document hashes = %+v", plan)
+	}
+	if !validContentHash(plan.PlanHash) || !validContentHash(plan.SourceGenerationHash) || !validContentHash(plan.Relationships.GrantHash) {
+		t.Fatalf("plan fingerprints are not canonical content hashes: %+v", plan)
+	}
+	if plan.Relationships.Grant != 2 || plan.Relationships.Retract != 0 {
+		t.Fatalf("relationship diff = %+v, want two grants", plan.Relationships)
+	}
+	if len(plan.DocumentChanges) != 4 || len(plan.PublicationChanges) != 1 || plan.PublicationChanges[0].Operation != "create" {
+		t.Fatalf("document/publication changes = %+v / %+v", plan.DocumentChanges, plan.PublicationChanges)
+	}
+	if len(plan.DependencyImpact) != 3 {
+		t.Fatalf("dependency impacts = %+v, want Policy, Role, and RoleBinding impact", plan.DependencyImpact)
+	}
+	if !plan.ApprovalRequired || !plan.Guardrail.Allowed || len(plan.Guardrail.RetainedAdministrators) != 2 {
+		t.Fatalf("risk/guardrail metadata = %+v", plan)
+	}
+
+	repeat, err := makePlan(request, before, proposed, beforeCompilation, afterCompilation, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeat.PlanHash != plan.PlanHash {
+		t.Fatalf("identical review produced different hashes %q and %q", plan.PlanHash, repeat.PlanHash)
 	}
 }
 

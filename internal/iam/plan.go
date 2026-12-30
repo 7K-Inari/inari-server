@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
@@ -406,7 +408,329 @@ func deletedTime() *time.Time {
 
 // makePlan deterministically commits to the reviewed before/after compilations.
 func makePlan(request PlanRequest, beforeSnapshot, proposedSnapshot OrganizationSnapshot, before, after Compilation, guard GuardrailResult) (Plan, error) {
-	return Plan{}, errors.New("iam plan construction is not implemented")
+	canonical, err := canonicalPlanRequest(request, beforeSnapshot.OrgID)
+	if err != nil {
+		return Plan{}, err
+	}
+	if before.OrgID != beforeSnapshot.OrgID || after.OrgID != beforeSnapshot.OrgID || before.Revision != beforeSnapshot.Revision || after.Revision != beforeSnapshot.Revision {
+		return Plan{}, fmt.Errorf("%w: compilation organization or revision does not match the reviewed snapshot", ErrInvalidCompilation)
+	}
+	beforeHash, err := canonicalSnapshotHash(beforeSnapshot)
+	if err != nil {
+		return Plan{}, err
+	}
+	proposedHash, err := canonicalSnapshotHash(proposedSnapshot)
+	if err != nil {
+		return Plan{}, err
+	}
+	if before.DocumentHash != beforeHash || after.DocumentHash != proposedHash {
+		return Plan{}, fmt.Errorf("%w: compilation document hash does not match its snapshot", ErrInvalidCompilation)
+	}
+	changes, err := after.Diff(before)
+	if err != nil {
+		return Plan{}, err
+	}
+	retractHash, err := canonicalHash(changes.Retract)
+	if err != nil {
+		return Plan{}, err
+	}
+	grantHash, err := canonicalHash(changes.Grant)
+	if err != nil {
+		return Plan{}, err
+	}
+	sourceGenerationHash, err := hashSourceGenerations(after.SourceGenerations)
+	if err != nil {
+		return Plan{}, err
+	}
+	documentChanges, err := planDocumentChanges(canonical, beforeSnapshot, proposedSnapshot)
+	if err != nil {
+		return Plan{}, err
+	}
+	guard.RetainedAdministrators = append([]string(nil), guard.RetainedAdministrators...)
+	sort.Strings(guard.RetainedAdministrators)
+	warnings, highRisk := planWarnings(canonical, beforeSnapshot)
+	if !guard.Allowed {
+		warnings = append(warnings, "plan leaves no active organization member with organization.admin and iam.apply")
+	}
+	sort.Strings(warnings)
+	warnings = compactSortedStrings(warnings)
+	plan := Plan{
+		OrgID: beforeSnapshot.OrgID, ExpectedPolicySetRevision: beforeSnapshot.Revision,
+		Bundle: canonical.Bundle, Deletes: canonical.Deletes,
+		BaseDocumentHash: before.DocumentHash, DocumentHash: after.DocumentHash,
+		SelectorHash: after.SelectorHash, SourceGenerationHash: sourceGenerationHash,
+		ResourceHash: after.ResourceHash, PublicationHash: after.PublicationHash,
+		SourceGenerations:  cloneStringMap(after.SourceGenerations),
+		DocumentChanges:    documentChanges,
+		DependencyImpact:   planDependencyImpact(documentChanges, before.Dependencies, after.Dependencies),
+		PublicationChanges: planPublicationChanges(before.Publications, after.Publications),
+		Relationships:      RelationshipDiffSummary{Retract: len(changes.Retract), Grant: len(changes.Grant), RetractHash: retractHash, GrantHash: grantHash},
+		Warnings:           warnings, ApprovalRequired: highRisk, Guardrail: guard,
+	}
+	plan.PlanHash, err = hashPlanReview(plan)
+	return plan, err
+}
+
+func hashPlanReview(plan Plan) (string, error) {
+	plan.PlanHash = ""
+	return canonicalHash(plan)
+}
+
+func hashSourceGenerations(generations map[string]string) (string, error) {
+	parts := make([]string, 0, len(generations))
+	for source, generation := range generations {
+		parts = append(parts, source+"\x00"+generation)
+	}
+	sort.Strings(parts)
+	return canonicalHash(struct {
+		Version string   `json:"version"`
+		Parts   []string `json:"parts"`
+	}{Version: "iam-source-generations-v1", Parts: parts})
+}
+
+func cloneStringMap(input map[string]string) map[string]string {
+	if len(input) == 0 {
+		return nil
+	}
+	output := make(map[string]string, len(input))
+	for key, value := range input {
+		output[key] = value
+	}
+	return output
+}
+
+func planDocumentChanges(request PlanRequest, before, after OrganizationSnapshot) ([]DocumentChange, error) {
+	changes := make([]DocumentChange, 0, len(request.Deletes)+bundleSize(request.Bundle))
+	for _, ref := range bundleDocumentRefs(request.Bundle) {
+		previous, found, err := findStoredDocument(before, ref)
+		if err != nil {
+			return nil, err
+		}
+		current, foundCurrent, err := findStoredDocument(after, ref)
+		if err != nil {
+			return nil, err
+		}
+		if !foundCurrent {
+			return nil, fmt.Errorf("%w: proposed %s %s is missing", ErrInvalidCompilation, ref.Kind, ref.Name)
+		}
+		change := DocumentChange{Document: ref, Operation: "create", Version: current.version, ContentHash: current.hash, Ownership: current.ownership}
+		if found {
+			change.Operation = "update"
+			change.PreviousVersion = previous.version
+			change.PreviousContentHash = previous.hash
+		}
+		changes = append(changes, change)
+	}
+	for _, ref := range request.Deletes {
+		previous, found, err := findStoredDocument(before, ref)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, ErrNotFound
+		}
+		changes = append(changes, DocumentChange{
+			Document: ref, Operation: "delete", PreviousVersion: previous.version,
+			PreviousContentHash: previous.hash, Ownership: previous.ownership,
+		})
+	}
+	sort.Slice(changes, func(i, j int) bool {
+		if changes[i].Document.Kind != changes[j].Document.Kind {
+			return changes[i].Document.Kind < changes[j].Document.Kind
+		}
+		return changes[i].Document.Name < changes[j].Document.Name
+	})
+	return changes, nil
+}
+
+type storedDocumentState struct {
+	version   int64
+	hash      string
+	ownership ResourceOwnership
+}
+
+func findStoredDocument(snapshot OrganizationSnapshot, ref DocumentRef) (storedDocumentState, bool, error) {
+	switch ref.Kind {
+	case DocumentPolicy:
+		for _, stored := range snapshot.Policies {
+			if stored.Policy.Name == ref.Name {
+				return storedDocumentState{version: stored.ActiveVersion, hash: stored.ContentHash}, stored.DeletedAt == nil, nil
+			}
+		}
+	case DocumentRole:
+		for _, stored := range snapshot.Roles {
+			if stored.Role.Name == ref.Name {
+				return storedDocumentState{version: stored.ActiveVersion, hash: stored.ContentHash}, stored.DeletedAt == nil, nil
+			}
+		}
+	case DocumentRoleBinding:
+		for _, stored := range snapshot.RoleBindings {
+			if stored.Binding.Name == ref.Name {
+				return storedDocumentState{version: stored.ActiveVersion, hash: stored.ContentHash}, stored.DeletedAt == nil, nil
+			}
+		}
+	case DocumentResourcePolicy:
+		for _, stored := range snapshot.ResourcePolicies {
+			if stored.Policy.Name == ref.Name {
+				return storedDocumentState{version: stored.ActiveVersion, hash: stored.ContentHash, ownership: stored.Ownership}, stored.DeletedAt == nil, nil
+			}
+		}
+	default:
+		return storedDocumentState{}, false, validateDocumentRef(ref)
+	}
+	return storedDocumentState{}, false, nil
+}
+
+func planDependencyImpact(changes []DocumentChange, before, after []Dependency) []DependencyImpact {
+	var impact []DependencyImpact
+	for _, change := range changes {
+		matches := func(dependency Dependency) bool {
+			switch change.Document.Kind {
+			case DocumentPolicy:
+				return dependency.Policy == change.Document.Name
+			case DocumentRole:
+				return dependency.Role == change.Document.Name
+			case DocumentRoleBinding:
+				return dependency.RoleBinding == change.Document.Name
+			default:
+				return false
+			}
+		}
+		item := DependencyImpact{Document: change.Document, Before: filterDependencies(before, matches), After: filterDependencies(after, matches)}
+		if len(item.Before) > 0 || len(item.After) > 0 {
+			impact = append(impact, item)
+		}
+	}
+	return impact
+}
+
+func filterDependencies(dependencies []Dependency, matches func(Dependency) bool) []Dependency {
+	var output []Dependency
+	for _, dependency := range dependencies {
+		if matches(dependency) {
+			copy := dependency
+			copy.Subjects = append([]string(nil), dependency.Subjects...)
+			output = append(output, copy)
+		}
+	}
+	return output
+}
+
+func planPublicationChanges(before, after []PublicationDecision) []PublicationChange {
+	type publicationPath struct {
+		resource authz.ResourceRef
+		parent   authz.ResourceRef
+	}
+	beforeByPath := make(map[publicationPath]PublicationDecision, len(before))
+	for _, decision := range before {
+		beforeByPath[publicationPath{resource: decision.Resource, parent: decision.Parent}] = decision
+	}
+	afterByPath := make(map[publicationPath]PublicationDecision, len(after))
+	for _, decision := range after {
+		afterByPath[publicationPath{resource: decision.Resource, parent: decision.Parent}] = decision
+	}
+	paths := make(map[publicationPath]struct{}, len(beforeByPath)+len(afterByPath))
+	for path := range beforeByPath {
+		paths[path] = struct{}{}
+	}
+	for path := range afterByPath {
+		paths[path] = struct{}{}
+	}
+	changes := make([]PublicationChange, 0)
+	for path := range paths {
+		previous, hadBefore := beforeByPath[path]
+		current, hasAfter := afterByPath[path]
+		if hadBefore && hasAfter && reflect.DeepEqual(previous, current) {
+			continue
+		}
+		change := PublicationChange{Resource: path.resource, Parent: path.parent, Operation: "update"}
+		if hadBefore {
+			copy := previous
+			change.Before = &copy
+		} else {
+			change.Operation = "create"
+		}
+		if hasAfter {
+			copy := current
+			change.After = &copy
+		} else {
+			change.Operation = "delete"
+		}
+		changes = append(changes, change)
+	}
+	sort.Slice(changes, func(i, j int) bool {
+		left := changes[i].Resource.Kind + "\x00" + changes[i].Resource.ID + "\x00" + changes[i].Parent.Kind + "\x00" + changes[i].Parent.ID
+		right := changes[j].Resource.Kind + "\x00" + changes[j].Resource.ID + "\x00" + changes[j].Parent.Kind + "\x00" + changes[j].Parent.ID
+		return left < right
+	})
+	return changes
+}
+
+func planWarnings(request PlanRequest, before OrganizationSnapshot) ([]string, bool) {
+	var warnings []string
+	highRisk := false
+	for _, policy := range request.Bundle.Policies {
+		for _, statement := range policy.Statements {
+			if statement.ResourceSelector != nil {
+				warnings = append(warnings, "Policy/"+policy.Name+"/"+statement.Sid+" selects live inventory")
+			}
+			if statement.Effect == EffectDeny {
+				warnings = append(warnings, "Policy/"+policy.Name+"/"+statement.Sid+" contains an explicit deny")
+			}
+			for _, resource := range statement.Resources {
+				irn, err := ParseIRN(resource)
+				if err == nil && irn.WholeType {
+					highRisk = true
+				}
+			}
+			for _, action := range statement.Actions {
+				if action == "*" || statement.Effect == EffectDeny && (action == "organization.admin" || strings.HasPrefix(action, "iam.")) {
+					highRisk = true
+				}
+			}
+		}
+	}
+	for _, policy := range request.Bundle.ResourcePolicies {
+		for _, statement := range policy.Statements {
+			if statement.ResourceSelector != nil {
+				warnings = append(warnings, "ResourcePolicy/"+policy.Name+"/"+statement.Sid+" selects live inventory")
+			}
+			if statement.Effect == EffectDeny {
+				warnings = append(warnings, "ResourcePolicy/"+policy.Name+"/"+statement.Sid+" contains an explicit deny")
+				highRisk = true
+			}
+			for _, resource := range statement.Resources {
+				irn, err := ParseIRN(resource)
+				if err == nil && irn.WholeType {
+					highRisk = true
+				}
+			}
+		}
+	}
+	for _, ref := range request.Deletes {
+		if ref.Kind != DocumentRoleBinding {
+			continue
+		}
+		for _, stored := range before.RoleBindings {
+			if stored.Binding.Name == ref.Name && stored.Binding.RoleRef == "admin" {
+				highRisk = true
+			}
+		}
+	}
+	return warnings, highRisk
+}
+
+func compactSortedStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	output := values[:1]
+	for _, value := range values[1:] {
+		if value != output[len(output)-1] {
+			output = append(output, value)
+		}
+	}
+	return output
 }
 
 func validateDocumentRef(ref DocumentRef) error {

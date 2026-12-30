@@ -45,7 +45,7 @@ func TestReprojectionDocumentEventsAreInjectedAndCanonical(t *testing.T) {
 	if len(events) != len(compactProjectionStrings(append([]string(nil), events...))) {
 		t.Fatalf("events contain duplicates: %+v", events)
 	}
-	for _, required := range []string{"iam.bundle.applied", "iam.resource_policy.applied", types.EventCatalogItemUpserted, types.EventScaffoldRunCreated, types.EventScaffoldRunReaped, EventRoleBindingDeactivated} {
+	for _, required := range []string{"iam.bundle.applied", "iam.resource_policy.applied", types.EventCatalogItemUpserted, types.EventScaffoldRunCreated, types.EventScaffoldRunReaped, EventRoleBindingDeactivated, "policy_pack.created", "notification_endpoint.created", "notification_endpoint.updated", "notification_endpoint.deleted"} {
 		index := sort.SearchStrings(events, required)
 		if index == len(events) || events[index] != required {
 			t.Fatalf("missing event %q", required)

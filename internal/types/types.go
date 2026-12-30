@@ -151,6 +151,7 @@ const (
 	EventCloudAccountValidated    = "cloud_account.validated"
 	EventCloudAccountDeregistered = "cloud_account.deregistered"
 
+	EventPolicyPackCreated    = "policy_pack.created"
 	EventPolicyPackAssigned   = "policy_pack.assigned"
 	EventPolicyPackUnassigned = "policy_pack.unassigned"
 	EventPolicyPackDeleted    = "policy_pack.deleted"
@@ -185,6 +186,10 @@ const (
 	EventSecretStoreCreated = "secretstore.created"
 	EventSecretStoreUpdated = "secretstore.updated"
 	EventSecretStoreDeleted = "secretstore.deleted"
+
+	EventNotificationEndpointCreated = "notification_endpoint.created"
+	EventNotificationEndpointUpdated = "notification_endpoint.updated"
+	EventNotificationEndpointDeleted = "notification_endpoint.deleted"
 
 	EventPlatformResourceStatus    = "platform_resource.status"
 	EventPlatformResourceReconcile = "platform_resource.reconcile_requested"
@@ -1540,6 +1545,14 @@ type NotificationEndpoint struct {
 	Events    []string  `json:"events"`
 	Enabled   bool      `json:"enabled"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// NotificationEndpointPayload identifies lifecycle changes for org-fenced projection.
+// It deliberately excludes endpoint URLs, secrets, and delivery configuration.
+type NotificationEndpointPayload struct {
+	OrgID      string `json:"orgId"`
+	EndpointID string `json:"endpointId"`
+	Name       string `json:"name"`
 }
 
 // Extension states (plan §5.8/§5.9): lifecycle of a registered backend

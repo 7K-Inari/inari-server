@@ -611,8 +611,13 @@ func (s *Service) CreateEndpoint(ctx context.Context, actor, orgID string, in En
 		if err := s.store.CreateEndpoint(ctx, tx, ep); err != nil {
 			return err
 		}
-		return s.audit.Record(ctx, tx, &types.AuditEvent{
+		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: orgID, Actor: actor, Action: "notification_endpoint.created", ObjectType: "notification_endpoint", ObjectID: ep.ID,
+		}); err != nil {
+			return err
+		}
+		return audit.AppendOutbox(ctx, tx, orgID, types.EventNotificationEndpointCreated, types.NotificationEndpointPayload{
+			OrgID: orgID, EndpointID: ep.ID, Name: ep.Name,
 		})
 	})
 	if err != nil {
@@ -672,8 +677,13 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actor, orgID, id string, i
 		if err := s.store.UpdateEndpoint(ctx, tx, ep); err != nil {
 			return err
 		}
-		return s.audit.Record(ctx, tx, &types.AuditEvent{
+		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: orgID, Actor: actor, Action: "notification_endpoint.updated", ObjectType: "notification_endpoint", ObjectID: ep.ID,
+		}); err != nil {
+			return err
+		}
+		return audit.AppendOutbox(ctx, tx, orgID, types.EventNotificationEndpointUpdated, types.NotificationEndpointPayload{
+			OrgID: orgID, EndpointID: ep.ID, Name: ep.Name,
 		})
 	})
 	if err != nil {
@@ -683,15 +693,21 @@ func (s *Service) UpdateEndpoint(ctx context.Context, actor, orgID, id string, i
 }
 
 func (s *Service) DeleteEndpoint(ctx context.Context, actor, orgID, id string) error {
-	if _, err := s.GetEndpoint(ctx, orgID, id); err != nil {
+	ep, err := s.GetEndpoint(ctx, orgID, id)
+	if err != nil {
 		return err
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := s.store.DeleteEndpoint(ctx, tx, id); err != nil {
 			return err
 		}
-		return s.audit.Record(ctx, tx, &types.AuditEvent{
+		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: orgID, Actor: actor, Action: "notification_endpoint.deleted", ObjectType: "notification_endpoint", ObjectID: id,
+		}); err != nil {
+			return err
+		}
+		return audit.AppendOutbox(ctx, tx, orgID, types.EventNotificationEndpointDeleted, types.NotificationEndpointPayload{
+			OrgID: orgID, EndpointID: ep.ID, Name: ep.Name,
 		})
 	})
 }

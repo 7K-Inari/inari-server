@@ -206,6 +206,7 @@ type Service struct {
 	// org-role check alone makes lifecycle approvals undecidable (live
 	// finding, 2026-09-12).
 	platform       PlatformChecker
+	semanticAuthz  authz.SemanticAuthorizer
 	limitEvaluator planlimits.Evaluator
 }
 
@@ -451,7 +452,11 @@ func (s *Service) Decide(ctx context.Context, orgID, approvalID, approver string
 	if req.State != types.ApprovalStatePending {
 		return nil, ErrAlreadyDecided
 	}
-	if req.Action != "" {
+	if s.semanticAuthz != nil {
+		if err := s.authorizeSemanticApprover(ctx, req, approver); err != nil {
+			return nil, err
+		}
+	} else if req.Action != "" {
 		if err := s.authorizeLifecycleApprover(ctx, req, approver); err != nil {
 			return nil, err
 		}

@@ -68,6 +68,75 @@ func serviceTestResourcePolicy(orgID, name, action string) ResourcePolicy {
 	}
 }
 
+func TestServiceSelfReadSimulationAndEffectivePrivacy(t *testing.T) {
+	checker := principalActionChecker{
+		"user-a": {ActionIAMRead: true, ActionIAMApply: true, ActionCatalogResourceApply: true},
+		"user-b": {ActionIAMSelfRead: true},
+	}
+	fixture, service, revision := newServiceIntegrationFixture(t, checker)
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	if _, err := fixture.database.Pool.Exec(ctx, `INSERT INTO team_memberships(org_id,team_id,user_id) VALUES ($1,$2,'user-b')`, orgID, fixture.teamIDs[orgID]["viewers"]); err != nil {
+		t.Fatal(err)
+	}
+	self := Actor{UserID: "user-b", Source: "integration"}
+	bindings, err := service.ListRoleBindings(ctx, self, orgID, PageOptions{Limit: 200})
+	if err != nil || len(bindings.RoleBindings) != 1 || bindings.RoleBindings[0].Binding.Name != "default-viewer-viewers" {
+		t.Fatalf("self RoleBindings = %+v, %v", bindings, err)
+	}
+	detail, err := service.GetRoleBinding(ctx, self, orgID, "default-viewer-viewers")
+	if err != nil || len(detail.Versions.Versions) != 0 {
+		t.Fatalf("self RoleBinding detail leaked history: %+v, %v", detail, err)
+	}
+	if _, err := service.GetRoleBinding(ctx, self, orgID, "default-admin-org-admins"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other binding self-read error = %v, want non-disclosing ErrNotFound", err)
+	}
+	if _, err := service.ListPolicies(ctx, self, orgID, PageOptions{}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("self-read listed full Policies: %v", err)
+	}
+	if _, err := service.ListRoleBindingVersions(ctx, self, orgID, "default-viewer-viewers", PageOptions{}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("self-read listed binding history: %v", err)
+	}
+
+	organizationIRN, err := NewIRN(orgID, "organization", "org-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	effective, err := service.EffectiveAccess(ctx, self, EffectiveRequest{
+		OrgID: orgID, Action: "organization.read", ResourceIRN: organizationIRN.String(), Limit: 10,
+	})
+	if err != nil || len(effective.Entries) != 1 || !effective.Entries[0].Explanation.Allowed {
+		t.Fatalf("own EffectiveAccess = %+v, %v", effective, err)
+	}
+	chains := effective.Entries[0].Explanation.IdentityAllows
+	if len(chains) == 0 || chains[0].Chain.RoleBinding != "default-viewer-viewers" || chains[0].Chain.Role != "viewer" || chains[0].Chain.Policy != "organization-read" {
+		t.Fatalf("effective provenance = %+v", chains)
+	}
+	if _, err := service.EffectiveAccess(ctx, self, EffectiveRequest{OrgID: orgID, SubjectUserID: "user-a"}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("self-read accessed another user's effective access: %v", err)
+	}
+	explanation, err := service.Simulate(ctx, self, SimulationRequest{OrgID: orgID, Action: "organization.read", ResourceIRN: organizationIRN.String()})
+	if err != nil || !explanation.Allowed || len(explanation.IdentityAllows) == 0 {
+		t.Fatalf("own current Simulate = %+v, %v", explanation, err)
+	}
+	if _, err := service.Simulate(ctx, self, SimulationRequest{OrgID: orgID, SubjectUserID: "user-a", Action: "organization.read", ResourceIRN: organizationIRN.String()}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("self-read simulated another user: %v", err)
+	}
+
+	admin := Actor{UserID: "user-a", Source: "integration"}
+	publication := serviceTestResourcePolicy(orgID, "simulation-publication", "catalog.items.publish")
+	proposed, err := service.Plan(ctx, admin, PlanRequest{OrgID: orgID, ExpectedRevision: &revision, Bundle: Bundle{ResourcePolicies: []ResourcePolicy{publication}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Simulate(ctx, self, SimulationRequest{OrgID: orgID, Action: "organization.read", ResourceIRN: organizationIRN.String(), Proposed: &proposed}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("self-read simulated a proposed bundle: %v", err)
+	}
+	if _, err := service.Simulate(ctx, admin, SimulationRequest{OrgID: orgID, SubjectUserID: "user-b", Action: "organization.read", ResourceIRN: organizationIRN.String(), Proposed: &proposed}); err != nil {
+		t.Fatalf("security reader proposed/other-user Simulate: %v", err)
+	}
+}
+
 func TestServiceDocumentVersionsCloneAndDelete(t *testing.T) {
 	fixture, service, revision := newServiceIntegrationFixture(t, integrationActionChecker{})
 	ctx := context.Background()

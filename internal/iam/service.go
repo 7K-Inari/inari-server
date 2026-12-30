@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,6 +136,43 @@ type StoredResourcePolicyVersion struct {
 	Metadata  VersionMetadata   `json:"metadata"`
 }
 
+// SimulationRequest explains one exact current or proposed decision.
+type SimulationRequest struct {
+	OrgID         string       `json:"orgId"`
+	SubjectUserID string       `json:"subjectUserId,omitempty"`
+	Action        authz.Action `json:"action"`
+	ResourceIRN   string       `json:"resourceIrn"`
+	ClusterID     string       `json:"clusterId,omitempty"`
+	Proposed      *Plan        `json:"proposed,omitempty"`
+}
+
+// EffectiveRequest bounds one current-access page.
+type EffectiveRequest struct {
+	OrgID         string       `json:"orgId"`
+	SubjectUserID string       `json:"subjectUserId,omitempty"`
+	Action        authz.Action `json:"action,omitempty"`
+	ResourceIRN   string       `json:"resourceIrn,omitempty"`
+	ClusterID     string       `json:"clusterId,omitempty"`
+	Limit         int          `json:"limit,omitempty"`
+	After         string       `json:"after,omitempty"`
+}
+
+// EffectiveEntry is an exact decision or a labeled whole-type identity capability.
+type EffectiveEntry struct {
+	SubjectUserID       string       `json:"subjectUserId"`
+	Action              authz.Action `json:"action"`
+	ResourceIRN         string       `json:"resourceIrn"`
+	ClusterID           string       `json:"clusterId,omitempty"`
+	WholeType           bool         `json:"wholeType,omitempty"`
+	PublicationRequired bool         `json:"publicationRequired,omitempty"`
+	Explanation         Explanation  `json:"explanation"`
+}
+
+type EffectivePage struct {
+	Entries    []EffectiveEntry `json:"entries"`
+	NextCursor string           `json:"nextCursor,omitempty"`
+}
+
 // Service coordinates reviewed IAM desired-state changes.
 type Service struct {
 	database     *db.DB
@@ -162,6 +200,350 @@ func NewService(database *db.DB, actions ActionChecker, curator PlatformCuratorC
 		database: database, store: NewStore(database), compiler: compiler,
 		actions: actions, curator: curator, audit: audit.NewStore(), appendOutbox: audit.AppendOutbox,
 	}, nil
+}
+
+func (s *Service) Simulate(ctx context.Context, actor Actor, request SimulationRequest) (Explanation, error) {
+	if request.Proposed != nil {
+		for _, change := range request.Proposed.DocumentChanges {
+			if change.Document.Kind == DocumentResourcePolicy && change.Ownership == OwnershipPlatform {
+				return Explanation{}, fmt.Errorf("%w: proposed platform simulation requires the curator application path", ErrPermissionDenied)
+			}
+		}
+	}
+	target := request.SubjectUserID
+	if target == "" {
+		target = actor.UserID
+	}
+	irn, err := ParseIRN(request.ResourceIRN)
+	if err != nil || irn.WholeType {
+		return Explanation{}, &ValidationError{Field: "resourceIrn", Code: "invalid_resource", Message: "simulation requires one exact canonical IRN"}
+	}
+	if err := irn.ValidateForOrg(request.OrgID); err != nil {
+		return Explanation{}, ErrResourceNotFound
+	}
+	resource, err := irn.ResourceRef(request.OrgID)
+	if err != nil {
+		return Explanation{}, err
+	}
+	if _, err := authz.CanonicalActionRegistry().IdentityRelation(string(request.Action), resource.Kind); err != nil {
+		return Explanation{}, &ValidationError{Field: "action", Code: "unknown_action", Message: err.Error()}
+	}
+	tx, err := s.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Explanation{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	teamIDs, err := s.authorizeAccessRead(ctx, tx, actor, request.OrgID, target, request.Proposed != nil)
+	if err != nil {
+		return Explanation{}, err
+	}
+	resolver, err := NewSQLResourceResolver(tx, DefaultResolverLimits())
+	if err != nil {
+		return Explanation{}, err
+	}
+	snapshot, err := s.store.readOrganizationSnapshot(ctx, tx, request.OrgID, nil)
+	if err != nil {
+		return Explanation{}, err
+	}
+	compilation, err := s.compiler.Compile(ctx, snapshot, resolver)
+	if err != nil {
+		return Explanation{}, err
+	}
+	if request.Proposed != nil {
+		if request.Proposed.OrgID != request.OrgID {
+			return Explanation{}, &ValidationError{Field: "proposed.orgId", Code: "cross_organization", Message: "proposed plan organization does not match simulation"}
+		}
+		expectedRevision := request.Proposed.ExpectedPolicySetRevision
+		expected, err := s.buildPlanMode(ctx, tx, actor, PlanRequest{
+			OrgID: request.OrgID, ExpectedRevision: &expectedRevision,
+			Bundle: request.Proposed.Bundle, Deletes: request.Proposed.Deletes,
+		}, OwnershipOrganization, false, false)
+		if err != nil {
+			return Explanation{}, err
+		}
+		if err := compareReviewedPlan(*request.Proposed, expected); err != nil {
+			return Explanation{}, err
+		}
+		proposedSnapshot, err := previewSnapshot(PlanRequest{OrgID: request.OrgID, Bundle: expected.Bundle, Deletes: expected.Deletes}, snapshot, OwnershipOrganization)
+		if err != nil {
+			return Explanation{}, err
+		}
+		compilation, err = s.compiler.Compile(ctx, proposedSnapshot, resolver)
+		if err != nil {
+			return Explanation{}, err
+		}
+	}
+	statement := Statement{Sid: "Simulate", Effect: EffectAllow, Actions: []string{string(request.Action)}, Resources: []string{irn.String()}}
+	if _, err := resolver.ResolveIdentitySelection(ctx, request.OrgID, statement); err != nil {
+		if errors.Is(err, ErrResourceNotFound) {
+			return Explanation{}, ErrResourceNotFound
+		}
+		return Explanation{}, err
+	}
+	if request.ClusterID != "" {
+		if resource.Kind != "catalog_item" && resource.Kind != "template" {
+			return Explanation{}, &ValidationError{Field: "clusterId", Code: "invalid_cluster", Message: "clusterId is only valid for publishable resources"}
+		}
+		if _, err := resolver.resolvePublicationClusters(ctx, request.OrgID, []string{request.ClusterID}); err != nil {
+			return Explanation{}, err
+		}
+	}
+	explanation, err := compilation.Explain(AccessQuery{
+		Subject: authz.Subject{OrgID: authz.OrgID(request.OrgID), UserID: target}, TeamIDs: teamIDs,
+		Action: request.Action, Resource: resource, ClusterID: request.ClusterID,
+	})
+	if err != nil {
+		return Explanation{}, err
+	}
+	return explanation, tx.Commit(ctx)
+}
+
+func (s *Service) EffectiveAccess(ctx context.Context, actor Actor, request EffectiveRequest) (EffectivePage, error) {
+	target := request.SubjectUserID
+	if target == "" {
+		target = actor.UserID
+	}
+	limit := request.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > 200 {
+		return EffectivePage{}, &ValidationError{Field: "limit", Code: "invalid_limit", Message: "page limit must be between 1 and 200"}
+	}
+	tx, err := s.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return EffectivePage{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	teamIDs, err := s.authorizeAccessRead(ctx, tx, actor, request.OrgID, target, false)
+	if err != nil {
+		return EffectivePage{}, err
+	}
+	snapshot, err := s.store.readOrganizationSnapshot(ctx, tx, request.OrgID, nil)
+	if err != nil {
+		return EffectivePage{}, err
+	}
+	resolver, err := NewSQLResourceResolver(tx, DefaultResolverLimits())
+	if err != nil {
+		return EffectivePage{}, err
+	}
+	compilation, err := s.compiler.Compile(ctx, snapshot, resolver)
+	if err != nil {
+		return EffectivePage{}, err
+	}
+	entries, err := effectiveEntries(compilation, snapshot, target, teamIDs, request)
+	if err != nil {
+		return EffectivePage{}, err
+	}
+	page, err := paginateEffectiveEntries(entries, target, limit, request.After)
+	if err != nil {
+		return EffectivePage{}, err
+	}
+	return page, tx.Commit(ctx)
+}
+
+func (s *Service) authorizeAccessRead(ctx context.Context, q db.Querier, actor Actor, orgID, target string, proposed bool) ([]string, error) {
+	if err := validateActor(actor); err != nil {
+		return nil, err
+	}
+	if _, err := (authz.Subject{OrgID: authz.OrgID(orgID), UserID: target}).OpenFGAUser(); err != nil {
+		return nil, &ValidationError{Field: "subjectUserId", Code: "invalid_subject", Message: "subject must be a canonical user ID"}
+	}
+	active, err := activeOrganizationMember(ctx, q, orgID, actor.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if !active {
+		return nil, fmt.Errorf("%w: actor is not an active organization member", ErrPermissionDenied)
+	}
+	allowed := false
+	if !proposed && target == actor.UserID {
+		allowed, err = s.actionAllowed(ctx, actor, orgID, ActionIAMSelfRead)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !allowed {
+		if err := s.checkAction(ctx, actor, orgID, ActionIAMRead); err != nil {
+			return nil, err
+		}
+	}
+	targetActive, err := activeOrganizationMember(ctx, q, orgID, target)
+	if err != nil {
+		return nil, err
+	}
+	if !targetActive {
+		return nil, ErrNotFound
+	}
+	rows, err := q.Query(ctx, `SELECT t.id FROM team_memberships tm JOIN teams t ON t.org_id=tm.org_id AND t.id=tm.team_id
+		WHERE tm.org_id=$1 AND tm.user_id=$2 AND t.deleted_at IS NULL ORDER BY t.id`, orgID, target)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	teamIDs := make([]string, 0)
+	for rows.Next() {
+		var teamID string
+		if err := rows.Scan(&teamID); err != nil {
+			return nil, err
+		}
+		teamIDs = append(teamIDs, teamID)
+	}
+	return teamIDs, rows.Err()
+}
+
+type effectiveCandidate struct {
+	entry     EffectiveEntry
+	query     *AccessQuery
+	wholeType bool
+}
+
+func effectiveEntries(compilation Compilation, snapshot OrganizationSnapshot, target string, teamIDs []string, request EffectiveRequest) ([]EffectiveEntry, error) {
+	principals := map[string]struct{}{authz.UserObject(target): {}}
+	for _, teamID := range teamIDs {
+		principals[authz.TeamMemberUserset(teamID)] = struct{}{}
+	}
+	statements := make(map[string]Statement)
+	for _, stored := range snapshot.Policies {
+		for _, statement := range stored.Policy.Statements {
+			statements[stored.Policy.Name+"\x00"+statement.Sid] = statement
+		}
+	}
+	candidates := make(map[string]*effectiveCandidate)
+	for _, provenance := range compilation.Provenance {
+		if _, matches := principals[provenance.Relationship.User]; !matches {
+			continue
+		}
+		if request.Action != "" && provenance.Chain.Action != string(request.Action) {
+			continue
+		}
+		statement := statements[provenance.Chain.Policy+"\x00"+provenance.Chain.Sid]
+		resourceIRN := provenance.Chain.ResourceIRN
+		wholeType := false
+		for _, value := range statement.Resources {
+			irn, err := ParseIRN(value)
+			if err == nil && irn.WholeType && irn.ResourceType != "organization" {
+				resourceIRN = irn.String()
+				wholeType = true
+			}
+		}
+		if request.ResourceIRN != "" && request.ResourceIRN != resourceIRN {
+			continue
+		}
+		publishable := !wholeType && (strings.Contains(resourceIRN, ":catalog_item/") || strings.Contains(resourceIRN, ":template/"))
+		publicationRequired := wholeType && (strings.Contains(resourceIRN, ":catalog_item/") || strings.Contains(resourceIRN, ":template/")) || publishable
+		clusterIDs := []string{""}
+		if publishable {
+			for _, decision := range compilation.Publications {
+				resource, err := decision.Resource.OpenFGAObject()
+				if err != nil {
+					return nil, err
+				}
+				irn, err := ParseIRN(resourceIRN)
+				if err != nil {
+					return nil, err
+				}
+				ref, err := irn.ResourceRef(compilation.OrgID)
+				if err != nil {
+					return nil, err
+				}
+				object, _ := ref.OpenFGAObject()
+				if resource == object && decision.Parent.Kind == "cluster" {
+					clusterIDs = append(clusterIDs, decision.Parent.ID)
+				}
+			}
+			clusterIDs = compactSortedStringsSorted(clusterIDs)
+		}
+		for _, clusterID := range clusterIDs {
+			if request.ClusterID != "" && request.ClusterID != clusterID {
+				continue
+			}
+			key := provenance.Chain.Action + "\x00" + resourceIRN + "\x00" + clusterID
+			candidate := candidates[key]
+			if candidate == nil {
+				entry := EffectiveEntry{
+					SubjectUserID: target, Action: authz.Action(provenance.Chain.Action), ResourceIRN: resourceIRN,
+					ClusterID: clusterID, WholeType: wholeType, PublicationRequired: publicationRequired,
+					Explanation: Explanation{DocumentHash: compilation.DocumentHash, SelectorHash: compilation.SelectorHash, PublicationHash: compilation.PublicationHash},
+				}
+				candidate = &effectiveCandidate{entry: entry, wholeType: wholeType}
+				if !wholeType {
+					irn, err := ParseIRN(resourceIRN)
+					if err != nil {
+						return nil, err
+					}
+					resource, err := irn.ResourceRef(compilation.OrgID)
+					if err != nil {
+						return nil, err
+					}
+					query := AccessQuery{Subject: authz.Subject{OrgID: authz.OrgID(compilation.OrgID), UserID: target}, TeamIDs: teamIDs, Action: authz.Action(provenance.Chain.Action), Resource: resource, ClusterID: clusterID}
+					candidate.query = &query
+				}
+				candidates[key] = candidate
+			}
+			if wholeType {
+				if provenance.Chain.Effect == EffectDeny {
+					candidate.entry.Explanation.IdentityDenies = append(candidate.entry.Explanation.IdentityDenies, provenance)
+				} else {
+					candidate.entry.Explanation.IdentityAllows = append(candidate.entry.Explanation.IdentityAllows, provenance)
+				}
+			}
+		}
+	}
+	entries := make([]EffectiveEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.wholeType {
+			if len(candidate.entry.Explanation.IdentityDenies) > 0 || len(candidate.entry.Explanation.IdentityAllows) == 0 {
+				continue
+			}
+			candidate.entry.Explanation.Allowed = true
+			candidate.entry.Explanation.Reason = ExplanationAllow
+		} else {
+			explanation, err := compilation.Explain(*candidate.query)
+			if err != nil {
+				return nil, err
+			}
+			if !explanation.Allowed {
+				continue
+			}
+			candidate.entry.Explanation = explanation
+		}
+		entries = append(entries, candidate.entry)
+	}
+	sort.Slice(entries, func(i, j int) bool { return effectiveEntryKey(entries[i]) < effectiveEntryKey(entries[j]) })
+	return entries, nil
+}
+
+func compactSortedStringsSorted(values []string) []string {
+	sort.Strings(values)
+	return compactSortedStrings(values)
+}
+
+func effectiveEntryKey(entry EffectiveEntry) string {
+	return string(entry.Action) + "\x00" + entry.ResourceIRN + "\x00" + entry.ClusterID
+}
+
+func paginateEffectiveEntries(entries []EffectiveEntry, target string, limit int, after string) (EffectivePage, error) {
+	start := 0
+	if after != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(after)
+		if err != nil {
+			return EffectivePage{}, &ValidationError{Field: "after", Code: "invalid_cursor", Message: "effective access cursor is invalid"}
+		}
+		start = sort.Search(len(entries), func(index int) bool { return effectiveEntryKey(entries[index]) > string(decoded) })
+		if start == len(entries) || start == 0 && effectiveEntryKey(entries[0]) <= string(decoded) {
+			return EffectivePage{}, &ValidationError{Field: "after", Code: "invalid_cursor", Message: "effective access cursor is invalid"}
+		}
+	}
+	end := min(len(entries), start+limit)
+	page := EffectivePage{Entries: append([]EffectiveEntry(nil), entries[start:end]...)}
+	if end < len(entries) && len(page.Entries) > 0 {
+		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(effectiveEntryKey(page.Entries[len(page.Entries)-1])))
+	}
+	for index := range page.Entries {
+		page.Entries[index].SubjectUserID = target
+	}
+	return page, nil
 }
 
 func (s *Service) ListPolicies(ctx context.Context, actor Actor, orgID string, options PageOptions) (PolicyPage, error) {
@@ -858,6 +1240,10 @@ func (s *Service) planWithOwnership(ctx context.Context, actor Actor, request Pl
 }
 
 func (s *Service) buildPlan(ctx context.Context, tx pgx.Tx, actor Actor, request PlanRequest, ownership ResourceOwnership, platform bool) (Plan, error) {
+	return s.buildPlanMode(ctx, tx, actor, request, ownership, platform, true)
+}
+
+func (s *Service) buildPlanMode(ctx context.Context, tx pgx.Tx, actor Actor, request PlanRequest, ownership ResourceOwnership, platform, authorize bool) (Plan, error) {
 	canonical, err := canonicalPlanRequest(request, request.OrgID)
 	if err != nil {
 		return Plan{}, err
@@ -869,8 +1255,10 @@ func (s *Service) buildPlan(ctx context.Context, tx pgx.Tx, actor Actor, request
 	if canonical.ExpectedRevision != nil && *canonical.ExpectedRevision != beforeSnapshot.Revision {
 		return Plan{}, fmt.Errorf("%w: expected %d, current %d", ErrStalePlan, *canonical.ExpectedRevision, beforeSnapshot.Revision)
 	}
-	if err := s.authorizePlan(ctx, tx, actor, canonical, beforeSnapshot, platform); err != nil {
-		return Plan{}, err
+	if authorize {
+		if err := s.authorizePlan(ctx, tx, actor, canonical, beforeSnapshot, platform); err != nil {
+			return Plan{}, err
+		}
 	}
 	resolver, err := NewSQLResourceResolver(tx, DefaultResolverLimits())
 	if err != nil {

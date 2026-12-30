@@ -47,8 +47,10 @@ func NewPlatformCatalogCuratorProvider(members GroupMemberLister, cfg PlatformCa
 }
 
 func validateCuratorGroup(group string) error {
-	if group == "" || strings.TrimSpace(group) != group || strings.ContainsAny(group, "\x00\r\n\t") {
-		return errors.New("platformresources: curator and reserved groups must be non-empty canonical paths")
+	// Keycloak resolves strings.Trim(path, "/"). Require that canonical form up
+	// front so a reserved administrative group cannot recur as a slash alias.
+	if group == "" || strings.Trim(group, "/") != group || strings.Contains(group, "//") || strings.TrimSpace(group) != group || strings.ContainsAny(group, "\x00\r\n\t") {
+		return errors.New("platformresources: curator and reserved groups must be non-empty canonical Keycloak paths")
 	}
 	return nil
 }

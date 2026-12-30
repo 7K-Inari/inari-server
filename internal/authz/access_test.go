@@ -115,6 +115,40 @@ func TestDirectSemanticAuthorizerOrganizationResourceTargetManage(t *testing.T) 
 	}
 }
 
+func TestDirectSemanticAuthorizerApprovedOrganizationChecks(t *testing.T) {
+	for _, test := range []struct {
+		action   Action
+		relation string
+	}{
+		{action: "resource_instances.create", relation: "resource_instances_create"},
+		{action: "policies.packs.read", relation: "policies_packs_read"},
+		{action: "policies.packs.manage", relation: "policies_packs_manage"},
+		{action: "fleet.cluster_sets.manage", relation: "fleet_cluster_sets_manage"},
+		{action: "fleet.rollouts.manage", relation: "fleet_rollouts_manage"},
+		{action: "zones.zones.manage", relation: "zones_zones_manage"},
+		{action: "notifications.endpoints.manage", relation: "notifications_endpoints_manage"},
+		{action: "secret_stores.read", relation: "secret_stores_read"},
+		{action: "secret_stores.manage", relation: "secret_stores_manage"},
+		{action: "audit.events.read", relation: "audit_events_read"},
+		{action: "audit.events.export", relation: "audit_events_export"},
+	} {
+		t.Run(string(test.action), func(t *testing.T) {
+			store, fake := newSemanticCheckTestStore(t, ModelV2Version)
+			authorizer := newSemanticCheckTestAuthorizer(t, store)
+			allowed, err := authorizer.Check(context.Background(), CheckRequest{
+				OrgID: "org:acme", Subject: Subject{OrgID: "org:acme", UserID: "user-1"},
+				Action: test.action, Resource: ResourceRef{OrgID: "org:acme", Kind: "organization", ID: "acme"},
+			})
+			if err != nil || !allowed {
+				t.Fatalf("organization Check = %t, %v", allowed, err)
+			}
+			if fake.tupleKey["relation"] != test.relation || fake.tupleKey["object"] != "organization:acme" {
+				t.Fatalf("Check tuple = %v, want relation %q on organization:acme", fake.tupleKey, test.relation)
+			}
+		})
+	}
+}
+
 func TestDirectSemanticAuthorizerRejectsInvalidRequestBeforeNetwork(t *testing.T) {
 	tests := []struct {
 		name   string

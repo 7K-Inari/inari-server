@@ -73,6 +73,38 @@ func TestResourceTargetManageSupportsOrganizationCreateScope(t *testing.T) {
 	}
 }
 
+func TestApprovedOrganizationWholeTypeActionScopes(t *testing.T) {
+	registry := CanonicalActionRegistry()
+	for _, test := range []struct {
+		actionID string
+		resource string
+		relation string
+	}{
+		{actionID: "resource_instances.create", resource: "resource_target", relation: "resource_instances_create"},
+		{actionID: "policies.packs.read", resource: "policy_pack", relation: "policies_packs_read"},
+		{actionID: "policies.packs.manage", resource: "policy_pack", relation: "policies_packs_manage"},
+		{actionID: "fleet.cluster_sets.manage", resource: "cluster_set", relation: "fleet_cluster_sets_manage"},
+		{actionID: "fleet.rollouts.manage", resource: "rollout", relation: "fleet_rollouts_manage"},
+		{actionID: "zones.zones.manage", resource: "tenant_zone", relation: "zones_zones_manage"},
+		{actionID: "notifications.endpoints.manage", resource: "notification_endpoint", relation: "notifications_endpoints_manage"},
+		{actionID: "secret_stores.read", resource: "secret_store", relation: "secret_stores_read"},
+		{actionID: "secret_stores.manage", resource: "secret_store", relation: "secret_stores_manage"},
+		{actionID: "audit.events.read", resource: "audit_event", relation: "audit_events_read"},
+		{actionID: "audit.events.export", resource: "audit_event", relation: "audit_events_export"},
+	} {
+		t.Run(test.actionID, func(t *testing.T) {
+			action, ok := registry.LookupAction(test.actionID)
+			if !ok || !slices.Contains(action.Resources, "organization") || !slices.Contains(action.Resources, test.resource) {
+				t.Fatalf("action resources = %v, %t; want organization and %s", action.Resources, ok, test.resource)
+			}
+			relation, err := registry.IdentityRelation(test.actionID, "organization")
+			if err != nil || relation != test.relation {
+				t.Fatalf("organization relation = %q, %v; want %q", relation, err, test.relation)
+			}
+		})
+	}
+}
+
 func TestCanonicalClusterActionSpellings(t *testing.T) {
 	registry := CanonicalActionRegistry()
 	for _, actionID := range []string{"clusters.register", "clusters.kubectl"} {
@@ -126,7 +158,7 @@ func TestCanonicalRegistryResourceMetadata(t *testing.T) {
 		t.Fatalf("resource instance parents = %+v, %t", instance.Parents, ok)
 	}
 	create, ok := registry.LookupAction("resource_instances.create")
-	if !ok || !reflect.DeepEqual(create.Resources, []string{"cluster", "resource_instance", "resource_target"}) {
+	if !ok || !reflect.DeepEqual(create.Resources, []string{"organization", "cluster", "resource_instance", "resource_target"}) {
 		t.Fatalf("create applicability = %+v, %t", create, ok)
 	}
 }
@@ -145,21 +177,22 @@ func TestCanonicalRegistryApprovedDomainCoverage(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		actionID  string
-		resource  string
-		sensitive bool
+		actionID     string
+		resource     string
+		organization bool
+		sensitive    bool
 	}{
-		{actionID: "audit.events.read", resource: "audit_event"},
-		{actionID: "audit.events.export", resource: "audit_event", sensitive: true},
+		{actionID: "audit.events.read", resource: "audit_event", organization: true},
+		{actionID: "audit.events.export", resource: "audit_event", organization: true, sensitive: true},
 		{actionID: "organization.members.manage", resource: "organization", sensitive: true},
 		{actionID: "organization.teams.manage", resource: "organization", sensitive: true},
 		{actionID: "organization.identity.manage", resource: "organization", sensitive: true},
 		{actionID: "verification.suites.read", resource: "organization"},
 		{actionID: "verification.suites.manage", resource: "organization", sensitive: true},
 		{actionID: "notifications.endpoints.read", resource: "notification_endpoint"},
-		{actionID: "notifications.endpoints.manage", resource: "notification_endpoint"},
-		{actionID: "secret_stores.read", resource: "secret_store"},
-		{actionID: "secret_stores.manage", resource: "secret_store", sensitive: true},
+		{actionID: "notifications.endpoints.manage", resource: "notification_endpoint", organization: true},
+		{actionID: "secret_stores.read", resource: "secret_store", organization: true},
+		{actionID: "secret_stores.manage", resource: "secret_store", organization: true, sensitive: true},
 		{actionID: "clusters.feature_flags.read", resource: "cluster"},
 		{actionID: "clusters.feature_flags.manage", resource: "cluster", sensitive: true},
 		{actionID: "addons.addons.read", resource: "addon"},
@@ -167,7 +200,11 @@ func TestCanonicalRegistryApprovedDomainCoverage(t *testing.T) {
 		{actionID: "addons.addons.adopt", resource: "cluster", sensitive: true},
 	} {
 		action, ok := registry.LookupAction(test.actionID)
-		if !ok || action.Class != ActionClassIdentity || !reflect.DeepEqual(action.Resources, []string{test.resource}) || action.Sensitive != test.sensitive || action.HighRisk != test.sensitive {
+		resources := []string{test.resource}
+		if test.organization {
+			resources = []string{"organization", test.resource}
+		}
+		if !ok || action.Class != ActionClassIdentity || !reflect.DeepEqual(action.Resources, resources) || action.Sensitive != test.sensitive || action.HighRisk != test.sensitive {
 			t.Errorf("approved action %s = %+v, %t", test.actionID, action, ok)
 		}
 	}

@@ -421,6 +421,13 @@ func (s *Service) CreateRunExact(ctx context.Context, actor, orgID, name, versio
 	if err != nil {
 		return nil, nil, false, err
 	}
+	return s.createRunExactItem(ctx, actor, orgID, it, version, displayName, values, expectedDigest)
+}
+
+// createRunExactItem persists a run after the caller has resolved and authorized
+// the template. Legacy and semantic consumers retain independent resolution.
+func (s *Service) createRunExactItem(ctx context.Context, actor, orgID string, it *catalog.ItemView, version, displayName string, values json.RawMessage, expectedDigest string) (*types.ScaffoldRun, []types.ScaffoldRunStep, bool, error) {
+	var err error
 	if version == "" {
 		if version, err = s.catalog.EffectiveVersion(ctx, orgID, it.ID, ""); err != nil {
 			return nil, nil, false, ErrTemplateNotFound

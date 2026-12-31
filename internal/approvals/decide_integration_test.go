@@ -20,11 +20,11 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// decideRoles resolves canonical ModelV2 permissions per subject for the
+// decideGrants resolves canonical ModelV2 permissions per subject for the
 // decide harness (platform-admin floor clusters.register; decide floor approvals.manage).
-type decideRoles map[string][]string
+type decideGrants map[string][]string
 
-func (r decideRoles) Check(_ context.Context, request authz.CheckRequest) (bool, error) {
+func (r decideGrants) Check(_ context.Context, request authz.CheckRequest) (bool, error) {
 	permission := ""
 	switch request.Action {
 	case "approvals.policies.manage", "approvals.requests.decide":
@@ -37,7 +37,7 @@ func (r decideRoles) Check(_ context.Context, request authz.CheckRequest) (bool,
 	return slices.Contains(r[request.Subject.UserID], permission), nil
 }
 
-func (r decideRoles) BatchCheck(ctx context.Context, request authz.BatchCheckRequest) ([]authz.BatchCheckDecision, error) {
+func (r decideGrants) BatchCheck(ctx context.Context, request authz.BatchCheckRequest) ([]authz.BatchCheckDecision, error) {
 	decisions := make([]authz.BatchCheckDecision, 0, len(request.Candidates))
 	for _, candidate := range request.Candidates {
 		allowed, err := r.Check(ctx, authz.CheckRequest{OrgID: request.OrgID, Subject: request.Subject, Action: request.Action, Resource: candidate})
@@ -57,7 +57,7 @@ func (d decideItems) GetItemByID(context.Context, string) (*types.CatalogItem, e
 
 // itDecideServer wires the full decide authorization chain: platform
 // authorizer, ModelV2 authorizer, and item resolver.
-func itDecideServer(t *testing.T, az itAuthorizer, roles decideRoles, items ItemResolver) (*httptest.Server, *db.DB) {
+func itDecideServer(t *testing.T, az itAuthorizer, grants decideGrants, items ItemResolver) (*httptest.Server, *db.DB) {
 	t.Helper()
 	database := itDB(t)
 	if _, err := database.Pool.Exec(context.Background(),
@@ -66,7 +66,7 @@ func itDecideServer(t *testing.T, az itAuthorizer, roles decideRoles, items Item
 		t.Fatal(err)
 	}
 	base := NewService(database, NewStore(database), audit.NewStore(), items).WithPlatformChecker(az)
-	svc, err := NewSemanticService(base, roles)
+	svc, err := NewSemanticService(base, grants)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,15 +136,15 @@ func itSeedRequest(t *testing.T, database *db.DB, orgID, itemID, action, request
 	return id
 }
 
-// TestDecideLifecycleFrozenOrg reproduces issue #74: once a tenant deletion
-// is requested, the org's FGA tuples are swept, so decide must authorize via
-// the platform org_creator check or the DB-backed org role.
+// TestDecideLifecycleFrozenOrg covers the legacy handler's issue #74 fallback:
+// when its primary organization check fails, decide must authorize through the
+// separate platform org_creator check or a fresh canonical ModelV2 grant.
 func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	denyAll := itAuthorizer{allow: map[string]bool{}}
 	platformOnly := itAuthorizer{allow: map[string]bool{authz.ObjectPlatform: true}}
 
-	t.Run("org-admin approves via DB role after the FGA sweep", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
+	t.Run("org-admin approves via ModelV2 grant after the primary check fails", func(t *testing.T) {
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		code, body := itDecide(t, srv, "acme", id, "acme-only")
@@ -165,10 +165,10 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	t.Run("platform-admin approves via org_creator", func(t *testing.T) {
 		var seen []string
 		az := itAuthorizer{allow: platformOnly.allow, seen: &seen}
-		srv, database := itDecideServer(t, az, decideRoles{}, nil)
+		srv, database := itDecideServer(t, az, decideGrants{}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
-		// "outsider" (user-2) is not a member of acme and holds no org role.
+		// "outsider" (user-2) is not a member of acme and holds no organization grant.
 		code, body := itDecide(t, srv, "acme", id, "outsider")
 		if code != http.StatusOK {
 			t.Fatalf("platform-admin decide = %d: %s", code, body)
@@ -182,8 +182,8 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 		t.Errorf("platform check %q never observed; seen = %v", want, seen)
 	})
 
-	t.Run("developer role is denied even after the sweep", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {authz.PermApprovalsManage}}, nil)
+	t.Run("developer without the platform operations grant is denied", func(t *testing.T) {
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {authz.PermApprovalsManage}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, body := itDecide(t, srv, "acme", id, "acme-only"); code != http.StatusForbidden {
@@ -192,7 +192,7 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	})
 
 	t.Run("outsider with no grant anywhere is denied", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{}, nil)
+		srv, database := itDecideServer(t, denyAll, decideGrants{}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, body := itDecide(t, srv, "acme", id, "outsider"); code != http.StatusForbidden {
@@ -201,7 +201,7 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	})
 
 	t.Run("requester cannot self-decide even as org_creator", func(t *testing.T) {
-		srv, database := itDecideServer(t, platformOnly, decideRoles{}, nil)
+		srv, database := itDecideServer(t, platformOnly, decideGrants{}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:user-2")
 		if code, body := itDecide(t, srv, "acme", id, "outsider"); code != http.StatusForbidden {
@@ -209,8 +209,8 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 		}
 	})
 
-	t.Run("platform-engineer approves via DB role after the sweep", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
+	t.Run("platform-engineer approves via ModelV2 grant after the primary check fails", func(t *testing.T) {
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, body := itDecide(t, srv, "acme", id, "acme-only"); code != http.StatusOK {
@@ -219,7 +219,7 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	})
 
 	t.Run("viewer is denied at the handler floor after the sweep", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {}}, nil)
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, body := itDecide(t, srv, "acme", id, "acme-only"); code != http.StatusForbidden {
@@ -228,7 +228,7 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	})
 
 	t.Run("second decide on the same approval conflicts", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, body := itDecide(t, srv, "acme", id, "acme-only"); code != http.StatusOK {
@@ -240,7 +240,7 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	})
 
 	t.Run("unauthenticated decide is rejected", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, _ := itDecide(t, srv, "acme", id, ""); code != http.StatusUnauthorized {
@@ -252,16 +252,15 @@ func TestDecideLifecycleFrozenOrg(t *testing.T) {
 	})
 }
 
-// TestCancelLifecycleFrozenOrg pins the abort path for a stuck tenant
-// deletion (issue #74 follow-up): after the freeze sweeps the org's FGA
-// tuples, the requester must still be able to withdraw the pending
-// decommission approval via the platform or DB-role fallback.
+// TestCancelLifecycleFrozenOrg pins the issue #74 abort fallback: when the
+// legacy handler's primary organization check fails, the requester can still
+// withdraw a pending decommission through org_creator or a ModelV2 grant.
 func TestCancelLifecycleFrozenOrg(t *testing.T) {
 	denyAll := itAuthorizer{allow: map[string]bool{}}
 	platformOnly := itAuthorizer{allow: map[string]bool{authz.ObjectPlatform: true}}
 
 	t.Run("platform-admin requester cancels after the sweep", func(t *testing.T) {
-		srv, database := itDecideServer(t, platformOnly, decideRoles{}, nil)
+		srv, database := itDecideServer(t, platformOnly, decideGrants{}, nil)
 		defer srv.Close()
 		// "outsider" (user-2) requested the decommission and holds org_creator.
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:user-2")
@@ -280,8 +279,8 @@ func TestCancelLifecycleFrozenOrg(t *testing.T) {
 		}
 	})
 
-	t.Run("org-admin requester cancels via DB role after the sweep", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
+	t.Run("org-admin requester cancels via ModelV2 grant after the primary check fails", func(t *testing.T) {
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:user-3")
 		if code, body := itCancel(t, srv, "acme", id, "acme-only"); code != http.StatusOK {
@@ -290,7 +289,7 @@ func TestCancelLifecycleFrozenOrg(t *testing.T) {
 	})
 
 	t.Run("non-requester org-admin cannot cancel", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
+		srv, database := itDecideServer(t, denyAll, decideGrants{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, body := itCancel(t, srv, "acme", id, "acme-only"); code != http.StatusForbidden {
@@ -299,7 +298,7 @@ func TestCancelLifecycleFrozenOrg(t *testing.T) {
 	})
 
 	t.Run("outsider with no grant cannot cancel", func(t *testing.T) {
-		srv, database := itDecideServer(t, denyAll, decideRoles{}, nil)
+		srv, database := itDecideServer(t, denyAll, decideGrants{}, nil)
 		defer srv.Close()
 		id := itSeedRequest(t, database, "org:1", "", types.ApprovalActionTenantDecommission, "user:req-1")
 		if code, body := itCancel(t, srv, "acme", id, "outsider"); code != http.StatusForbidden {
@@ -313,7 +312,7 @@ func TestCancelLifecycleFrozenOrg(t *testing.T) {
 func TestDecideCatalogPlatformAdminPolicy(t *testing.T) {
 	az := itAuthorizer{allow: map[string]bool{"organization:1": true}}
 	items := decideItems{item: &types.CatalogItem{ID: "core/postgres-aws", ApprovalPolicy: types.ApprovalPolicyPlatformAdmin}}
-	srv, database := itDecideServer(t, az, decideRoles{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, items)
+	srv, database := itDecideServer(t, az, decideGrants{"user-3": {authz.PermApprovalsManage, authz.PermClustersRegister}}, items)
 	defer srv.Close()
 	if _, err := database.Pool.Exec(context.Background(),
 		`INSERT INTO catalog_items (id, source, name) VALUES ('core/postgres-aws', 'curated', 'postgres-aws')`); err != nil {

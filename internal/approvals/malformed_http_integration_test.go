@@ -10,7 +10,7 @@ import (
 )
 
 func TestApprovalMalformedUUIDReturns400(t *testing.T) {
-	srv, database := itDecideServer(t, allowAll(), decideRoles{}, nil)
+	srv, database := itDecideServer(t, allowAll(), decideGrants{}, nil)
 	defer srv.Close()
 
 	count := func(query string) int {

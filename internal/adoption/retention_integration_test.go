@@ -23,13 +23,13 @@ func TestRetentionBoundariesPreserveRiceAndDailyHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	recorder := NewActivityRecorder(store)
 	for _, item := range []struct {
 		id uuid.UUID
 		at time.Time
 	}{{uuid.New(), cutoff.Add(-time.Nanosecond)}, {uuid.New(), cutoff}} {
-		recorder.now = func() time.Time { return item.at }
-		if _, err := recorder.RecordLogin(ctx, LoginEvent{OrgID: "org:a", ActorSubject: item.id.String(), EventID: item.id, ContractVersion: "v1"}); err != nil {
+		if _, err := store.database.Pool.Exec(ctx, `INSERT INTO adoption_event_receipts
+			(org_id,actor_subject,event_id,contract_version,request_hash,fact_key,received_at)
+			VALUES ('org:a',$1,$2,'v1','fixture',$3,$4)`, item.id.String(), item.id, "fixture:"+item.id.String(), item.at); err != nil {
 			t.Fatal(err)
 		}
 	}

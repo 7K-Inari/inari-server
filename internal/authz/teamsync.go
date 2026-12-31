@@ -13,7 +13,7 @@ import (
 // TeamGroupRef pairs a team with the Keycloak group whose membership grants
 // team membership (tenant-<slug>/<team>). OrgID and RoleID are what the DB
 // membership projection denormalizes onto membership rows; Permissions is
-// the team's role bundle snapshot used by the OrgRoleSync tuple reconciler.
+// the team's legacy role bundle snapshot retained for tenancy compatibility.
 type TeamGroupRef struct {
 	TeamID      string
 	OrgID       string

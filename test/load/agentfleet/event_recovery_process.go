@@ -74,7 +74,7 @@ func (p *ProcessEventRecoveryExecutor) executeEventRecovery(ctx context.Context,
 	if storeName == "" {
 		return execution, errors.New("agentfleet: existing OpenFGA store name is required")
 	}
-	fga, err := authz.OpenExistingOpenFGAStore(ctx, opts.OpenFGA.Endpoint, storeName)
+	fga, err := authz.OpenExistingOpenFGAStoreV2(ctx, opts.OpenFGA.Endpoint, storeName)
 	if err != nil {
 		return execution, err
 	}

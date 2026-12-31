@@ -66,7 +66,7 @@ func (p *PrometheusEventRecoveryMetricSource) LastSuccessStaleness(ctx context.C
 }
 
 func (p *PrometheusEventRecoveryMetricSource) value(ctx context.Context) (float64, error) {
-	raw, err := p.Client.Query(ctx, `sum(inari_outbox_delivery_retries_total{handler="authz-tuple-writer",reason="claim_expired"}) or vector(0)`)
+	raw, err := p.Client.Query(ctx, `sum(inari_outbox_delivery_retries_total{handler="iam-reprojection",reason="claim_expired"}) or vector(0)`)
 	if err != nil {
 		return 0, err
 	}

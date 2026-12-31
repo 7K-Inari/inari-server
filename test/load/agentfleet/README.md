@@ -183,24 +183,6 @@ A PASS is **directed-transport-only**. It does not satisfy the full W6 ownership
 
 Every child and listener is stopped on success, failure, cancellation, and partial setup. Only selected fixture clients/tuples/rows and owned host resources are removed; full-fleet cleanup is not reused. The full release dataset remains available for agent validation while only the selected cluster and its 50 instances are provisioned. Nightly reset, replica/node state, final health, and residual checks are mandatory. No local kind, simulator push, or `inari-e2e` contact is authorized without the separate G2/candidate-lock/live-window decision.
 
-## DR permissionMatrix runner (read-only)
+## Retired V1 permissionMatrix runner
 
-The `authz-matrix` command reuses the complete PostgreSQL/Keycloak source, `Rebuilder.Verify`, canonical `ModelV1`, and `OpenExistingOpenFGAStore`. It never creates a store/model, migrates PostgreSQL, writes tuples or emits the DR five-check document. Its only product is `inari.authz-permission-matrix/v1` permissionMatrix evidence; PITR, RPO/RTO, rebuild, replay, canonical smoke and agent reconnect remain independent owner checks.
-
-Before execution, the recovery owner supplies:
-
-- a pre-registered `inari.dr-authorization-fixture/v1` with issuing owner, source/model/schema identity, capture timestamp and immutable pre-deletion artifact references;
-- an `inari.dr-authorization-binding/v1` linking the exact fixture digest to the exact recovered run manifest and approved break-glass inventory;
-- digest/byte-verified `inari.dr-pre-deletion-evidence/v1` proving every tombstone existed and supplying its observed positive controls.
-
-The matrix uses explicit Cartesian/applicability rules and stable unique row keys for active/empty/deleted organizations, current/deleted teams, every parent type/edge, platform admins and resource-target grants. Every actual direct superuser is added to the `org_creator` Check universe, including an actual-only subject absent from fixture personas; actual tuples never become expected state. Undeclared grants fail closed. Direct superuser Check rows remain excluded/reported, and the reviewed `org_creator` dependency is handled only by authenticated break-glass evidence.
-
-All generated rows must execute and succeed: expected=generated=executed=succeeded, with zero unexpected allows/denies, ListObjects differences or row errors. Raw identities, tuples, rows and provenance remain access-controlled and digest-linked. Public output contains only counts, versions, digests, timestamps, status and artifact references.
-
-The future guarded entrypoint is:
-
-```sh
-test/load/agentfleet/authz-matrix.sh --run-id=e2e-<recovered-run>-load
-```
-
-Required environment inputs are `AGENTFLEET_AUTHZ_FIXTURE`, `AGENTFLEET_AUTHZ_BINDING`, `AGENTFLEET_AUTHZ_PRE_DELETION_EVIDENCE`, `AGENTFLEET_AUTHZ_TRUSTED_PRE_REGISTERED_MANIFEST_SHA256`, `AGENTFLEET_AUTHZ_RECOVERED_RUN_MANIFEST_SHA256`, and `AGENTFLEET_AUTHZ_DATABASE_SCHEMA_VERSION` (normally `v1`). Existing `AGENTFLEET_DATABASE_URL`, Keycloak admin and OpenFGA endpoint/store-name inputs are reused. Read-only preflight and all G2/live gates remain mandatory; no current execution or recovery claim is implied.
+The ModelV1 `authz-matrix` command, its `authz-matrix.sh` entrypoint, and the V1 rebuilder it depended on have been removed. They must not be used as recovery evidence. A ModelV2 permission-matrix runner requires a separate reviewed implementation and real execution; existing DR full-recovery checks remain unproven until that evidence is supplied. PITR, RPO/RTO, ModelV2 reprojection, outbox replay, canonical smoke, and agent reconnect remain independent owner checks.

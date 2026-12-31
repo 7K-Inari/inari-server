@@ -14,7 +14,7 @@ import (
 
 func RunCLI(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("agentfleet-server: validate, preflight, baseline, candidate, diagnostic, disruption, authz-matrix or cleanup required")
+		return errors.New("agentfleet-server: validate, preflight, baseline, candidate, diagnostic, disruption or cleanup required")
 	}
 	switch args[0] {
 	case "validate":
@@ -29,7 +29,7 @@ func RunCLI(ctx context.Context, args []string) error {
 		}
 		fmt.Println(`{"status":"PASS"}`)
 		return nil
-	case "baseline", "candidate", "diagnostic", "disruption", "authz-matrix", "cleanup":
+	case "baseline", "candidate", "diagnostic", "disruption", "cleanup":
 		return liveCLI(ctx, args[0], args[1:])
 	default:
 		return fmt.Errorf("agentfleet-server: unsupported command %q", args[0])
@@ -161,9 +161,6 @@ func liveCLI(ctx context.Context, command string, args []string) error {
 		opts.ServerPodA, opts.ServerPodB = serverPodA, serverPodB
 		orchestrator := &Orchestrator{opts: opts}
 		return orchestrator.RunDisruption(ctx, caseName)
-	}
-	if command == "authz-matrix" {
-		return runPermissionMatrixCLI(ctx, opts)
 	}
 	shape, err := LoadCapturedShape(opts.ShapePath)
 	if err != nil {

@@ -13,7 +13,7 @@ import (
 )
 
 func run(out io.Writer, releases ...string) error {
-	release := "v1"
+	release := "v2"
 	if len(releases) > 1 {
 		return fmt.Errorf("render authorization model: multiple releases specified")
 	}
@@ -23,8 +23,6 @@ func run(out io.Writer, releases ...string) error {
 	var encoded []byte
 	var err error
 	switch release {
-	case "v1":
-		encoded, err = authz.MarshalModelV1Export()
 	case "v2":
 		encoded, err = authz.MarshalModelV2Export()
 	default:
@@ -39,7 +37,7 @@ func run(out io.Writer, releases ...string) error {
 
 func main() {
 	flags := flag.NewFlagSet("export-authz-model", flag.ContinueOnError)
-	release := flags.String("release", "v1", "authorization model release (v1 or v2)")
+	release := flags.String("release", "v2", "authorization model release (v2)")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
 	}

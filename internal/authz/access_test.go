@@ -189,7 +189,7 @@ func TestDirectSemanticAuthorizerRejectsInvalidRequestBeforeNetwork(t *testing.T
 }
 
 func TestDirectSemanticAuthorizerRequiresPositiveV2Release(t *testing.T) {
-	for _, release := range []string{"", ModelV1Version, "v2-sha256-unknown", "unknown"} {
+	for _, release := range []string{"", "v1-sha256-legacy", "v2-sha256-unknown", "unknown"} {
 		t.Run(fmt.Sprintf("release-%q", release), func(t *testing.T) {
 			store, fake := newSemanticCheckTestStore(t, release)
 			authorizer := newSemanticCheckTestAuthorizer(t, store)

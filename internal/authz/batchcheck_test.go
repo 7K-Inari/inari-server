@@ -361,7 +361,7 @@ func TestBoundedBatchCheckRequiresConfiguredClientAndModel(t *testing.T) {
 }
 
 func TestBoundedBatchCheckRequiresPositiveV2Release(t *testing.T) {
-	for _, release := range []string{"", ModelV1Version, "v2-sha256-unknown", "unknown"} {
+	for _, release := range []string{"", "v1-sha256-legacy", "v2-sha256-unknown", "unknown"} {
 		t.Run(fmt.Sprintf("release-%q", release), func(t *testing.T) {
 			checker, fake := newBatchCheckTestChecker(t, nil, release)
 			decisions, err := checker.BatchCheck(context.Background(), canonicalBatchCheckRequest(1))

@@ -9,6 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/secrets"
 )
 
@@ -139,40 +140,72 @@ func dexOverlay(clusterID string) (map[string]any, error) {
 	}, nil
 }
 
-// RBACGroups is the ArgoCD group mapping derived from the tenant's teams:
-// admin-role teams map to role:admin, every other team to role:readonly
-// (fail-closed policyDefault "" is the chart default; the ClusterDex CR
-// took these as explicit lists — the selector-model replacement derives
-// them from the team structure so they cannot drift from it).
+// RBACGroups is the ArgoCD group mapping derived from confirmed native
+// access grants for one exact cluster. Admin maps to role:admin; the other
+// reviewed profiles map to role:readonly. No grant means no rendered access.
 type RBACGroups struct {
 	Admin  []string
 	Viewer []string
 }
 
-// TeamRef is the tenancy seam the derivation needs (team role + Keycloak
-// group path, e.g. /tenant-acme/platform-team — the rbacmaterialize
-// contract).
+// TeamRef is the active-team identity needed to resolve a native grant to
+// its Keycloak group path. Legacy team roles are deliberately absent.
 type TeamRef struct {
-	RoleName  string
+	TeamID    string
+	OrgID     string
 	GroupPath string
 }
 
-// RBACGroupsFromTeams derives the admin/viewer group lists, sorted for
-// deterministic output. Newline injection is rejected (operator parity: a
-// group string must never inject extra policy.csv lines).
-func RBACGroupsFromTeams(teams []TeamRef) (RBACGroups, error) {
+// RBACGroupsFromGrants derives one exact cluster's admin/viewer group lists
+// from confirmed native grants. Every boundary is validated before rendering;
+// proposed/deactivated grants produce no access and malformed grants fail the
+// reconciliation rather than silently widening or preserving stale access.
+func RBACGroupsFromGrants(orgID, clusterID string, teams []TeamRef, grants []iam.ClusterAccessGrant) (RBACGroups, error) {
+	if orgID == "" || clusterID == "" {
+		return RBACGroups{}, fmt.Errorf("clusterdex: organization and exact cluster are required")
+	}
+	teamByID := make(map[string]TeamRef, len(teams))
+	for _, team := range teams {
+		if team.TeamID == "" || team.OrgID != orgID {
+			return RBACGroups{}, fmt.Errorf("clusterdex: active team crosses organization boundaries")
+		}
+		if _, duplicate := teamByID[team.TeamID]; duplicate {
+			return RBACGroups{}, fmt.Errorf("clusterdex: duplicate active team %s", team.TeamID)
+		}
+		teamByID[team.TeamID] = team
+	}
 	var g RBACGroups
-	for _, t := range teams {
-		if t.GroupPath == "" {
+	seenTeams := map[string]struct{}{}
+	for _, grant := range grants {
+		if grant.OrgID != orgID {
+			return RBACGroups{}, fmt.Errorf("clusterdex: grant %s crosses organization boundaries", grant.ID)
+		}
+		if grant.ClusterID != clusterID {
+			return RBACGroups{}, fmt.Errorf("clusterdex: grant %s targets cluster %s instead of %s", grant.ID, grant.ClusterID, clusterID)
+		}
+		switch grant.Profile {
+		case iam.ClusterAccessAdmin, iam.ClusterAccessOperator, iam.ClusterAccessEditor, iam.ClusterAccessViewer:
+		default:
+			return RBACGroups{}, fmt.Errorf("clusterdex: grant %s has unknown native profile %q", grant.ID, grant.Profile)
+		}
+		if grant.State != iam.GrantConfirmed {
 			continue
 		}
-		if strings.ContainsAny(t.GroupPath, "\r\n") {
-			return RBACGroups{}, fmt.Errorf("argocd group %q must be a single line", t.GroupPath)
+		team, ok := teamByID[grant.TeamID]
+		if !ok {
+			return RBACGroups{}, fmt.Errorf("clusterdex: confirmed grant %s has no active same-org team", grant.ID)
 		}
-		if t.RoleName == "admin" {
-			g.Admin = append(g.Admin, t.GroupPath)
+		if _, duplicate := seenTeams[grant.TeamID]; duplicate {
+			return RBACGroups{}, fmt.Errorf("clusterdex: multiple confirmed grants for team %s", grant.TeamID)
+		}
+		seenTeams[grant.TeamID] = struct{}{}
+		if team.GroupPath == "" || strings.ContainsAny(team.GroupPath, "\r\n") {
+			return RBACGroups{}, fmt.Errorf("clusterdex: argocd group for team %s must be one non-empty line", team.TeamID)
+		}
+		if grant.Profile == iam.ClusterAccessAdmin {
+			g.Admin = append(g.Admin, team.GroupPath)
 		} else {
-			g.Viewer = append(g.Viewer, t.GroupPath)
+			g.Viewer = append(g.Viewer, team.GroupPath)
 		}
 	}
 	sort.Strings(g.Admin)

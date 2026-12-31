@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -26,6 +27,14 @@ func (f fakeClusters) ListClusters(context.Context, string) ([]types.Cluster, er
 type fakeTeams struct{ list []types.Team }
 
 func (f fakeTeams) ListTeams(context.Context, string) ([]types.Team, error) { return f.list, nil }
+
+type fakeClusterAccess struct {
+	byCluster map[string][]iam.ClusterAccessGrant
+}
+
+func (f fakeClusterAccess) ListClusterAccessGrants(_ context.Context, _, clusterID string) ([]iam.ClusterAccessGrant, error) {
+	return append([]iam.ClusterAccessGrant(nil), f.byCluster[clusterID]...), nil
+}
 
 type fakeBaselines struct{ byCluster map[string]string }
 
@@ -91,6 +100,7 @@ type fixture struct {
 	queue    *captureQueue
 	repo     *types.TenantGitRepo
 	clusters *fakeClusters
+	grants   *fakeClusterAccess
 }
 
 func newFixture(t *testing.T, clusters []types.Cluster, teams []types.Team) *fixture {
@@ -110,9 +120,10 @@ func newFixture(t *testing.T, clusters []types.Cluster, teams []types.Team) *fix
 	queue := &captureQueue{}
 	resolver := gitprovider.NewRepoResolver(fakeRepoStore{byID: map[string]*types.TenantGitRepo{repo.ID: repo}, def: repo}, gitprovider.StaticResolver{P: fake})
 	fc := &fakeClusters{list: clusters}
-	svc := NewService(nil, testConfig(), fc, fakeTeams{list: teams}, fakeBaselines{byCluster: bindings},
+	grants := &fakeClusterAccess{byCluster: map[string][]iam.ClusterAccessGrant{}}
+	svc := NewService(nil, testConfig(), fc, fakeTeams{list: teams}, grants, fakeBaselines{byCluster: bindings},
 		fakeRepoLister{repos: []*types.TenantGitRepo{repo}}, resolver, queue, nil, nil)
-	return &fixture{svc: svc, git: fake, queue: queue, repo: repo, clusters: fc}
+	return &fixture{svc: svc, git: fake, queue: queue, repo: repo, clusters: fc, grants: grants}
 }
 
 func cluster(id, name string, labels map[string]string) types.Cluster {
@@ -126,9 +137,16 @@ func TestRerenderOrgCommitsBothAppSets(t *testing.T) {
 		cluster("c1", "prod-eu", nil),
 		cluster("c2", "prod-us", nil),
 	}, []types.Team{
-		{RoleName: "admin", KeycloakGroupPath: "/tenant-acme/platform-team"},
-		{RoleName: "viewer", KeycloakGroupPath: "/tenant-acme/viewers"},
+		{ID: "team-platform", OrgID: "org:1", RoleName: "viewer", KeycloakGroupPath: "/tenant-acme/platform-team"},
+		{ID: "team-viewers", OrgID: "org:1", RoleName: "admin", KeycloakGroupPath: "/tenant-acme/viewers"},
 	})
+	f.grants.byCluster["c1"] = []iam.ClusterAccessGrant{
+		{ID: "grant-c1", OrgID: "org:1", ClusterID: "c1", TeamID: "team-viewers", Profile: iam.ClusterAccessAdmin, State: iam.GrantConfirmed},
+	}
+	f.grants.byCluster["c2"] = []iam.ClusterAccessGrant{
+		{ID: "grant-c2-admin", OrgID: "org:1", ClusterID: "c2", TeamID: "team-platform", Profile: iam.ClusterAccessAdmin, State: iam.GrantConfirmed},
+		{ID: "grant-c2-viewer", OrgID: "org:1", ClusterID: "c2", TeamID: "team-viewers", Profile: iam.ClusterAccessViewer, State: iam.GrantConfirmed},
+	}
 	if err := f.svc.RerenderOrg(context.Background(), "org:1"); err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +220,10 @@ func TestRerenderOrgCommitsBothAppSets(t *testing.T) {
 		if !strings.Contains(argoOv, want) {
 			t.Errorf("argocd overlay missing %q:\n%s", want, argoOv)
 		}
+	}
+	c1Overlay := files["clusters/prod-eu/argocd-config/values.yaml"]
+	if !strings.Contains(c1Overlay, "- /tenant-acme/viewers") || strings.Contains(c1Overlay, "- /tenant-acme/platform-team") {
+		t.Errorf("c1 must use only its own confirmed grants:\n%s", c1Overlay)
 	}
 }
 

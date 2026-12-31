@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/7K-Inari/inari-server/internal/iam"
 )
 
 func dig(t *testing.T, m map[string]any, path ...string) any {
@@ -252,42 +254,87 @@ func TestArgoConfigOverlayIssuerOverrideLabel(t *testing.T) {
 	}
 }
 
-// --- RBAC group derivation from tenant teams ---
+// --- RBAC group derivation from confirmed native cluster access grants ---
 
-func TestRBACGroupsFromTeams(t *testing.T) {
+func TestRBACGroupsFromGrantsUsesProfilesNotLegacyTeamRoles(t *testing.T) {
 	teams := []TeamRef{
-		{RoleName: "viewer", GroupPath: "/tenant-acme/viewers"},
-		{RoleName: "admin", GroupPath: "/tenant-acme/platform-team"},
-		{RoleName: "editor", GroupPath: "/tenant-acme/devs"},
+		{TeamID: "team-viewer", OrgID: "org:1", GroupPath: "/tenant-acme/viewers"},
+		{TeamID: "team-admin", OrgID: "org:1", GroupPath: "/tenant-acme/platform-team"},
+		{TeamID: "team-editor", OrgID: "org:1", GroupPath: "/tenant-acme/devs"},
 	}
-	g, err := RBACGroupsFromTeams(teams)
+	grants := []iam.ClusterAccessGrant{
+		{ID: "grant-1", OrgID: "org:1", ClusterID: "c1", TeamID: "team-viewer", Profile: iam.ClusterAccessAdmin, State: iam.GrantConfirmed},
+		{ID: "grant-2", OrgID: "org:1", ClusterID: "c1", TeamID: "team-admin", Profile: iam.ClusterAccessViewer, State: iam.GrantConfirmed},
+		{ID: "grant-3", OrgID: "org:1", ClusterID: "c1", TeamID: "team-editor", Profile: iam.ClusterAccessEditor, State: iam.GrantConfirmed},
+	}
+	g, err := RBACGroupsFromGrants("org:1", "c1", teams, grants)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(g.Admin) != 1 || g.Admin[0] != "/tenant-acme/platform-team" {
+	if len(g.Admin) != 1 || g.Admin[0] != "/tenant-acme/viewers" {
 		t.Errorf("admin = %v", g.Admin)
 	}
-	if len(g.Viewer) != 2 || g.Viewer[0] != "/tenant-acme/devs" || g.Viewer[1] != "/tenant-acme/viewers" {
+	if len(g.Viewer) != 2 || g.Viewer[0] != "/tenant-acme/devs" || g.Viewer[1] != "/tenant-acme/platform-team" {
 		t.Errorf("viewer (sorted) = %v", g.Viewer)
 	}
 }
 
-func TestRBACGroupsRejectNewlineInjection(t *testing.T) {
-	_, err := RBACGroupsFromTeams([]TeamRef{
-		{RoleName: "admin", GroupPath: "/tenant-acme/team\np, *, *, *, *, allow"},
-	})
+func TestRBACGroupsFromGrantsFailsClosedWithoutConfirmedGrant(t *testing.T) {
+	teams := []TeamRef{{TeamID: "team-admin", OrgID: "org:1", GroupPath: "/tenant-acme/platform-team"}}
+	for _, state := range []iam.ClusterAccessGrantState{iam.GrantProposed, iam.GrantDeactivated} {
+		g, err := RBACGroupsFromGrants("org:1", "c1", teams, []iam.ClusterAccessGrant{{
+			ID: "grant-1", OrgID: "org:1", ClusterID: "c1", TeamID: "team-admin", Profile: iam.ClusterAccessAdmin, State: state,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(g.Admin) != 0 || len(g.Viewer) != 0 {
+			t.Fatalf("state %s produced access: %+v", state, g)
+		}
+	}
+}
+
+func TestRBACGroupsFromGrantsRejectsBoundaryViolations(t *testing.T) {
+	teams := []TeamRef{{TeamID: "team-admin", OrgID: "org:1", GroupPath: "/tenant-acme/platform-team"}}
+	confirmed := iam.ClusterAccessGrant{ID: "grant-1", OrgID: "org:1", ClusterID: "c1", TeamID: "team-admin", Profile: iam.ClusterAccessAdmin, State: iam.GrantConfirmed}
+	duplicate := confirmed
+	duplicate.ID = "grant-2"
+	for _, tc := range []struct {
+		name   string
+		teams  []TeamRef
+		grants []iam.ClusterAccessGrant
+	}{
+		{name: "cross org", teams: teams, grants: []iam.ClusterAccessGrant{{ID: "grant-1", OrgID: "org:2", ClusterID: "c1", TeamID: "team-admin", Profile: iam.ClusterAccessAdmin, State: iam.GrantConfirmed}}},
+		{name: "wrong cluster", teams: teams, grants: []iam.ClusterAccessGrant{{ID: "grant-1", OrgID: "org:1", ClusterID: "c2", TeamID: "team-admin", Profile: iam.ClusterAccessAdmin, State: iam.GrantConfirmed}}},
+		{name: "retired team", teams: nil, grants: []iam.ClusterAccessGrant{confirmed}},
+		{name: "duplicate confirmed team", teams: teams, grants: []iam.ClusterAccessGrant{confirmed, duplicate}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := RBACGroupsFromGrants("org:1", "c1", tc.teams, tc.grants); err == nil {
+				t.Fatal("expected boundary violation to fail closed")
+			}
+		})
+	}
+}
+
+func TestRBACGroupsFromGrantsRejectsNewlineInjection(t *testing.T) {
+	_, err := RBACGroupsFromGrants("org:1", "c1", []TeamRef{
+		{TeamID: "team-admin", OrgID: "org:1", GroupPath: "/tenant-acme/team\np, *, *, *, *, allow"},
+	}, []iam.ClusterAccessGrant{{
+		ID: "grant-1", OrgID: "org:1", ClusterID: "c1", TeamID: "team-admin", Profile: iam.ClusterAccessAdmin, State: iam.GrantConfirmed,
+	}})
 	if err == nil {
 		t.Fatal("expected error: newline in group would inject RBAC policy lines")
 	}
 }
 
-func TestRBACGroupsSkipsEmptyPath(t *testing.T) {
-	g, err := RBACGroupsFromTeams([]TeamRef{{RoleName: "admin", GroupPath: ""}})
+func TestRBACGroupsFromGrantsSkipsUngrantedEmptyPath(t *testing.T) {
+	g, err := RBACGroupsFromGrants("org:1", "c1", []TeamRef{{TeamID: "team-admin", OrgID: "org:1", GroupPath: ""}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(g.Admin) != 0 {
-		t.Errorf("admin = %v", g.Admin)
+	if len(g.Admin) != 0 || len(g.Viewer) != 0 {
+		t.Errorf("groups = %+v", g)
 	}
 }
 

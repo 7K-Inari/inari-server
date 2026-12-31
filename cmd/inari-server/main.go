@@ -946,7 +946,7 @@ func run() error {
 		PlatformChartName:    cfg.PlatformChartName,
 		PlatformChartVersion: cfg.PlatformChartVersion,
 		ESOSecretStore:       cfg.ESOSecretStore,
-	}, registry, svc, invStore, invStore, repoResolver, gateway.Queue(), auditStore, log)
+	}, registry, svc, clusterAccessSvc, invStore, invStore, repoResolver, gateway.Queue(), auditStore, log)
 	gateway.WithFeatureFlags(flagResolver)
 
 	cloudAccountsSvc := cloudaccounts.NewService(database, cloudaccounts.NewStore(), auditStore, cloudaccounts.NewSTSValidator()).

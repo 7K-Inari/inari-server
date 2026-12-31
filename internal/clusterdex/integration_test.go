@@ -2,7 +2,7 @@
 
 // Full-flow integration test for the Dex fan-out (operator sunset Phase 2):
 // outbox events drive the reconciler over real Postgres (cluster registry,
-// teams/roles join, baseline bindings), fake git, and a capture queue
+// teams/native grants, baseline bindings), fake git, and a capture queue
 // standing in for the agent.
 package clusterdex
 
@@ -15,6 +15,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/clusterregistry"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
@@ -54,6 +55,14 @@ func newIT(t *testing.T) *itFixture {
 		INSERT INTO clusters (id, org_id, name, labels, state) VALUES
 		  ('c1','org:1','prod-eu','{"env":"prod"}','active'),
 		  ('c2','org:1','prod-us','{"env":"prod"}','active');
+		INSERT INTO cluster_access_grants (org_id,cluster_id,team_id,profile,state,proposed_by,confirmed_by,confirmed_at)
+		  SELECT 'org:1','c1',id,'admin','confirmed','seed','reviewer',now() FROM teams WHERE org_id='org:1' AND name='org-admins';
+		INSERT INTO cluster_access_grants (org_id,cluster_id,team_id,profile,state,proposed_by,confirmed_by,confirmed_at)
+		  SELECT 'org:1','c1',id,'viewer','confirmed','seed','reviewer',now() FROM teams WHERE org_id='org:1' AND name IN ('platform-team','viewers');
+		INSERT INTO cluster_access_grants (org_id,cluster_id,team_id,profile,state,proposed_by,confirmed_by,confirmed_at)
+		  SELECT 'org:1','c2',id,'admin','confirmed','seed','reviewer',now() FROM teams WHERE org_id='org:1' AND name='org-admins';
+		INSERT INTO cluster_access_grants (org_id,cluster_id,team_id,profile,state,proposed_by,confirmed_by,confirmed_at)
+		  SELECT 'org:1','c2',id,'viewer','confirmed','seed','reviewer',now() FROM teams WHERE org_id='org:1' AND name IN ('platform-team','viewers');
 		INSERT INTO tenant_git_repos (id, org_id, name, repo, scope, commit_policy, base_branch, is_default)
 		  VALUES ('repo-1','org:1','baseline','acme/acme-inari-state','platform','direct','main',true);`
 	if _, err := database.Pool.Exec(ctx, seed); err != nil {
@@ -61,6 +70,10 @@ func newIT(t *testing.T) *itFixture {
 	}
 
 	auditStore := audit.NewStore()
+	access, err := iam.NewClusterAccessApplication(database, auditStore)
+	if err != nil {
+		t.Fatal(err)
+	}
 	invStore := inventory.NewStore()
 	registry := clusterregistry.NewService(database, nil, clusterregistry.NewStore(), auditStore, 0, false)
 	tenants := tenancy.NewService(database, nil, tenancy.NewStore(), auditStore)
@@ -70,7 +83,7 @@ func newIT(t *testing.T) *itFixture {
 	}
 	queue := &captureQueue{}
 	resolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, gitprovider.StaticResolver{P: fake})
-	svc := NewService(database, testConfig(), registry, tenants, invStore, invStore, resolver, queue, auditStore, nil)
+	svc := NewService(database, testConfig(), registry, tenants, access, invStore, invStore, resolver, queue, auditStore, nil)
 	return &itFixture{svc: svc, reconciler: NewReconciler(svc, nil, nil), git: fake, queue: queue}
 }
 
@@ -166,8 +179,8 @@ func TestDexFanoutEndToEnd(t *testing.T) {
 			t.Errorf("missing committed file %s (have %v)", path, keysOf(files))
 		}
 	}
-	// Team-derived RBAC: org-admins (admin role) -> admin, platform-team +
-	// viewers -> readonly. Fail-closed default preserved.
+	// Confirmed native grants: org-admins -> admin, platform-team + viewers
+	// -> readonly. Fail-closed default preserved.
 	argoOv := files["clusters/prod-eu/argocd-config/values.yaml"]
 	if !strings.Contains(argoOv, "- /tenant-acme/org-admins") {
 		t.Errorf("adminGroups must contain org-admins:\n%s", argoOv)
@@ -209,15 +222,15 @@ func TestDexFanoutEndToEnd(t *testing.T) {
 		t.Error("no empty-view drain delivery for the opted-out cluster")
 	}
 
-	// 3. Team role change (rbac.mappings.updated): demote org-admins to
-	//    viewer -> the group moves to the readonly list.
+	// 3. Native grant adjustment: demote org-admins to viewer -> the group
+	//    moves to the readonly list without consulting the legacy team role.
 	if _, err := f.svc.db.Pool.Exec(ctx,
-		`UPDATE teams SET role_id = (SELECT id FROM roles WHERE org_id='org:1' AND name='viewer')
-		 WHERE org_id='org:1' AND name='org-admins'`); err != nil {
+		`UPDATE cluster_access_grants SET profile='viewer',revision=revision+1
+		 WHERE org_id='org:1' AND cluster_id='c1' AND team_id=(SELECT id FROM teams WHERE org_id='org:1' AND name='org-admins')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.reconciler.Handle(ctx, outboxEvent(t, "org:1", types.EventRBACMappingsUpdated,
-		types.RBACMappingsPayload{OrgID: "org:1"})); err != nil {
+	if err := f.reconciler.Handle(ctx, outboxEvent(t, "org:1", iam.EventClusterAccessGrantsChanged,
+		map[string]any{"orgId": "org:1", "clusterId": "c1"})); err != nil {
 		t.Fatal(err)
 	}
 	argoOv = f.git.Files("acme/acme-inari-state", "main")["clusters/prod-eu/argocd-config/values.yaml"]

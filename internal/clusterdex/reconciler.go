@@ -7,6 +7,7 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/featureflags"
 	"github.com/7K-Inari/inari-server/internal/gitwebhook"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -23,7 +24,7 @@ type FlagEvaluator interface {
 // Reconciler is the outbox consumer driving the Dex fan-out (decision D5):
 // cluster.registered covers registration and label changes (labels only
 // mutate via re-registration) and baseline rebinds; cluster.deleted drains;
-// team/rbac events re-derive the ArgoCD group mapping; git.webhook.pr_merged
+// team/native-access events re-derive the ArgoCD group mapping; git.webhook.pr_merged
 // closes the deferred-delivery loop on pull_request-policy repos. Re-render
 // + commit happen only on drift, so the handler is quiet on unrelated
 // events.
@@ -48,7 +49,7 @@ func (h *Reconciler) EventTypes() []string {
 		types.EventClusterDeleted,
 		types.EventTeamCreated,
 		types.EventTeamDeleted,
-		types.EventRBACMappingsUpdated,
+		iam.EventClusterAccessGrantsChanged,
 		types.EventTenantCreated,
 		string(gitwebhook.EventTypePRMerged),
 	}

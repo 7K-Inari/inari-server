@@ -16,6 +16,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/addons"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/impersonation"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
@@ -28,9 +29,14 @@ type ClusterLister interface {
 	ListClusters(ctx context.Context, orgID string) ([]types.Cluster, error)
 }
 
-// TeamLister is the tenancy seam feeding the ArgoCD RBAC group derivation.
+// TeamLister is the tenancy seam resolving native grants to active groups.
 type TeamLister interface {
 	ListTeams(ctx context.Context, orgID string) ([]types.Team, error)
+}
+
+// ClusterAccessLister is the IAM-owned native grant read seam.
+type ClusterAccessLister interface {
+	ListClusterAccessGrants(ctx context.Context, orgID, clusterID string) ([]iam.ClusterAccessGrant, error)
 }
 
 // BaselineSelector resolves a cluster's bound baseline repo selector
@@ -59,6 +65,7 @@ type Service struct {
 	cfg       Config
 	clusters  ClusterLister
 	teams     TeamLister
+	grants    ClusterAccessLister
 	baselines BaselineSelector
 	repos     RepoLister
 	git       *gitprovider.RepoResolver
@@ -70,14 +77,14 @@ type Service struct {
 
 // NewService wires the module. queue may be nil (deliveries skipped);
 // auditStore may be nil (audit writes skipped).
-func NewService(d *db.DB, cfg Config, clusters ClusterLister, teams TeamLister,
+func NewService(d *db.DB, cfg Config, clusters ClusterLister, teams TeamLister, grants ClusterAccessLister,
 	baselines BaselineSelector, repos RepoLister, git *gitprovider.RepoResolver,
 	queue Queue, auditStore *audit.Store, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &Service{
-		db: d, cfg: cfg, clusters: clusters, teams: teams, baselines: baselines,
+		db: d, cfg: cfg, clusters: clusters, teams: teams, grants: grants, baselines: baselines,
 		repos: repos, git: git, queue: queue, audit: auditStore, log: log,
 		renders: renderer.New(nil),
 	}
@@ -111,11 +118,7 @@ func (s *Service) RerenderOrg(ctx context.Context, orgID string, staleClusterNam
 	}
 	refs := make([]TeamRef, 0, len(teams))
 	for _, t := range teams {
-		refs = append(refs, TeamRef{RoleName: t.RoleName, GroupPath: t.KeycloakGroupPath})
-	}
-	groups, err := RBACGroupsFromTeams(refs)
-	if err != nil {
-		return err
+		refs = append(refs, TeamRef{TeamID: t.ID, OrgID: t.OrgID, GroupPath: t.KeycloakGroupPath})
 	}
 	// Config-level failures (e.g. a malformed Dex image override) are global
 	// — they fail every repo identically — so they abort the pass loudly
@@ -139,6 +142,20 @@ func (s *Service) RerenderOrg(ctx context.Context, orgID string, staleClusterNam
 		matched = append(matched, c)
 	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].ID < matched[j].ID })
+	if len(matched) > 0 && s.grants == nil {
+		return fmt.Errorf("clusterdex: native cluster access reader is required")
+	}
+	groups := make(map[string]RBACGroups, len(matched))
+	for _, c := range matched {
+		grants, err := s.grants.ListClusterAccessGrants(ctx, orgID, c.ID)
+		if err != nil {
+			return fmt.Errorf("clusterdex: list native access grants for %s: %w", c.ID, err)
+		}
+		groups[c.ID], err = RBACGroupsFromGrants(orgID, c.ID, refs, grants)
+		if err != nil {
+			return err
+		}
+	}
 
 	// Group matched clusters by bound baseline repo (parent plan §2.3:
 	// fleet renders resolve per-cluster against the bound baseline).
@@ -175,7 +192,7 @@ func (s *Service) RerenderOrg(ctx context.Context, orgID string, staleClusterNam
 // baseline repo, commits on drift per the repo's commit policy, purges stale
 // per-cluster overlays, and delivers per-cluster appset views.
 func (s *Service) reconcileRepo(ctx context.Context, orgID string, repo *types.TenantGitRepo,
-	members []types.Cluster, groups RBACGroups, allClusters, optedOut []types.Cluster, staleNames []string) error {
+	members []types.Cluster, groups map[string]RBACGroups, allClusters, optedOut []types.Cluster, staleNames []string) error {
 
 	_, provider, _, err := s.git.ResolveRepo(ctx, orgID, repo.ID)
 	if err != nil {
@@ -454,7 +471,7 @@ func (s *Service) renderAppSet(ctx context.Context, spec appSetSpec, repo *types
 // renderRepoFiles renders the full file set for one baseline repo: both
 // appsets (full membership — the review/audit form), their base values, and
 // the per-cluster overlays.
-func (s *Service) renderRepoFiles(ctx context.Context, repo *types.TenantGitRepo, members []types.Cluster, groups RBACGroups) ([]gitprovider.File, error) {
+func (s *Service) renderRepoFiles(ctx context.Context, repo *types.TenantGitRepo, members []types.Cluster, groups map[string]RBACGroups) ([]gitprovider.File, error) {
 	var out []gitprovider.File
 	specs, err := s.appSetSpecs()
 	if err != nil {
@@ -481,7 +498,7 @@ func (s *Service) renderRepoFiles(ctx context.Context, repo *types.TenantGitRepo
 		out = append(out, gitprovider.File{Path: dexOverlayPath(c.Name), Content: raw})
 
 		if s.cfg.PlatformChartVersion != "" {
-			argoOv, err := argoConfigOverlay(s.cfg, c.ID, c.Name, groups)
+			argoOv, err := argoConfigOverlay(s.cfg, c.ID, c.Name, groups[c.ID])
 			if err != nil {
 				return nil, err
 			}

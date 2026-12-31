@@ -145,7 +145,7 @@ without selector changes):
   `INARI_ESO_SECRET_STORE` is set, the ExternalSecrets projecting the
   cluster's Dex material from Vault. Per-cluster overlays at
   `clusters/<cluster>/argocd-config/values.yaml` carry the issuer, the
-  secret references, and the team-derived group mapping.
+  secret references, and that exact cluster's confirmed native-grant mapping.
 
 **Selector model:** every active/degraded org cluster gets the baseline;
 the inventory label `inari.io/dex=disabled` opts a cluster out. Clusters
@@ -163,15 +163,18 @@ deletion) prunes its Dex.
 **Triggers** (outbox consumer `clusterdex-reconcile`): `cluster.registered`
 (registration, label changes — labels only mutate via re-registration —
 and baseline rebinds), `cluster.deleted`, `team.created`/`team.deleted`,
-`rbac.mappings.updated`, `tenant.created`, and `git.webhook.pr_merged`
+`cluster.access_grants.changed`, `tenant.created`, and `git.webhook.pr_merged`
 (PR-policy repos: delivery waits for the merge). Re-render + commit happen
 only on drift. The `cluster_dex.fanout` runtime flag is the kill-switch
 (default on — there is no legacy render path to dual-run, D7).
 
-**RBAC mapping** derives from the tenant's teams: admin-role teams map to
-`role:admin`, all others to `role:readonly`; group paths are the Keycloak
-full paths (`/tenant-<slug>/<team>`) — the same contract as
-`rbacmaterialize`. `policy.default` stays empty (fail closed).
+**RBAC mapping** derives independently for each exact cluster from confirmed
+native `ClusterAccessGrant` rows: the `admin` profile maps to `role:admin`,
+while `operator`, `editor`, and `viewer` map to `role:readonly`. Proposed or
+deactivated grants render no access, and legacy team role mappings are not
+consulted. Group paths are the Keycloak full paths
+(`/tenant-<slug>/<team>`) — the same contract as `rbacmaterialize`.
+`policy.default` stays empty (fail closed).
 
 **Secret provisioning (unchanged seam):** registration
 (`agentgateway.RegisterCluster`) provisions the `cluster-<id>-dex` Keycloak

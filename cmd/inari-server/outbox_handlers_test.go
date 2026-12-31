@@ -10,6 +10,7 @@ func TestCanonicalOutboxHandlerRegistrations(t *testing.T) {
 	handlers := buildOutboxHandlers(outboxHandlerDeps{})
 	want := []string{
 		"iam-reprojection",
+		"iam-approval-resume",
 		"notifications",
 		"orchestrator-resume",
 		"policy-distribute",

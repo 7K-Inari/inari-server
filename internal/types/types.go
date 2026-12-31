@@ -465,14 +465,15 @@ type AutoApproveRule struct {
 
 // ApprovalConfig is the per-org approval settings record (Settings design §2),
 // persisted as a JSONB blob. Defaults apply only without a stored row, and an
-// update replaces the whole record. Runtime Gate currently uses the catalog
-// item policy and service TTL rather than these stored fields.
+// update replaces the whole record. IAMFourEyes is disabled by default and
+// gates only changes already classified as high-risk by the IAM planner.
 type ApprovalConfig struct {
 	DefaultPolicy  ApprovalPolicy      `json:"defaultPolicy"`
 	ApprovalTTL    string              `json:"approvalTtl"` // Go duration string
 	Thresholds     []ApprovalThreshold `json:"thresholds,omitempty"`
 	ApproverGroups []ApproverGroup     `json:"approverGroups,omitempty"`
 	AutoApprove    []AutoApproveRule   `json:"autoApprove,omitempty"`
+	IAMFourEyes    bool                `json:"iamFourEyes,omitempty"`
 }
 
 // TTLDuration parses ApprovalTTL as a Go duration.
@@ -630,6 +631,7 @@ const (
 	ApprovalActionTenantZoneDecommission = "tenant_zone.decommission"
 	ApprovalActionRolloutStageGate       = "rollout.stage_gate"
 	ApprovalActionTenantDecommission     = "tenant.decommission"
+	ApprovalActionIAMApply               = "iam.apply"
 )
 
 // ApprovalRequest gates one deploy request (plan §5.2). Name, Namespace,

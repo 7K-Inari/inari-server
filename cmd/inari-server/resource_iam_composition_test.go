@@ -30,6 +30,14 @@ func TestResourceIAMRuntimeComposition(t *testing.T) {
 		"iam.NewPostgresGlobalMaintenanceFence(",
 		"rbacmaterialize.NewSemanticHandler(",
 		"extensionhost.NewSemanticProxy(",
+		"resourceTargetsBase := resourcetargets.NewService(",
+		"resourceTargetsSvc, err := resourcetargets.NewSemanticService(resourceTargetsBase, semanticAuthorizer)",
+		"orchestratorBase := orchestrator.NewService(",
+		"orchestratorBase.WithResourceTargets(resourceTargetsSvc)",
+		"orchestratorSvc, err := orchestrator.NewSemanticService(orchestratorBase, semanticAuthorizer, semanticCatalog)",
+		"notifications: notificationsSvc, orchestrator: orchestratorSvc,",
+		"deploymentplan.NewExecutor(orchestratorSvc, scaffoldSvc)",
+		"verificationSvc.WithPromoter(orchestratorSvc)",
 		"Semantic:         semanticAuthorizer",
 		"IAM:              iamSvc",
 		"ClusterAccess:    clusterAccessSvc",
@@ -52,6 +60,12 @@ func TestResourceIAMRuntimeComposition(t *testing.T) {
 		"rbacmaterialize.NewHandler(",
 		"tenancy.NewDeleter(",
 		"extensionhost.NewProxy(",
+		"WithOrgPermissions(",
+		"WithResourceTargets(resourceTargetsBase)",
+		"orchestrator: orchestratorBase",
+		"deploymentplan.NewExecutor(orchestratorBase",
+		"verificationSvc.WithPromoter(orchestratorBase)",
+		"Orchestrator:      orchestratorBase",
 	} {
 		if strings.Contains(source, forbidden) {
 			t.Errorf("legacy runtime composition remains %q", forbidden)

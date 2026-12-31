@@ -4,6 +4,7 @@ package tenancy_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
-	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -344,9 +344,9 @@ func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 	}
 }
 
-// TestRoleUpdateTupleRewrite dispatches a role.updated event and asserts the
-// bound teams' tuples are rewritten from the payload snapshots.
-func TestRoleUpdateTupleRewrite(t *testing.T) {
+// TestRoleUpdateOutboxUsesActiveTeamSnapshots preserves the immutable event
+// contract without executing a legacy OpenFGA writer.
+func TestRoleUpdateOutboxUsesActiveTeamSnapshots(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()
 	idp := newFakeIdP()
@@ -356,12 +356,6 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := &recordingStore{}
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	// Drain tenant.created.
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
 	retired, err := svc.CreatePureTeam(ctx, "user-1", "acme", "retired-viewer")
 	if err != nil {
 		t.Fatal(err)
@@ -369,48 +363,40 @@ func TestRoleUpdateTupleRewrite(t *testing.T) {
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", retired.Name); err != nil {
 		t.Fatal(err)
 	}
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	rec.written, rec.deleted = nil, nil
-
-	// Grant the viewer role deployments.create: the viewers team's tuples
-	// must be rewritten.
 	newPerms := []string{"tenant.read", "deployments.create"}
 	if _, err := svc.UpdateRole(ctx, "user-1", "acme", "viewer", tenancy.RolePatch{Permissions: &newPerms}); err != nil {
 		t.Fatalf("UpdateRole: %v", err)
 	}
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
+	var raw []byte
+	if err := database.Pool.QueryRow(ctx, `SELECT payload FROM outbox
+		WHERE org_id=$1 AND event_type='role.updated' ORDER BY id DESC LIMIT 1`, org.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
+	var payload types.RolePayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	gotNewPermissions := append([]string(nil), payload.NewPermissions...)
+	slices.Sort(gotNewPermissions)
+	if payload.OrgID != org.ID || !slices.Contains(payload.OldPermissions, "tenant.read") || !slices.Equal(gotNewPermissions, []string{"deployments.create", "tenant.read"}) {
+		t.Errorf("role update payload = %+v", payload)
+	}
 	var viewersTeamID string
-	teams, _ := svc.ListTeams(ctx, org.ID)
-	for _, tm := range teams {
-		if tm.Name == "viewers" {
-			viewersTeamID = tm.ID
+	teams, err := svc.ListTeams(ctx, org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, team := range teams {
+		if team.Name == "viewers" {
+			viewersTeamID = team.ID
 		}
 	}
-	var delRead, addDeploy bool
-	for _, tp := range rec.deleted {
-		if tp.User == "team:"+viewersTeamID+"#member" && tp.Relation == "tenant_read" {
-			delRead = true
-		}
+	if !slices.Contains(payload.TeamIDs, viewersTeamID) {
+		t.Errorf("active viewers team missing from payload: %+v", payload.TeamIDs)
 	}
-	for _, tp := range rec.written {
-		if tp.User == "team:"+viewersTeamID+"#member" && tp.Relation == "deployments_create" {
-			addDeploy = true
-		}
+	if slices.Contains(payload.TeamIDs, retired.ID) {
+		t.Errorf("retired team leaked into role update payload: %+v", payload.TeamIDs)
 	}
-	if !delRead || !addDeploy {
-		t.Errorf("role.updated tuple rewrite: deleted=%v written=%v", rec.deleted, rec.written)
-	}
-	retiredUserset := authz.TeamMemberUserset(retired.ID)
-	for _, tuple := range append(append([]authz.Tuple(nil), rec.deleted...), rec.written...) {
-		if tuple.User == retiredUserset {
-			t.Fatalf("role update reprojected retired team %s: %+v", retired.ID, tuple)
-		}
-	}
-	_ = org
 }
 
 func TestHasPermissionAndRoleNames(t *testing.T) {

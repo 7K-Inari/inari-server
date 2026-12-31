@@ -66,7 +66,7 @@ func TestDeleteTeamFailureAfterCommitResumesWithoutDuplicateEvents(t *testing.T)
 	if deletedEvents != 1 {
 		t.Fatalf("team.deleted audit count = %d, want exactly one", deletedEvents)
 	}
-	deliverTenancyAuthzOutbox(t, database)
+	deliverTenancyProjectionOutbox(t, database)
 	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "temporary", "viewer"); err != nil {
 		t.Fatalf("recreate after reconciliation: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestCreateTeamRecreatesGroupDeletedDuringCreate(t *testing.T) {
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", "temporary"); err != nil {
 		t.Fatalf("delete during blocked create: %v", err)
 	}
-	deliverTenancyAuthzOutbox(t, database)
+	deliverTenancyProjectionOutbox(t, database)
 	close(idp.resume)
 	if err := <-created; err != nil {
 		t.Fatalf("create after completed deletion: %v", err)

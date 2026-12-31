@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
@@ -23,7 +22,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
-	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -201,29 +199,6 @@ func removeStr(s []string, v string) []string {
 	return out
 }
 
-type recordingStore struct {
-	written []authz.Tuple
-	deleted []authz.Tuple
-}
-
-func (r *recordingStore) Check(context.Context, string, string, string) (bool, error) {
-	return false, nil
-}
-func (r *recordingStore) ListObjects(context.Context, string, string, string) ([]string, error) {
-	return nil, nil
-}
-func (r *recordingStore) ReadTuples(context.Context, string, string) ([]authz.Tuple, error) {
-	return nil, nil
-}
-func (r *recordingStore) WriteTuples(_ context.Context, t []authz.Tuple) error {
-	r.written = append(r.written, t...)
-	return nil
-}
-func (r *recordingStore) DeleteTuples(_ context.Context, t []authz.Tuple) error {
-	r.deleted = append(r.deleted, t...)
-	return nil
-}
-
 func setupDB(t *testing.T) *db.DB {
 	t.Helper()
 	ctx := context.Background()
@@ -287,39 +262,6 @@ func TestCreateTenantEndToEnd(t *testing.T) {
 		t.Errorf("audit events = %d, want 7", len(events))
 	}
 
-	// Outbox rows pending, then dispatched into tuples.
-	rec := &recordingStore{}
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatalf("dispatch: %v", err)
-	}
-	// 21+15+5+1 team→org permission tuples + 2 creator memberships.
-	if len(rec.written) != 21+15+5+1+2 {
-		t.Fatalf("tuples written = %v", rec.written)
-	}
-	if rec.written[0].Object != authz.OrgObject(org.ID) {
-		t.Errorf("tuple object = %q", rec.written[0].Object)
-	}
-	memberTeams := map[string]bool{}
-	for i := range rec.written {
-		if rec.written[i].Relation == "member" && rec.written[i].User == "user:user-1" {
-			memberTeams[rec.written[i].Object] = true
-		}
-	}
-	// Creator is joined to both org-admins and platform-team.
-	if !memberTeams["team:"+teams[0].ID] || !memberTeams["team:"+teams[1].ID] {
-		t.Errorf("creator membership tuples = %v, want teams %s and %s", memberTeams, teams[0].ID, teams[1].ID)
-	}
-
-	// Every provisioned tuple-writer delivery reached its terminal state.
-	var pending int
-	if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox_deliveries
-		WHERE handler_name='authz-tuple-writer' AND status<>'delivered'`).Scan(&pending); err != nil {
-		t.Fatal(err)
-	}
-	if pending != 0 {
-		t.Errorf("nonterminal tuple-writer deliveries = %d", pending)
-	}
 }
 
 func TestCreateTenantDuplicateSlugRollsBackKeycloak(t *testing.T) {
@@ -530,23 +472,6 @@ func TestMembershipLifecycle(t *testing.T) {
 		t.Errorf("members = %+v", members)
 	}
 
-	// Outbox dispatch writes the membership tuple.
-	rec := &recordingStore{}
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	want := authz.Tuple{User: "user:user-2", Relation: "member", Object: "team:" + devTeam.ID}
-	found := false
-	for _, tp := range rec.written {
-		if tp == want {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("tuple %v not written; got %v", want, rec.written)
-	}
-
 	// Remove.
 	if err := svc.RemoveMember(ctx, "user-1", "acme", "developers", "user-2"); err != nil {
 		t.Fatalf("RemoveMember: %v", err)
@@ -557,19 +482,6 @@ func TestMembershipLifecycle(t *testing.T) {
 	if has, _ := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-2", "tenant.read"); has {
 		t.Error("user-2 still has a role after remove")
 	}
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	found = false
-	for _, tp := range rec.deleted {
-		if tp == want {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("tuple %v not deleted; got %v", want, rec.deleted)
-	}
-
 	// Writes are audited.
 	events, err := audit.NewStore().List(ctx, database.Pool, org.ID, 20)
 	if err != nil {
@@ -589,20 +501,30 @@ func TestMembershipLifecycle(t *testing.T) {
 	}
 }
 
-// Repeated add/remove must not emit duplicate outbox events — OpenFGA rejects
-// duplicate writes and deletes of absent tuples, which would stall the
-// dispatcher on a poisoned event.
+// Repeated add/remove must not emit duplicate durable membership events.
 func TestMembershipIdempotent(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()
 	idp := newFakeIdP()
 	idp.users["user-2"] = true
 	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
-	_, teams, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
+	org, teams, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
 	if err != nil {
 		t.Fatal(err)
 	}
 	devTeam := teams[2] // developers
+	assertEventCount := func(eventType string) {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM outbox
+			WHERE org_id=$1 AND event_type=$2 AND payload->>'teamId'=$3 AND payload->>'userId'='user-2'`,
+			org.ID, eventType, devTeam.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("%s events = %d, want exactly 1", eventType, count)
+		}
+	}
 
 	// Sequential duplicates plus concurrent adds racing on the unique PK:
 	// exactly one outbox event must result in all cases.
@@ -627,21 +549,7 @@ func TestMembershipIdempotent(t *testing.T) {
 			t.Fatalf("concurrent AddMember: %v", err)
 		}
 	}
-	rec := &recordingStore{}
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	want := authz.Tuple{User: "user:user-2", Relation: "member", Object: "team:" + devTeam.ID}
-	writes := 0
-	for _, tp := range rec.written {
-		if tp == want {
-			writes++
-		}
-	}
-	if writes != 1 {
-		t.Errorf("membership tuple written %d times, want 1", writes)
-	}
+	assertEventCount(types.EventMembershipAdded)
 
 	for i := 0; i < 2; i++ {
 		if err := svc.RemoveMember(ctx, "user-1", "acme", "developers", "user-2"); err != nil {
@@ -664,18 +572,7 @@ func TestMembershipIdempotent(t *testing.T) {
 			t.Fatalf("concurrent RemoveMember: %v", err)
 		}
 	}
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	deletes := 0
-	for _, tp := range rec.deleted {
-		if tp == want {
-			deletes++
-		}
-	}
-	if deletes != 1 {
-		t.Errorf("membership tuple deleted %d times, want 1", deletes)
-	}
+	assertEventCount(types.EventMembershipRemoved)
 }
 
 // allowOrgCreator grants only platform:inari org_creator (M1.W2 enforcement).
@@ -824,23 +721,6 @@ func TestTeamLifecycle(t *testing.T) {
 		t.Fatalf("duplicate: %v, want ErrTeamNameTaken", err)
 	}
 
-	// team.created seeds the org role tuple via the outbox.
-	rec := &recordingStore{}
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	want := authz.Tuple{User: "team:" + team.ID + "#member", Relation: "deployments_create", Object: authz.OrgObject(org.ID)}
-	found := false
-	for _, tp := range rec.written {
-		if tp == want {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("permission tuple %v not written; got %v", want, rec.written)
-	}
-
 	// Default teams are protected.
 	if err := svc.DeleteTeam(ctx, "user-1", "acme", "platform-team"); !errors.Is(err, tenancy.ErrDefaultTeam) {
 		t.Fatalf("delete default: %v, want ErrDefaultTeam", err)
@@ -924,19 +804,6 @@ func TestTeamLifecycle(t *testing.T) {
 			t.Errorf("keycloak group still present: %v", idp.groups)
 		}
 	}
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatal(err)
-	}
-	found = false
-	for _, tp := range rec.deleted {
-		if tp == want {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("permission tuple %v not deleted; got %v", want, rec.deleted)
-	}
-
 	// Writes are audited.
 	events, err = audit.NewStore().List(ctx, database.Pool, org.ID, 30)
 	if err != nil {

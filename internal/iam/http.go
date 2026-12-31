@@ -132,18 +132,21 @@ type documentIAMInput struct {
 }
 
 type versionsIAMInput struct {
-	documentIAMInput
+	Org   string `path:"org"`
+	Name  string `path:"name"`
 	Limit int    `query:"limit" minimum:"0" maximum:"200"`
 	After string `query:"after"`
 }
 
 type versionIAMInput struct {
-	documentIAMInput
-	Version int64 `path:"version" minimum:"1"`
+	Org     string `path:"org"`
+	Name    string `path:"name"`
+	Version int64  `path:"version" minimum:"1"`
 }
 
 type cloneIAMInput struct {
-	documentIAMInput
+	Org  string `path:"org"`
+	Name string `path:"name"`
 	Body struct {
 		Name             string `json:"name"`
 		ExpectedRevision *int64 `json:"expectedRevision,omitempty"`
@@ -151,7 +154,8 @@ type cloneIAMInput struct {
 }
 
 type deleteIAMInput struct {
-	documentIAMInput
+	Org              string `path:"org"`
+	Name             string `path:"name"`
 	ExpectedRevision int64  `query:"expectedRevision" required:"true" minimum:"1"`
 	IdempotencyKey   string `header:"Idempotency-Key" required:"true"`
 }

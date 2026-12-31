@@ -25,6 +25,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/config"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/metrics"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -65,7 +66,7 @@ func TestEventRecoveryProcessLossCommittedChangeEvidence(t *testing.T) {
 		fgaEndpoint = "http://" + fgaEndpoint
 	}
 	storeName := fmt.Sprintf("event-recovery-%d", unique)
-	fga, err := authz.NewOpenFGAStore(ctx, fgaEndpoint, storeName)
+	fga, err := authz.NewOpenFGAStoreV2(ctx, fgaEndpoint, storeName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +83,7 @@ func TestEventRecoveryProcessLossCommittedChangeEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName = fgaEndpoint, storeName
 	targetID := appendRecoveryClusterEvent(t, ctx, database, "target")
 	markerPath := filepath.Join(t.TempDir(), "victim-marker.json")
 	logs := &bytes.Buffer{}
@@ -144,9 +146,23 @@ func TestEventRecoveryProcessLossCommittedChangeEvidence(t *testing.T) {
 	for i := 0; i < agentfleet.EventRecoveryBacklogCount; i++ {
 		backlog = append(backlog, appendRecoveryClusterEvent(t, ctx, database, fmt.Sprintf("backlog-%03d", i)))
 	}
-	waitForDBTime(t, ctx, database, finalExpiry)
+	for {
+		waitForDBTime(t, ctx, database, finalExpiry)
+		if err := capture.ReadCommitted(ctx); err != nil {
+			t.Fatal(err)
+		}
+		observedExpiry, observedSequence := finalVictimExpiry(t, capture.Transitions, marker)
+		if observedSequence == finalSequence && observedExpiry.Equal(finalExpiry) {
+			break
+		}
+		finalExpiry, finalSequence = observedExpiry, observedSequence
+	}
 
-	canonical, err := selectEventRecoveryCanonicalHandler(fga)
+	reprojection, err := newEventRecoveryReprojection(ctx, cfg, database, fga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := selectEventRecoveryCanonicalHandler(reprojection)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +293,17 @@ func TestWaitForVictimMarkerRetriesIncompleteJSON(t *testing.T) {
 func appendRecoveryClusterEvent(t *testing.T, ctx context.Context, database *db.DB, suffix string) int64 {
 	t.Helper()
 	if err := database.WithTx(ctx, func(tx pgx.Tx) error {
-		return audit.AppendOutbox(ctx, tx, "org:recovery", types.EventClusterCreated, types.ClusterPayload{OrgID: "org:recovery", ClusterID: "cluster:" + suffix})
+		if _, err := tx.Exec(ctx, `INSERT INTO organizations(id,slug,display_name,keycloak_org_id) VALUES('org:recovery','recovery','Recovery','kc-recovery') ON CONFLICT (id) DO NOTHING`); err != nil {
+			return err
+		}
+		if err := iam.NewStore(database).EnsureOrganization(ctx, tx, "org:recovery"); err != nil {
+			return err
+		}
+		clusterID := "cluster:" + suffix
+		if _, err := tx.Exec(ctx, `INSERT INTO clusters(id,org_id,name,state) VALUES($1,'org:recovery',$1,'active') ON CONFLICT (id) DO NOTHING`, clusterID); err != nil {
+			return err
+		}
+		return audit.AppendOutbox(ctx, tx, "org:recovery", types.EventClusterCreated, types.ClusterPayload{OrgID: "org:recovery", ClusterID: clusterID})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +385,7 @@ func waitForDBTime(t *testing.T, ctx context.Context, database *db.DB, target ti
 func assertRecoveryClaims(t *testing.T, transitions []agentfleet.ClaimTransition, marker eventRecoveryVictimMarker, finalExpiry time.Time, finalSequence uint64) {
 	t.Helper()
 	var claims []agentfleet.ClaimTransition
-	renewals := 0
+	var renewals []agentfleet.ClaimTransition
 	var completes int
 	for _, transition := range transitions {
 		if transition.EventID != marker.EventID {
@@ -369,10 +395,7 @@ func assertRecoveryClaims(t *testing.T, transitions []agentfleet.ClaimTransition
 		case "claim":
 			claims = append(claims, transition)
 		case "renew":
-			renewals++
-			if transition.Sequence > finalSequence {
-				t.Fatal("victim renewal followed final-expiry capture")
-			}
+			renewals = append(renewals, transition)
 		case "complete":
 			completes++
 			if transition.CompletedAt.Before(finalExpiry) {
@@ -380,8 +403,8 @@ func assertRecoveryClaims(t *testing.T, transitions []agentfleet.ClaimTransition
 			}
 		}
 	}
-	if len(claims) != 2 || renewals == 0 || completes != 1 {
-		t.Fatalf("claims/renewals/completions = %d/%d/%d, want 2/at-least-1/1", len(claims), renewals, completes)
+	if len(claims) != 2 || completes != 1 {
+		t.Fatalf("claims/completions = %d/%d, want 2/1", len(claims), completes)
 	}
 	if claims[0].ClaimToken != marker.ClaimToken || claims[0].Attempts != 1 || claims[1].Attempts != 2 {
 		t.Fatalf("claim history = %+v", claims)
@@ -391,6 +414,24 @@ func assertRecoveryClaims(t *testing.T, transitions []agentfleet.ClaimTransition
 	}
 	if claims[1].LeasedAt.Before(finalExpiry) {
 		t.Fatal("survivor claim preceded final victim expiry")
+	}
+	victimRenewals := 0
+	for _, renewal := range renewals {
+		if renewal.ClaimToken == marker.ClaimToken {
+			if renewal.Sequence > finalSequence {
+				t.Fatal("victim renewal followed final-expiry capture")
+			}
+			victimRenewals++
+			continue
+		}
+		// Later activity is valid only when it is provably the survivor's
+		// attempt-two claim, never an unlabeled or third-party writer.
+		if renewal.ClaimToken != claims[1].ClaimToken || renewal.LeasedBy != claims[1].LeasedBy {
+			t.Fatalf("renewal after final-expiry capture has unproven identity: %+v", renewal)
+		}
+	}
+	if victimRenewals == 0 {
+		t.Fatal("no victim renewal was preserved at or before final-expiry capture")
 	}
 }
 

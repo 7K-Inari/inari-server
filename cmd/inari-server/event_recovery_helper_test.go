@@ -13,8 +13,10 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/cache"
 	"github.com/7K-Inari/inari-server/internal/config"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/metrics"
 	"github.com/7K-Inari/inari-server/test/load/agentfleet"
 )
@@ -59,11 +61,15 @@ func TestEventRecoveryVictimHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	fga, err := authz.OpenExistingOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	fga, err := authz.OpenExistingOpenFGAStoreV2(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := selectEventRecoveryCanonicalHandler(fga)
+	reprojection, err := newEventRecoveryReprojection(ctx, cfg, database, fga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := selectEventRecoveryCanonicalHandler(reprojection)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +114,34 @@ func TestEventRecoveryVictimHelper(t *testing.T) {
 	}
 }
 
-func selectEventRecoveryCanonicalHandler(store authz.Store) (audit.NamedHandler, error) {
-	for _, handler := range buildOutboxHandlers(outboxHandlerDeps{fga: store}) {
+func newEventRecoveryReprojection(ctx context.Context, cfg *config.Config, database *db.DB, store *authz.OpenFGAStore) (*iam.ReprojectionHandler, error) {
+	invalidating := authz.NewInvalidatingStore(store, cache.NewMemory(100), "memory")
+	writer, err := iam.NewScopedProjectionWriter(invalidating, database)
+	if err != nil {
+		return nil, err
+	}
+	reader, err := iam.NewProjectionOpenFGAReader(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	if err != nil {
+		return nil, err
+	}
+	compiler, err := iam.NewCompiler(iam.DefaultCompilerLimits())
+	if err != nil {
+		return nil, err
+	}
+	projector, err := iam.NewProjector(database, compiler, writer, reader, iam.ProjectionOptions{
+		Owner: "event-recovery-" + strconv.FormatInt(time.Now().UnixNano(), 10), LeaseTTL: time.Second, BatchTimeout: 500 * time.Millisecond,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return iam.NewReprojectionHandler(projector, iam.ReprojectionOptions{})
+}
+
+func selectEventRecoveryCanonicalHandler(reprojection *iam.ReprojectionHandler) (audit.NamedHandler, error) {
+	for _, handler := range buildOutboxHandlers(outboxHandlerDeps{reprojection: reprojection}) {
 		if handler.Name() == agentfleet.EventRecoveryHandler {
 			return handler, nil
 		}
 	}
-	return audit.NamedHandler{}, errors.New("canonical authz-tuple-writer handler is not registered")
+	return audit.NamedHandler{}, errors.New("canonical iam-reprojection handler is not registered")
 }

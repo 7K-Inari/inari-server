@@ -35,7 +35,7 @@ func TestEventRecoveryHelperUsesCanonicalWorkerComposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"buildOutboxHandlers(outboxHandlerDeps{", "EventRecoveryHandler", "authz-tuple-writer", "OpenExistingOpenFGAStore"} {
+	for _, required := range []string{"buildOutboxHandlers(outboxHandlerDeps{", "EventRecoveryHandler", "iam-reprojection", "OpenExistingOpenFGAStoreV2", "NewReprojectionHandler"} {
 		if !strings.Contains(string(helperRaw), required) {
 			t.Errorf("helper canonical composition is missing %q", required)
 		}

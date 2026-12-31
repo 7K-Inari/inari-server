@@ -16,6 +16,15 @@ func (s *Store) PublishDaily(ctx context.Context, asOf time.Time, states []Featu
 		return err
 	}
 	day := time.Date(asOf.Year(), asOf.Month(), asOf.Day(), 0, 0, 0, 0, time.UTC)
+	return s.publishDailyWindow(ctx, day, asOf, states)
+}
+
+func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, states []FeatureState) error {
+	day = day.UTC()
+	asOf = asOf.UTC()
+	if day.IsZero() || !asOf.After(day) || asOf.After(day.AddDate(0, 0, 1)) || !asOf.Truncate(5*time.Minute).Equal(asOf) {
+		return fmt.Errorf("adoption: invalid daily row/cutoff boundaries")
+	}
 	organizations := map[string]bool{}
 	features := map[string]bool{}
 	for _, state := range states {
@@ -78,4 +87,27 @@ func (s *Store) PublishDaily(ctx context.Context, asOf time.Time, states []Featu
 		}
 		return nil
 	})
+}
+
+func (s *Store) PublishDailyRange(ctx context.Context, from, to time.Time, states []FeatureState) error {
+	from, to = from.UTC(), to.UTC()
+	if from.IsZero() || to.IsZero() || !from.Before(to) || from.Before(to.AddDate(0, -13, 0)) {
+		return fmt.Errorf("adoption: daily range must be bounded and no wider than 13 calendar months")
+	}
+	// states are the caller's explicit eligibility/configuration evaluation
+	// snapshot; historical feature use is always recomputed from canonical facts.
+	for day := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC); day.Before(to); {
+		next := day.AddDate(0, 0, 1)
+		asOf := next
+		if asOf.After(to) {
+			asOf = BucketStart(to)
+		}
+		if asOf.After(day) {
+			if err := s.publishDailyWindow(ctx, day, asOf, states); err != nil {
+				return err
+			}
+		}
+		day = next
+	}
+	return nil
 }

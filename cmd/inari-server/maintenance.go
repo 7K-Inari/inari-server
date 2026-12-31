@@ -21,6 +21,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/metrics"
+	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 )
 
@@ -96,12 +97,32 @@ func runMaintenance(ctx context.Context, args []string, stdout io.Writer) (bool,
 		if err != nil {
 			return true, err
 		}
+		if result.Complete && !request.adoption.Verify {
+			service := adoption.NewService(store, adoptionMaintenanceLimits(cfg))
+			states, err := service.FeatureStates(ctx)
+			if err != nil {
+				return true, err
+			}
+			if err := store.PublishDailyRange(ctx, request.adoption.From, request.adoption.To, states); err != nil {
+				return true, err
+			}
+		}
 		return true, json.NewEncoder(stdout).Encode(result)
 	case "authz-rebuild", "authz-verify":
 		return true, runAuthorizationMaintenance(ctx, cfg, database, request, stdout)
 	default:
 		return true, fmt.Errorf("maintenance: unsupported operation %q", request.operation)
 	}
+}
+
+func adoptionMaintenanceLimits(cfg *config.Config) planlimits.Evaluator {
+	var provider planlimits.PlanLimitsProvider = planlimits.UnlimitedProvider{}
+	if cfg.PlanLimitsProvider == "keycloak" {
+		provider = planlimits.NewKeycloakProvider(tenancy.NewKeycloakAdmin(
+			cfg.KeycloakBaseURL, cfg.KeycloakRealm, cfg.KeycloakClientID, cfg.KeycloakClientSecret))
+	}
+	provider = planlimits.NewCachedProvider(provider, cfg.PlanLimitsCacheTTL)
+	return planlimits.NewEvaluator(provider, cfg.PlanLimitsUpgradeURL)
 }
 
 func newMaintenanceWorker(ctx context.Context, database *db.DB, cfg *config.Config) (*audit.Worker, error) {

@@ -22,6 +22,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
+	testutilSemantic "github.com/7K-Inari/inari-server/internal/testutil/semantic"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -51,12 +52,6 @@ func (t itTenants) GetTenant(_ context.Context, slug string) (*types.Organizatio
 		return o, nil
 	}
 	return nil, tenancy.ErrOrgNotFound
-}
-
-type itRoles struct{}
-
-func (itRoles) HasPermission(context.Context, string, string, string) (bool, error) {
-	return true, nil
 }
 
 type itItems struct{}
@@ -135,7 +130,10 @@ func newITFixture(t *testing.T, approvalRequired bool) *itFixture {
 		t.Fatal(err)
 	}
 	auditStore := audit.NewStore()
-	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, itRoles{}, itItems{})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, itItems{}), testutilSemantic.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	aws := NewFakeOrganizations()
 	wiring := &itWiring{database: database}
 	clusters := &itClusters{}

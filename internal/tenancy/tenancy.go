@@ -1246,13 +1246,6 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 	return err
 }
 
-// HasPermission reports whether the user holds any role containing the
-// permission slug in the org (approvals.PermissionResolver seam). DB-backed:
-// survives the tenant-freeze FGA tuple sweep.
-func (s *Service) HasPermission(ctx context.Context, orgID, userID, permission string) (bool, error) {
-	return s.store.HasPermission(ctx, s.db.Pool, orgID, userID, permission)
-}
-
 func isSQLState(err error, state string) bool {
 	if err == nil {
 		return false

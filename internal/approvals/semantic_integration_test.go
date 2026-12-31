@@ -56,7 +56,7 @@ func TestSemanticDecisionUsesExactRequestWithoutLegacyRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	authorizer := &semanticApprovalAuthorizer{allowed: true}
-	svc, err := NewSemanticService(NewService(database, NewStore(database), audit.NewStore(), nil, semanticApprovalItems{}), authorizer)
+	svc, err := NewSemanticService(NewService(database, NewStore(database), audit.NewStore(), semanticApprovalItems{}), authorizer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestSemanticLifecycleDecisionKeepsPlatformBreakGlassSeparate(t *testing.T) 
 		t.Fatal(err)
 	}
 	authorizer := &semanticApprovalAuthorizer{allowed: false}
-	svc, err := NewSemanticService(NewService(database, NewStore(database), audit.NewStore(), nil, semanticApprovalItems{}).WithPlatformChecker(semanticPlatformChecker{allowed: true}), authorizer)
+	svc, err := NewSemanticService(NewService(database, NewStore(database), audit.NewStore(), semanticApprovalItems{}).WithPlatformChecker(semanticPlatformChecker{allowed: true}), authorizer)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -96,7 +96,7 @@ func newFourEyesFixture(t *testing.T, enabled bool) *fourEyesFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvalSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), audit.NewStore(), nil, nil), authorizer)
+	approvalSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), audit.NewStore(), nil), authorizer)
 	if err != nil {
 		t.Fatal(err)
 	}

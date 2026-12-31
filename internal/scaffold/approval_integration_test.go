@@ -22,12 +22,33 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// itRoles resolves fixed org permission sets for the approvals policy
-// checks (ADR-0013: platform-admin floor is clusters.register).
+// itRoles resolves canonical permissions for approval tests without a legacy
+// role evaluator. dev-1 deliberately lacks the platform-operations floor.
 type itRoles map[string][]string
 
-func (r itRoles) HasPermission(_ context.Context, _, userID, permission string) (bool, error) {
-	return slices.Contains(r[userID], permission), nil
+func (r itRoles) Check(_ context.Context, request authz.CheckRequest) (bool, error) {
+	permission := ""
+	switch request.Action {
+	case "approvals.requests.decide":
+		permission = authz.PermApprovalsManage
+	case "clusters.register":
+		permission = authz.PermClustersRegister
+	default:
+		return false, nil
+	}
+	return slices.Contains(r[request.Subject.UserID], permission), nil
+}
+
+func (r itRoles) BatchCheck(ctx context.Context, request authz.BatchCheckRequest) ([]authz.BatchCheckDecision, error) {
+	decisions := make([]authz.BatchCheckDecision, 0, len(request.Candidates))
+	for _, candidate := range request.Candidates {
+		allowed, err := r.Check(ctx, authz.CheckRequest{OrgID: request.OrgID, Subject: request.Subject, Action: request.Action, Resource: candidate})
+		if err != nil {
+			return nil, err
+		}
+		decisions = append(decisions, authz.BatchCheckDecision{Resource: candidate, Allowed: allowed})
+	}
+	return decisions, nil
 }
 
 // approvalEnv wires a real approvals.Service (platform-admin policy lives
@@ -36,8 +57,10 @@ func approvalEnv(t *testing.T, f *itFixture) (*approvals.Service, *ResumeHandler
 	t.Helper()
 	auditStore := audit.NewStore()
 	catSvc := catalog.NewService(f.db, catalog.NewStore(), nil, auditStore, nil)
-	ap := approvals.NewService(f.db, approvals.NewStore(f.db), auditStore,
-		itRoles{"admin-1": {authz.PermApprovalsManage, authz.PermClustersRegister}, "dev-1": {authz.PermApprovalsManage}}, catSvc)
+	ap, err := approvals.NewSemanticService(approvals.NewService(f.db, approvals.NewStore(f.db), auditStore, catSvc), itRoles{"admin-1": {authz.PermApprovalsManage, authz.PermClustersRegister}, "dev-1": {authz.PermApprovalsManage}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return ap, NewResumeHandler(f.svc, ap, nil)
 }
 

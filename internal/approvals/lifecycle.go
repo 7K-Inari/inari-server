@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
-	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -25,39 +24,6 @@ func ValidLifecycleAction(action string) bool {
 		return true
 	}
 	return false
-}
-
-// authorizeLifecycleApprover enforces the platform-admin policy on lifecycle
-// decisions. A tenant freeze sweeps the org's FGA tuples before its lifecycle
-// approval is decided (ADR-0006), so authorization accepts a platform
-// org_creator (FGA, platform:inari) OR a DB-backed platform-operations
-// permission (clusters.register — held by exactly the admin and operator
-// built-in bundles; the memberships→roles projection survives the tuple
-// sweep). The requester may never decide their own request.
-func (s *Service) authorizeLifecycleApprover(ctx context.Context, req *types.ApprovalRequest, approver string) error {
-	if sameActor(req.Requester, approver) {
-		return ErrSelfApproval
-	}
-	if s.platform != nil {
-		ok, err := s.platform.Check(ctx, authz.UserObject(approver), authz.RelationOrgCreator, authz.ObjectPlatform)
-		if err != nil {
-			return err
-		}
-		if ok {
-			return nil
-		}
-	}
-	if s.roles == nil {
-		return ErrApproverRole
-	}
-	ok, err := s.roles.HasPermission(ctx, req.OrgID, approver, authz.PermClustersRegister)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrApproverRole
-	}
-	return nil
 }
 
 // LifecycleApprovalInput is one lifecycle operation to gate. Context is the

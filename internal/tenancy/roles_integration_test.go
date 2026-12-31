@@ -10,11 +10,12 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-func setupRolesTenant(t *testing.T) (context.Context, *tenancy.Service, *types.Organization) {
+func setupRolesTenant(t *testing.T) (context.Context, *db.DB, *tenancy.Service, *types.Organization) {
 	t.Helper()
 	database := setupDB(t)
 	ctx := context.Background()
@@ -25,11 +26,11 @@ func setupRolesTenant(t *testing.T) (context.Context, *tenancy.Service, *types.O
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	return ctx, svc, org
+	return ctx, database, svc, org
 }
 
 func TestCreateTenantSeedsBuiltinRoles(t *testing.T) {
-	ctx, svc, org := setupRolesTenant(t)
+	ctx, _, svc, org := setupRolesTenant(t)
 	roles, err := svc.ListRoles(ctx, org.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -171,17 +172,17 @@ func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 }
 
 func TestHasPermissionAndRoleNames(t *testing.T) {
-	ctx, svc, org := setupRolesTenant(t)
+	ctx, database, svc, org := setupRolesTenant(t)
 	// Creator holds admin + operator via the anchor teams.
-	ok, err := svc.HasPermission(ctx, org.ID, "user-1", "tenant.admin")
+	ok, err := tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-1", "tenant.admin")
 	if err != nil || !ok {
 		t.Errorf("creator tenant.admin = %v, %v", ok, err)
 	}
-	ok, err = svc.HasPermission(ctx, org.ID, "user-1", "clusters.register")
+	ok, err = tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "user-1", "clusters.register")
 	if err != nil || !ok {
 		t.Errorf("creator clusters.register = %v, %v", ok, err)
 	}
-	ok, err = svc.HasPermission(ctx, org.ID, "ghost", "tenant.read")
+	ok, err = tenancy.NewStore().HasPermission(ctx, database.Pool, org.ID, "ghost", "tenant.read")
 	if err != nil || ok {
 		t.Errorf("ghost tenant.read = %v, %v", ok, err)
 	}

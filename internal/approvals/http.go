@@ -4,6 +4,7 @@ package approvals
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"time"
@@ -28,14 +29,10 @@ type Handler struct {
 	svc     *Service
 	tenants TenantResolver
 	authz   authz.Authorizer
-	// roles backs the decide fallback that survives the tenant-freeze FGA
-	// tuple sweep (RoleOf reads org_memberships). May be nil in route-only
-	// wiring (export-openapi); the fallback then denies.
-	roles PermissionResolver
 }
 
-func NewHandler(svc *Service, tenants TenantResolver, az authz.Authorizer, roles PermissionResolver) *Handler {
-	return &Handler{svc: svc, tenants: tenants, authz: az, roles: roles}
+func NewHandler(svc *Service, tenants TenantResolver, az authz.Authorizer) *Handler {
+	return &Handler{svc: svc, tenants: tenants, authz: az}
 }
 
 // RegisterRoutes mounts the approvals API on the huma API instance.
@@ -354,34 +351,43 @@ func (h *Handler) authorizePlatform(ctx context.Context) error {
 	return nil
 }
 
-// authorizeOrgPermission is the last-resort decide authorization: a
-// DB-backed org permission check (the memberships→roles projection survives
-// the tenant-freeze FGA tuple sweep, unlike the OpenFGA org check in
-// orgauth.Authorize).
+// authorizeOrgPermission is the last-resort decide authorization: a fresh
+// ModelV2 organization check, not a legacy membership-to-role evaluation.
 func (h *Handler) authorizeOrgPermission(ctx context.Context, orgID, permission string) error {
 	id := httpserver.IdentityFromContext(ctx)
 	if id == nil {
 		return huma.Error401Unauthorized("unauthenticated")
 	}
-	if h.roles == nil {
+	if h.svc == nil || h.svc.semanticAuthz == nil {
 		return huma.Error403Forbidden("insufficient permissions")
 	}
-	ok, err := h.roles.HasPermission(ctx, orgID, id.Subject, permission)
+	action, err := canonicalApprovalPermission(permission)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return huma.Error403Forbidden("insufficient permissions")
+	if err := h.svc.checkSemanticOrganization(ctx, orgID, id.Subject, action); err != nil {
+		if errors.Is(err, ErrApproverRole) {
+			return huma.Error403Forbidden("insufficient permissions")
+		}
+		return err
 	}
 	return nil
 }
 
-// authorizeOrgFallback authorizes org access when the primary FGA check
-// fails: platform org_creator first, then the DB-backed org permission
-// (issue #74: a tenant freeze sweeps the org's FGA tuples before its
-// lifecycle approval is resolved, so even legitimate actors lose org-level
-// access; org-admins are not org_creators and the DB projection survives
-// the sweep). Returns the original cause when every layer denies.
+func canonicalApprovalPermission(permission string) (authz.Action, error) {
+	switch permission {
+	case authz.PermApprovalsManage:
+		return "approvals.policies.manage", nil
+	case authz.PermClustersRegister:
+		return "clusters.register", nil
+	default:
+		return "", fmt.Errorf("approvals: unsupported permission %q", permission)
+	}
+}
+
+// authorizeOrgFallback authorizes org access when the primary check fails:
+// platform org_creator first, then a fresh ModelV2 organization check.
+// Returns the original cause when every layer denies.
 func (h *Handler) authorizeOrgFallback(ctx context.Context, slug, permission string, cause error) (*types.Organization, *authn.Identity, error) {
 	if perr := h.authorizePlatform(ctx); perr != nil {
 		orgID := ""

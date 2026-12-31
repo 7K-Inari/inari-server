@@ -19,7 +19,13 @@ import (
 
 // NewSemanticHandler constructs the unregistered ModelV2 cluster adapter and
 // composes the IAM-owned native grant application.
-func NewSemanticHandler(svc *Service, tenants TenantResolver, az authz.SemanticAuthorizer, grants ClusterAccessApplication) (*Handler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantResolver, az authz.SemanticAuthorizer, grants ClusterAccessApplication, registrationOnly ...bool) (*Handler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("clusterregistry: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &Handler{semantic: true}, nil
+	}
 	if svc == nil || svc.db == nil || svc.store == nil || tenants == nil || az == nil || grants == nil {
 		return nil, errors.New("clusterregistry: semantic handler dependencies are required")
 	}
@@ -28,6 +34,13 @@ func NewSemanticHandler(svc *Service, tenants TenantResolver, az authz.SemanticA
 	clone.grantProposals = grants
 	access := &semanticClusterAccess{svc: &clone, tenants: tenants, authz: az, getCluster: clone.GetCluster}
 	return &Handler{svc: &clone, tenants: tenants, access: access, semantic: true, grants: grants}, nil
+}
+
+// WithCapabilitiesLister preserves the live discovery read seam while access
+// checks remain semantic. It is safe during offline route registration.
+func (h *Handler) WithCapabilitiesLister(caps CapabilitiesLister) *Handler {
+	h.caps = caps
+	return h
 }
 
 func encodeClusterCursor(cursor *ClusterCursor) (string, error) {

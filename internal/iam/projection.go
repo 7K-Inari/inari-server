@@ -275,6 +275,13 @@ func (p *Projector) load(ctx context.Context, orgID string) (ProjectionCompilati
 
 // ReconcileOrganization converges current state and records status only while fenced.
 func (p *Projector) ReconcileOrganization(ctx context.Context, orgID string) (ProjectionReport, error) {
+	if !isGlobalMaintenanceWriter(ctx) {
+		release, err := acquireGlobalMaintenanceSharedSession(ctx, p.database)
+		if err != nil {
+			return ProjectionReport{}, err
+		}
+		defer release()
+	}
 	lease, err := p.store.AcquireProjectionLock(ctx, orgID, p.options.Owner, p.options.LeaseTTL)
 	if err != nil {
 		return ProjectionReport{}, err

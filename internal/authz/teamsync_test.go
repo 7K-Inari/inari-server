@@ -48,12 +48,14 @@ type projectedCall struct {
 
 // fakeProjector records SyncTeamMembers calls and can fail per group path.
 type fakeProjector struct {
-	calls []projectedCall
-	errs  map[string]error
+	calls           []projectedCall
+	reconciliations int
+	errs            map[string]error
 }
 
 func (f *fakeProjector) SyncTeamMembers(ctx context.Context, ref TeamGroupRef, members []*types.User, reconciliation ...TeamMembershipReconciliation) error {
 	f.calls = append(f.calls, projectedCall{ref: ref, members: members})
+	f.reconciliations += len(reconciliation)
 	var err error
 	if len(reconciliation) == 1 && reconciliation[0].Apply != nil {
 		err = reconciliation[0].Apply(ctx)
@@ -65,6 +67,19 @@ func (f *fakeProjector) SyncTeamMembers(ctx context.Context, ref TeamGroupRef, m
 		return errors.Join(err, reconciliation[0].Compensate(ctx))
 	}
 	return err
+}
+
+func TestPureOrgTeamSyncNeverWritesOpenFGATuples(t *testing.T) {
+	projector := &fakeProjector{}
+	syncer := NewPureOrgTeamSync(
+		&pathUserLister{byPath: map[string][]*types.User{"tenant-acme/members": idUsers("u1")}},
+		&fakeTeamGroupLister{groups: []TeamGroupRef{{TeamID: "t1", GroupPath: "tenant-acme/members"}}}, projector)
+	if err := syncer.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce: %v", err)
+	}
+	if len(projector.calls) != 1 || projector.reconciliations != 0 {
+		t.Fatalf("pure membership projection calls=%d tuple reconciliations=%d, want 1/0", len(projector.calls), projector.reconciliations)
+	}
 }
 
 func TestOrgTeamSyncWritesNewMembers(t *testing.T) {

@@ -180,11 +180,12 @@ func TestAuthorizationRebuildAndReadinessComposition(t *testing.T) {
 	}
 	source := string(raw)
 	for _, want := range []string{
-		"authzrebuild.NewPostgresSourceFromDB(database)",
-		"authzrebuild.NewRebuilder(authzSource, fgaInvalidating)",
+		"iam.NewProjector(",
+		"iam.NewRebuilder(",
+		"iam.NewPostgresGlobalMaintenanceFence(database)",
 		"httpserver.NewInitialReconciliationGate()",
 		"httpserver.NewCompositeReadiness(database, fgaStore, initialGate, keycloakSecurityGate)",
-		"authz.NewOrgRoleSync(fgaInvalidating, projectionSource)",
+		"authz.NewPureOrgTeamSync(",
 		"runInitialAuthorization(",
 	} {
 		if !strings.Contains(source, want) {
@@ -203,12 +204,10 @@ func TestSensitiveAuthorizationComposition(t *testing.T) {
 	}
 	source := string(raw)
 	for _, want := range []string{
-		"authz.NewFreshCheckAuthorizer(authorizer, authz.NewAuthorizer(fgaStore)",
-		"authz.RelationTenantAdmin",
-		"authz.RelationOrgCreator",
-		"authz.RelationTenantIdentityManage",
-		"authz.RelationExtensionsManage",
-		"Authz:    freshAuthorizer",
+		"authz.NewSemanticAuthorizer(organizationStores, cacheBackend, cfg.CacheBackend, cfg.CachePEPTTL)",
+		"platformAuthorizer := authz.NewAuthorizer(fgaStore)",
+		"Semantic:         semanticAuthorizer",
+		"Authz:            platformAuthorizer",
 	} {
 		if !strings.Contains(source, want) {
 			t.Errorf("main composition missing %q", want)

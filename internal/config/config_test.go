@@ -20,6 +20,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.PlatformAdminGroup != "platform-admins" {
 		t.Errorf("PlatformAdminGroup = %q, want platform-admins", c.PlatformAdminGroup)
 	}
+	if c.PlatformCatalogCuratorGroup != "platform-catalog-curators" {
+		t.Errorf("PlatformCatalogCuratorGroup = %q, want platform-catalog-curators", c.PlatformCatalogCuratorGroup)
+	}
 	if c.PlatformGroupSyncInterval.Seconds() != 30 {
 		t.Errorf("PlatformGroupSyncInterval = %v, want 30s", c.PlatformGroupSyncInterval)
 	}

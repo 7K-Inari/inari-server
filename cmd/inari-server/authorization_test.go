@@ -9,19 +9,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/7K-Inari/inari-server/internal/authzrebuild"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/iam"
 )
 
 type retryingAuthorizationRebuilder struct {
 	calls atomic.Int32
 }
 
-func (r *retryingAuthorizationRebuilder) RebuildAndVerify(context.Context) (authzrebuild.Report, error) {
+func (r *retryingAuthorizationRebuilder) RebuildAndVerify(context.Context) (iam.RebuildReport, error) {
 	if r.calls.Add(1) == 1 {
-		return authzrebuild.Report{}, errors.New("OpenFGA unavailable")
+		return iam.RebuildReport{}, errors.New("OpenFGA unavailable")
 	}
-	return authzrebuild.Report{Verified: true}, nil
+	return iam.RebuildReport{Verified: true}, nil
 }
 
 func TestInitialAuthorizationSecurityFailurePreventsRebuildAndWriters(t *testing.T) {

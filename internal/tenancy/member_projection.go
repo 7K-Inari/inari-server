@@ -122,12 +122,16 @@ func (s *Service) assertTeamReactivationReady(ctx context.Context, q db.Querier,
 	if err != nil {
 		return err
 	}
+	handlerName := "authz-tuple-writer"
+	if s.pureIAMLifecycle {
+		handlerName = "iam-reprojection"
+	}
 	var pending bool
 	if err := q.QueryRow(ctx, `SELECT EXISTS(
 		SELECT 1 FROM outbox o
-		LEFT JOIN outbox_deliveries d ON d.outbox_event_id=o.id AND d.handler_name='authz-tuple-writer'
+		LEFT JOIN outbox_deliveries d ON d.outbox_event_id=o.id AND d.handler_name=$3
 		WHERE o.org_id=$1 AND o.event_type='team.deleted' AND o.payload->>'teamId'=$2
-		  AND COALESCE(d.status,'pending')<>'delivered')`, orgID, retiredTeamID).Scan(&pending); err != nil {
+		  AND COALESCE(d.status,'pending')<>'delivered')`, orgID, retiredTeamID, handlerName).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {

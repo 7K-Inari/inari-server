@@ -78,6 +78,9 @@ type Config struct {
 	// PlatformAdminGroup is the Keycloak realm group whose members receive
 	// platform:inari org_creator tuples (M1; path relative to realm root).
 	PlatformAdminGroup string
+	// PlatformCatalogCuratorGroup is the separately owned, freshly read group
+	// allowed to mutate platform-owned ResourcePolicies.
+	PlatformCatalogCuratorGroup string
 	// PlatformGroupSyncInterval is the platform group → tuple reconciliation
 	// period; it bounds the consistency window for grants/revocations.
 	PlatformGroupSyncInterval time.Duration
@@ -515,6 +518,7 @@ func LoadForComponent(component db.Component) (*Config, error) {
 		OpenFGAAPIURL:                      env("INARI_OPENFGA_API_URL", "http://localhost:8082"),
 		OpenFGAStoreName:                   env("INARI_OPENFGA_STORE_NAME", "inari"),
 		PlatformAdminGroup:                 env("INARI_PLATFORM_ADMIN_GROUP", "platform-admins"),
+		PlatformCatalogCuratorGroup:        env("INARI_PLATFORM_CATALOG_CURATOR_GROUP", "platform-catalog-curators"),
 		PlatformGroupSyncInterval:          durEnv("INARI_PLATFORM_GROUP_SYNC_INTERVAL", 30*time.Second),
 		OrgGroupSyncInterval:               durEnv("INARI_ORG_GROUP_SYNC_INTERVAL", 30*time.Second),
 		DeploymentProfile:                  env("INARI_DEPLOYMENT_PROFILE", "development"),

@@ -12,7 +12,13 @@ import (
 
 // NewSemanticHandler constructs the unregistered ModelV2 target HTTP adapter.
 // Legacy grant routes and raw authorization are deliberately absent.
-func NewSemanticHandler(svc *Service, tenants TenantResolver, az authz.SemanticAuthorizer) (*Handler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantResolver, az authz.SemanticAuthorizer, registrationOnly ...bool) (*Handler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("resourcetargets: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &Handler{semantic: true}, nil
+	}
 	if tenants == nil {
 		return nil, errors.New("resourcetargets: semantic tenant resolver is required")
 	}

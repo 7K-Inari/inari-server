@@ -22,7 +22,13 @@ type SemanticHandler struct {
 	authorizer authz.SemanticAuthorizer
 }
 
-func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("verification: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{}, nil
+	}
 	if svc == nil || svc.db == nil || svc.store == nil || svc.instances == nil || tenants == nil || authorizer == nil {
 		return nil, errors.New("verification: semantic handler dependencies are required")
 	}

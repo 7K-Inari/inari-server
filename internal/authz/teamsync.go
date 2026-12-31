@@ -79,6 +79,12 @@ func NewOrgTeamSync(store Store, users GroupUserLister, teams TeamGroupLister, p
 	return &OrgTeamSync{store: store, users: users, teams: teams, projection: projection}
 }
 
+// NewPureOrgTeamSync reconciles only Keycloak and PostgreSQL membership. The
+// IAM projector is the sole owner of the resulting OpenFGA membership tuples.
+func NewPureOrgTeamSync(users GroupUserLister, teams TeamGroupLister, projection TeamMemberProjector) *OrgTeamSync {
+	return &OrgTeamSync{users: users, teams: teams, projection: projection}
+}
+
 // SyncOnce reconciles every team group in both directions — FGA tuples and
 // DB projection rows: missing members get tuples + rows, tuples/rows for
 // principals no longer in the Keycloak group are deleted. A failing group
@@ -109,6 +115,9 @@ func (s *OrgTeamSync) reconcileTeamGroup(ctx context.Context, g TeamGroupRef) er
 	users, err := s.users.ListGroupMemberUsers(ctx, g.GroupPath)
 	if err != nil {
 		return err
+	}
+	if s.store == nil {
+		return s.projection.SyncTeamMembers(ctx, g, users)
 	}
 	desired := make([]Tuple, 0, len(users))
 	for _, user := range users {

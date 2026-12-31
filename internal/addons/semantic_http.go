@@ -24,7 +24,13 @@ type SemanticHandler struct {
 	repos      RepoGetter
 }
 
-func NewSemanticHandler(svc *Service, tenants TenantTeamResolver, authorizer authz.SemanticAuthorizer, catalog SemanticCatalog) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantTeamResolver, authorizer authz.SemanticAuthorizer, catalog SemanticCatalog, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("addons: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{}, nil
+	}
 	semantic, err := NewSemanticService(svc, authorizer, catalog)
 	if err != nil {
 		return nil, err

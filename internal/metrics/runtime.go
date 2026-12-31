@@ -186,7 +186,8 @@ var (
 )
 
 var registeredOutboxHandlers = map[string]struct{}{
-	"authz-tuple-writer": {}, "resource-target-authz": {}, "notifications": {},
+	// Legacy names remain only so immutable delivery history stays observable.
+	"authz-tuple-writer": {}, "resource-target-authz": {}, "iam-reprojection": {}, "notifications": {},
 	"orchestrator-resume": {}, "policy-distribute": {}, "tzf-resume": {},
 	"tenant-deletion-resume": {}, "fleet-resume": {}, "scaffold-resume": {},
 	"addons-fleet-reconcile": {}, "clusterdex-reconcile": {},

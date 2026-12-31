@@ -22,7 +22,13 @@ type SemanticHandler struct {
 	authorizer authz.SemanticAuthorizer
 }
 
-func NewSemanticHandler(database *db.DB, store *audit.Store, tenants TenantResolver, authorizer authz.SemanticAuthorizer) (*SemanticHandler, error) {
+func NewSemanticHandler(database *db.DB, store *audit.Store, tenants TenantResolver, authorizer authz.SemanticAuthorizer, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("auditapi: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{legacy: NewHandler(database, store, tenants, nil)}, nil
+	}
 	if tenants == nil || authorizer == nil {
 		return nil, errors.New("auditapi: semantic handler dependencies are required")
 	}

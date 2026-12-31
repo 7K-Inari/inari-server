@@ -9,8 +9,7 @@ import (
 func TestCanonicalOutboxHandlerRegistrations(t *testing.T) {
 	handlers := buildOutboxHandlers(outboxHandlerDeps{})
 	want := []string{
-		"authz-tuple-writer",
-		"resource-target-authz",
+		"iam-reprojection",
 		"notifications",
 		"orchestrator-resume",
 		"policy-distribute",

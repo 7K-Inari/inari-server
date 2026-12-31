@@ -15,10 +15,10 @@ import (
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/authzrebuild"
 	"github.com/7K-Inari/inari-server/internal/cache"
 	"github.com/7K-Inari/inari-server/internal/config"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/metrics"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 )
@@ -115,34 +115,57 @@ func runAuthorizationMaintenance(ctx context.Context, cfg *config.Config, databa
 	var fgaStore *authz.OpenFGAStore
 	var err error
 	if request.operation == "authz-verify" {
-		fgaStore, err = authz.OpenExistingOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+		fgaStore, err = authz.OpenExistingOpenFGAStoreV2(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
 	} else {
-		fgaStore, err = authz.NewOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+		if !request.confirmBackup || !request.confirmWritersStopped {
+			return fmt.Errorf("authz rebuild requires --confirm-backup and --confirm-writers-stopped")
+		}
+		fgaStore, err = authz.NewOpenFGAStoreV2(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
 	}
 	if err != nil {
 		return err
 	}
-	var store authz.TupleSnapshotStore = fgaStore
+	cacheConfig := cache.Config{Backend: "memory", MemoryMaxEntries: 100}
 	if request.operation == "authz-rebuild" {
-		if !request.confirmBackup || !request.confirmWritersStopped {
-			return fmt.Errorf("authz rebuild requires --confirm-backup and --confirm-writers-stopped")
-		}
-		cacheBackend, err := cache.New(cache.Config{Backend: cfg.CacheBackend, RedisURL: cfg.RedisURL, MemoryMaxEntries: cfg.CacheMemoryMaxEntries})
-		if err != nil {
-			return err
-		}
-		defer func() { _ = cacheBackend.Close(context.Background()) }()
-		store = authz.NewInvalidatingStore(fgaStore, cacheBackend, cfg.CacheBackend)
+		cacheConfig = cache.Config{Backend: cfg.CacheBackend, RedisURL: cfg.RedisURL, MemoryMaxEntries: cfg.CacheMemoryMaxEntries}
 	}
-	source := authzrebuild.NewSource(authzrebuild.NewPostgresSourceFromDB(database), idp, cfg.PlatformAdminGroup)
-	rebuilder := authzrebuild.NewRebuilder(source, store)
+	cacheBackend, err := cache.New(cacheConfig)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cacheBackend.Close(context.Background()) }()
+	fgaInvalidating := authz.NewInvalidatingStore(fgaStore, cacheBackend, cacheConfig.Backend)
+	writer, err := iam.NewScopedProjectionWriter(fgaInvalidating, database)
+	if err != nil {
+		return err
+	}
+	reader, err := iam.NewProjectionOpenFGAReader(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	if err != nil {
+		return err
+	}
+	compiler, err := iam.NewCompiler(iam.DefaultCompilerLimits())
+	if err != nil {
+		return err
+	}
+	projector, err := iam.NewProjector(database, compiler, writer, reader, iam.ProjectionOptions{Owner: "iam-maintenance"})
+	if err != nil {
+		return err
+	}
+	rebuilder, err := iam.NewRebuilder(projector, iam.RebuildOptions{})
+	if err != nil {
+		return err
+	}
 	started := time.Now()
-	var report authzrebuild.Report
+	var report iam.RebuildReport
 	if request.operation == "authz-verify" {
-		report, err = rebuilder.Verify(ctx)
+		report, err = rebuilder.VerifyAll(ctx)
 		metrics.ObserveAuthorizationRebuild(ctx, "verify", time.Since(started), err)
 	} else {
-		report, err = rebuilder.RebuildAndVerify(ctx)
+		fence, fenceErr := iam.NewPostgresGlobalMaintenanceFence(database)
+		if fenceErr != nil {
+			return fenceErr
+		}
+		report, err = rebuilder.RebuildAll(ctx, fence)
 		metrics.ObserveAuthorizationRebuild(ctx, "rebuild", time.Since(started), err)
 	}
 	if err != nil {

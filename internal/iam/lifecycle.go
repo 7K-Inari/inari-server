@@ -282,6 +282,9 @@ func bindingContainsUser(binding RoleBinding, userID string) bool {
 // DeactivateDirectUserBindingsAfterGuard deactivates active-head bindings in a
 // caller-owned transaction after AssertOrganizationMemberRemoval has passed.
 func (l *Lifecycle) DeactivateDirectUserBindingsAfterGuard(ctx context.Context, q db.Querier, orgID, userID, actor string) ([]string, ApplyResult, error) {
+	if err := lockGlobalMaintenanceShared(ctx, q); err != nil {
+		return nil, ApplyResult{}, err
+	}
 	rows, err := q.Query(ctx, `SELECT h.id,h.name FROM iam_role_bindings h
 		JOIN iam_role_binding_versions v ON v.org_id=h.org_id AND v.binding_id=h.id AND v.version=h.active_version
 		JOIN iam_role_binding_version_users u ON u.org_id=h.org_id AND u.binding_id=h.id AND u.binding_version=h.active_version
@@ -335,6 +338,9 @@ func (l *Lifecycle) RestoreDirectUserRoleBinding(ctx context.Context, orgID, nam
 	}
 	var result ApplyResult
 	err := l.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := lockGlobalMaintenanceShared(ctx, tx); err != nil {
+			return err
+		}
 		if err := lockActiveLifecycleOrganization(ctx, tx, orgID); err != nil {
 			return err
 		}

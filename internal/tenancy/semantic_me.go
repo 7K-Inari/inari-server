@@ -25,7 +25,13 @@ type SemanticEffectiveAccess interface {
 }
 
 // NewSemanticMeHandler constructs the unregistered EffectiveAccess-based /me adapter.
-func NewSemanticMeHandler(platform authz.Authorizer, tenants MeTenantResolver, effective SemanticEffectiveAccess) (*MeHandler, error) {
+func NewSemanticMeHandler(platform authz.Authorizer, tenants MeTenantResolver, effective SemanticEffectiveAccess, registrationOnly ...bool) (*MeHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("tenancy: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &MeHandler{}, nil
+	}
 	if platform == nil || tenants == nil || effective == nil {
 		return nil, errors.New("tenancy: semantic me handler dependencies are required")
 	}

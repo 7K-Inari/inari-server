@@ -83,7 +83,9 @@ func (h *ReprojectionHandler) EventTypes() []string {
 		types.EventResourceTargetCreated, types.EventResourceTargetUpdated, types.EventResourceTargetDeleted,
 		types.EventApprovalRequested,
 	}
-	events = append(events, h.documentEvents...)
+	if h != nil {
+		events = append(events, h.documentEvents...)
+	}
 	sort.Strings(events)
 	return compactProjectionStrings(events)
 }

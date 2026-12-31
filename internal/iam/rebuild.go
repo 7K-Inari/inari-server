@@ -92,6 +92,9 @@ func (r *Rebuilder) RebuildAll(ctx context.Context, fence GlobalMaintenanceFence
 	if err := validateGlobalMaintenance(ctx, maintenance); err != nil {
 		return RebuildReport{}, err
 	}
+	// Only the fenced rebuilder may bypass the shared projection-writer lock;
+	// ordinary callers cannot manufacture this package-private context marker.
+	ctx = withGlobalMaintenanceWriter(ctx)
 	organizations, err := r.listOrganizations(ctx)
 	if err != nil {
 		return RebuildReport{}, err

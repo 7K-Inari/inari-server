@@ -12,11 +12,21 @@ func TestKubectlProxyUsesFreshAuthorizationComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	if !strings.Contains(source, "Authz:       authz.NewAuthorizer(fgaStore)") {
-		t.Fatal("ProxyConfig.Authz is not composed from the direct OpenFGA authorizer")
+	for _, want := range []string{
+		"authz.NewOpenFGAStoreV2(",
+		"authz.NewOrganizationStoreResolver(fgaStore)",
+		"authz.NewDirectSemanticAuthorizer(organizationStores)",
+		"kubeproxy.NewSemanticChecker(",
+		"kubeproxy.NewSemanticProxyHandler(",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("semantic kubectl composition missing %q", want)
+		}
 	}
-	if strings.Contains(source, "NewCachedAuthorizer") {
-		t.Fatal("kubectl proxy must not use cached authorization decisions")
+	for _, forbidden := range []string{"NewCachedAuthorizer", "authz.NewOpenFGAStore(ctx", "Authz:       authz.NewAuthorizer(fgaStore)"} {
+		if strings.Contains(source, forbidden) {
+			t.Errorf("kubectl proxy retains legacy/cached authorization %q", forbidden)
+		}
 	}
 }
 

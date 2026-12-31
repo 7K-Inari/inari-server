@@ -5,13 +5,25 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/7K-Inari/inari-server/internal/authzrebuild"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/metrics"
 )
 
 type authorizationRebuilder interface {
-	RebuildAndVerify(context.Context) (authzrebuild.Report, error)
+	RebuildAndVerify(context.Context) (iam.RebuildReport, error)
+}
+
+type iamAuthorizationRecovery struct {
+	rebuilder *iam.Rebuilder
+	fence     iam.GlobalMaintenanceFence
+}
+
+func (r *iamAuthorizationRecovery) RebuildAndVerify(ctx context.Context) (iam.RebuildReport, error) {
+	if r == nil || r.rebuilder == nil || r.fence == nil {
+		return iam.RebuildReport{}, iam.ErrGlobalMaintenanceRequired
+	}
+	return r.rebuilder.RebuildAll(ctx, r.fence)
 }
 
 // runInitialAuthorization keeps the process alive but not ready until the full

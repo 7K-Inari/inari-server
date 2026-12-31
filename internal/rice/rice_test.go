@@ -9,6 +9,9 @@ func TestScoreValidationAndRounding(t *testing.T) {
 	if got := CalculateScore(1, 1, 1, 3); got != 0.003333 {
 		t.Errorf("rounded score = %f, want 0.003333", got)
 	}
+	if got := CalculateScore(1, 0.25, 1, 1.6); got != 0.001563 {
+		t.Errorf("exact half-up score = %f, want 0.001563", got)
+	}
 	for _, test := range []struct {
 		impact     float64
 		confidence int

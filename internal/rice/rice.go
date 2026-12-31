@@ -4,6 +4,8 @@ package rice
 import (
 	"fmt"
 	"math"
+	"math/big"
+	"strconv"
 )
 
 func ValidateScores(impact float64, confidence int, effort float64) error {
@@ -25,9 +27,30 @@ func ValidateScores(impact float64, confidence int, effort float64) error {
 }
 
 func CalculateScore(reach int64, impact float64, confidence int, effort float64) float64 {
-	if reach < 0 {
+	if reach < 0 || effort <= 0 {
 		return 0
 	}
-	raw := float64(reach) * impact * (float64(confidence) / 100) / effort
-	return math.Floor(raw*1_000_000+0.5) / 1_000_000
+	// Parse the user-facing decimal forms rather than their binary float bits.
+	// This preserves exact decimal half-up boundaries such as 0.0015625.
+	decimalRat := func(value float64) *big.Rat {
+		rat, ok := new(big.Rat).SetString(strconv.FormatFloat(value, 'f', -1, 64))
+		if !ok {
+			return new(big.Rat)
+		}
+		return rat
+	}
+	score := new(big.Rat).SetInt64(reach)
+	score.Mul(score, decimalRat(impact))
+	score.Mul(score, new(big.Rat).SetInt64(int64(confidence)))
+	denominator := new(big.Rat).Mul(decimalRat(effort), big.NewRat(100, 1))
+	score.Quo(score, denominator)
+
+	scaled := new(big.Rat).Mul(score, big.NewRat(1_000_000, 1))
+	quotient, remainder := new(big.Int), new(big.Int)
+	quotient.QuoRem(scaled.Num(), scaled.Denom(), remainder)
+	if new(big.Int).Lsh(remainder, 1).Cmp(scaled.Denom()) >= 0 {
+		quotient.Add(quotient, big.NewInt(1))
+	}
+	rounded, _ := new(big.Rat).SetFrac(quotient, big.NewInt(1_000_000)).Float64()
+	return rounded
 }

@@ -99,10 +99,8 @@ func TestHTTPTargetAdministrationAndEntitlementFilteredReads(t *testing.T) {
 		t.Fatalf("created target = %+v", created.Target)
 	}
 
-	code, body = targetRequest(t, srv, http.MethodPut,
-		"/api/v1/tenants/store/resource-targets/"+targetID+"/grants/"+teamID, "admin", `{"relation":"use"}`)
-	if code != http.StatusOK {
-		t.Fatalf("set grant = %d %s", code, body)
+	if err := svc.store.SetGrant(context.Background(), svc.db.Pool, &Grant{TargetID: targetID, TeamID: teamID, Relation: ActionUse}); err != nil {
+		t.Fatal(err)
 	}
 	az.allow("alice", targetID, "viewer")
 	az.allow("alice", targetID, "use")
@@ -121,10 +119,8 @@ func TestHTTPTargetAdministrationAndEntitlementFilteredReads(t *testing.T) {
 		t.Fatalf("stale revision = %d %s, want 409", code, body)
 	}
 
-	code, _ = targetRequest(t, srv, http.MethodDelete,
-		"/api/v1/tenants/store/resource-targets/"+targetID+"/grants/"+teamID, "admin", "")
-	if code != http.StatusOK {
-		t.Fatalf("revoke grant = %d", code)
+	if err := svc.store.DeleteGrant(context.Background(), svc.db.Pool, "org:store", targetID, teamID); err != nil {
+		t.Fatal(err)
 	}
 	// The fake FGA allow intentionally remains stale; the DB fence must hide
 	// the target immediately.

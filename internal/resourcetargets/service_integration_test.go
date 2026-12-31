@@ -154,7 +154,7 @@ func TestServiceDeploymentListResolveAndImmediateRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create deployment target: %v", err)
 	}
-	if _, err := svc.SetGrant(ctx, target.OrgID, target.ID, teamID, ActionUse, "user:admin"); err != nil {
+	if err := svc.store.SetGrant(ctx, svc.db.Pool, &Grant{TargetID: target.ID, TeamID: teamID, Relation: ActionUse}); err != nil {
 		t.Fatal(err)
 	}
 	az.allow("alice", target.ID, authz.RelationViewer)
@@ -189,7 +189,7 @@ func TestServiceDeploymentListResolveAndImmediateRevocation(t *testing.T) {
 	// Restore a stale cached FGA allow, then remove only the current DB grant.
 	// The narrowing fence must still deny immediately.
 	az.allow("alice", target.ID, authz.RelationUse)
-	if err := svc.RevokeGrant(ctx, target.OrgID, target.ID, teamID, "user:admin"); err != nil {
+	if err := svc.store.DeleteGrant(ctx, svc.db.Pool, target.OrgID, target.ID, teamID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Resolve(ctx, ResolveInput{OrgID: target.OrgID, Subject: "alice", TargetID: target.ID, Action: ActionUse}); !errors.Is(err, ErrTargetDenied) {
@@ -208,7 +208,7 @@ func TestServiceMonitoringAndDeploymentShareResolver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create Grafana target: %v", err)
 	}
-	if _, err := svc.SetGrant(ctx, target.OrgID, target.ID, teamID, ActionProvision, "user:admin"); err != nil {
+	if err := svc.store.SetGrant(ctx, svc.db.Pool, &Grant{TargetID: target.ID, TeamID: teamID, Relation: ActionProvision}); err != nil {
 		t.Fatal(err)
 	}
 	az.allow("alice", target.ID, authz.RelationViewer)
@@ -229,7 +229,7 @@ func TestServiceMonitoringAndDeploymentShareResolver(t *testing.T) {
 	}
 
 	// A stale provision check cannot survive a downgrade to view.
-	if _, err := svc.SetGrant(ctx, target.OrgID, target.ID, teamID, ActionView, "user:admin"); err != nil {
+	if err := svc.store.SetGrant(ctx, svc.db.Pool, &Grant{TargetID: target.ID, TeamID: teamID, Relation: ActionView}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Resolve(ctx, ResolveInput{OrgID: target.OrgID, Subject: "alice", TargetID: target.ID, Action: ActionProvision}); !errors.Is(err, ErrTargetDenied) {
@@ -263,7 +263,7 @@ func TestServiceMonitoringAcceptsKROInstanceEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create KRO-backed Grafana target: %v", err)
 	}
-	if _, err := svc.SetGrant(ctx, target.OrgID, target.ID, teamID, ActionProvision, "user:admin"); err != nil {
+	if err := svc.store.SetGrant(ctx, svc.db.Pool, &Grant{TargetID: target.ID, TeamID: teamID, Relation: ActionProvision}); err != nil {
 		t.Fatal(err)
 	}
 	az.allow("alice", target.ID, authz.RelationProvision)

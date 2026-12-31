@@ -157,10 +157,8 @@ func TestQAMonitoringHTTPEndToEnd(t *testing.T) {
 		t.Fatalf("registration returned an unresolved manager descriptor: %+v", created.Target)
 	}
 
-	code, raw = targetRequest(t, srv, http.MethodPut,
-		"/api/v1/tenants/store/resource-targets/"+targetID+"/grants/"+teamID, "admin", `{"relation":"provision"}`)
-	if code != http.StatusOK {
-		t.Fatalf("set provision grant = %d %s", code, raw)
+	if err := svc.store.SetGrant(context.Background(), svc.db.Pool, &Grant{TargetID: targetID, TeamID: teamID, Relation: ActionProvision}); err != nil {
+		t.Fatal(err)
 	}
 	az.allow("alice", targetID, "viewer")
 	az.allow("alice", targetID, "provision")
@@ -206,10 +204,8 @@ func TestQAMonitoringHTTPEndToEnd(t *testing.T) {
 		t.Fatalf("stale revision resolve = %v, want ErrStaleRevision", err)
 	}
 
-	code, raw = targetRequest(t, srv, http.MethodDelete,
-		"/api/v1/tenants/store/resource-targets/"+targetID+"/grants/"+teamID, "admin", "")
-	if code != http.StatusOK {
-		t.Fatalf("revoke provision grant = %d %s", code, raw)
+	if err := svc.store.DeleteGrant(context.Background(), svc.db.Pool, "org:store", targetID, teamID); err != nil {
+		t.Fatal(err)
 	}
 	// Keep the fake OpenFGA allow in place: the current-DB grant fence must
 	// independently reject the next submit after revocation.
@@ -341,7 +337,7 @@ func TestQAMutationResponsesContainComputedDescriptor(t *testing.T) {
 	if len(target.Grants) != 0 {
 		t.Errorf("create response grants = %+v, want none", target.Grants)
 	}
-	if _, err := svc.SetGrant(ctx, target.OrgID, target.ID, teamID, ActionUse, "user:admin"); err != nil {
+	if err := svc.store.SetGrant(ctx, svc.db.Pool, &Grant{TargetID: target.ID, TeamID: teamID, Relation: ActionUse}); err != nil {
 		t.Fatal(err)
 	}
 	name := "renamed"
@@ -396,7 +392,7 @@ func TestQAMutationDecorationUsesTransactionConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create with one database connection: %v", err)
 	}
-	if _, err := svc.SetGrant(ctx, target.OrgID, target.ID, teamID, ActionUse, "user:admin"); err != nil {
+	if err := svc.store.SetGrant(ctx, svc.db.Pool, &Grant{TargetID: target.ID, TeamID: teamID, Relation: ActionUse}); err != nil {
 		t.Fatal(err)
 	}
 	name := "still single connection"

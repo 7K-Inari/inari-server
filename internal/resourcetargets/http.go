@@ -55,14 +55,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{OperationID: "deleteResourceTarget", Method: http.MethodDelete,
 		Path: "/api/v1/tenants/{org}/resource-targets/{id}", Summary: "Delete a target overlay without deleting its resource",
 		Security: httpserver.SecurityRequirement()}, h.delete)
-	if !h.semantic {
-		huma.Register(api, huma.Operation{OperationID: "setResourceTargetGrant", Method: http.MethodPut,
-			Path: "/api/v1/tenants/{org}/resource-targets/{id}/grants/{teamId}", Summary: "Set a team's view, use, or provision grant",
-			Security: httpserver.SecurityRequirement()}, h.setGrant)
-		huma.Register(api, huma.Operation{OperationID: "revokeResourceTargetGrant", Method: http.MethodDelete,
-			Path: "/api/v1/tenants/{org}/resource-targets/{id}/grants/{teamId}", Summary: "Revoke a team's target grant",
-			Security: httpserver.SecurityRequirement()}, h.revokeGrant)
-	}
 }
 
 func (h *Handler) authorize(ctx context.Context, slug string, manage bool) (*types.Organization, *authn.Identity, error) {
@@ -269,54 +261,6 @@ func (h *Handler) delete(ctx context.Context, in *targetInput) (*deleteOutput, e
 		return nil, err
 	}
 	if err := h.svc.Delete(ctx, org.ID, in.ID, "user:"+id.Subject); err != nil {
-		return nil, h.targetError(err)
-	}
-	out := &deleteOutput{}
-	out.Body.Deleted = true
-	return out, nil
-}
-
-type grantInput struct {
-	Org    string `path:"org"`
-	ID     string `path:"id"`
-	TeamID string `path:"teamId"`
-	Body   struct {
-		Relation string `json:"relation" enum:"view,use,provision"`
-	}
-}
-
-type grantOutput struct {
-	Body struct {
-		Grant *Grant `json:"grant"`
-	}
-}
-
-func (h *Handler) setGrant(ctx context.Context, in *grantInput) (*grantOutput, error) {
-	org, id, err := h.authorize(ctx, in.Org, true)
-	if err != nil {
-		return nil, err
-	}
-	grant, err := h.svc.SetGrant(ctx, org.ID, in.ID, in.TeamID, Action(in.Body.Relation), "user:"+id.Subject)
-	if err != nil {
-		return nil, h.targetError(err)
-	}
-	out := &grantOutput{}
-	out.Body.Grant = grant
-	return out, nil
-}
-
-type revokeInput struct {
-	Org    string `path:"org"`
-	ID     string `path:"id"`
-	TeamID string `path:"teamId"`
-}
-
-func (h *Handler) revokeGrant(ctx context.Context, in *revokeInput) (*deleteOutput, error) {
-	org, id, err := h.authorize(ctx, in.Org, true)
-	if err != nil {
-		return nil, err
-	}
-	if err := h.svc.RevokeGrant(ctx, org.ID, in.ID, in.TeamID, "user:"+id.Subject); err != nil {
 		return nil, h.targetError(err)
 	}
 	out := &deleteOutput{}

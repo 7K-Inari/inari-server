@@ -41,5 +41,5 @@ func NewSemanticHandler(svc *Service, platform authz.Authorizer, az authz.Semant
 	access.candidates = func(ctx context.Context, userID, after string, limit int) (organizationCandidatePage, error) {
 		return semanticService.store.ListActiveOrganizationCandidates(ctx, semanticService.db.Pool, userID, after, limit)
 	}
-	return &Handler{svc: semanticService, authz: platform, access: access, legacyRoles: false}, nil
+	return &Handler{svc: semanticService, authz: platform, access: access}, nil
 }

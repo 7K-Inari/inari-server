@@ -1,7 +1,6 @@
-// HTTP handlers for the identity section (OIDC clients/scopes) and the
-// declarative RBAC mappings route (Settings design §3.1). All routes are
-// org-admin gated; client secrets are returned exactly once at create/rotate
-// and never persisted server-side.
+// HTTP handlers for OIDC clients and scopes. All routes are org-admin gated;
+// client secrets are returned exactly once at create/rotate and never
+// persisted server-side.
 package tenancy
 
 import (
@@ -11,7 +10,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/config"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -24,8 +22,8 @@ func (h *Handler) WithScopesCatalog(catalog []config.ServiceScopes) *Handler {
 	return h
 }
 
-// registerIdentityRoutes mounts the identity + RBAC mappings surface; called
-// from RegisterRoutes so the OpenAPI export stays in sync.
+// registerIdentityRoutes mounts the OIDC identity surface; called from
+// RegisterRoutes so the OpenAPI export stays in sync.
 func (h *Handler) registerIdentityRoutes(api huma.API) {
 	sec := httpserver.SecurityRequirement()
 
@@ -92,24 +90,6 @@ func (h *Handler) registerIdentityRoutes(api huma.API) {
 		Summary:     "Read-only catalog of per-service audiences/scopes (org admin only)",
 		Security:    sec,
 	}, h.listIdentityScopes)
-
-	if h.legacyRoles {
-		huma.Register(api, huma.Operation{
-			OperationID: "getRBACMatrix",
-			Method:      http.MethodGet,
-			Path:        "/api/v1/tenants/{org}/rbac",
-			Summary:     "RBAC matrix: tenant Keycloak groups × cluster roles with current mappings",
-			Security:    sec,
-		}, h.getRBACMatrix)
-
-		huma.Register(api, huma.Operation{
-			OperationID: "putRBACMappings",
-			Method:      http.MethodPut,
-			Path:        "/api/v1/tenants/{org}/rbac/mappings",
-			Summary:     "Declarative bulk set of team→role mappings, applied atomically (tenant.rbac.manage)",
-			Security:    sec,
-		}, h.putRBACMappings)
-	}
 }
 
 type listIdentityClientsOutput struct {
@@ -334,128 +314,6 @@ func (h *Handler) listIdentityScopes(ctx context.Context, in *orgPathInput) (*li
 	}
 	out := &listIdentityScopesOutput{}
 	out.Body.Scopes = h.scopes
-	return out, nil
-}
-
-type putRBACMappingsInput struct {
-	Org  string `path:"org"`
-	Body struct {
-		Mappings []types.TeamRoleMapping `json:"mappings" doc:"Declarative team→roleId set; applied atomically"`
-	}
-}
-
-type putRBACMappingsOutput struct {
-	Body struct {
-		Changes []types.TeamRoleChange `json:"changes"`
-	}
-}
-
-// RBAC matrix response shapes — pinned to the console's hand-written client
-// (inari-ui src/api/rbac.ts); change only together with that contract.
-type rbacGroup struct {
-	Path        string `json:"path"`
-	Team        string `json:"team"`
-	MemberCount int    `json:"memberCount"`
-}
-
-type rbacClusterRole struct {
-	Name        string `json:"name"`
-	Kind        string `json:"kind"` // operator | viewer
-	Description string `json:"description"`
-}
-
-type rbacMapping struct {
-	GroupPath   string `json:"groupPath"`
-	ClusterRole string `json:"clusterRole"`
-}
-
-type rbacMatrix struct {
-	Groups   []rbacGroup       `json:"groups"`
-	Roles    []rbacClusterRole `json:"roles"`
-	Mappings []rbacMapping     `json:"mappings"`
-}
-
-type getRBACMatrixInput struct {
-	Org string `path:"org"`
-}
-
-type getRBACMatrixOutput struct {
-	Body struct {
-		RBAC rbacMatrix `json:"rbac"`
-	}
-}
-
-func (h *Handler) getRBACMatrix(ctx context.Context, in *getRBACMatrixInput) (*getRBACMatrixOutput, error) {
-	org, _, err := h.access.Read(ctx, in.Org)
-	if err != nil {
-		return nil, err
-	}
-	orgRoles, err := h.svc.ListRoles(ctx, org.ID)
-	if err != nil {
-		return nil, err
-	}
-	// One ClusterRole per org role (ADR-0013): tenant-<slug>-<role.Name> —
-	// the names rbacmaterialize renders (contract pinned in render.go).
-	roles := make([]rbacClusterRole, 0, len(orgRoles))
-	kindByName := map[string]string{}
-	for _, r := range orgRoles {
-		kind := "viewer"
-		switch authz.EffectiveK8sTier(r.Permissions) {
-		case "admin", "operator", "editor":
-			kind = "operator"
-		}
-		name := "tenant-" + org.Slug + "-" + r.Name
-		roles = append(roles, rbacClusterRole{Name: name, Kind: kind, Description: r.DisplayName})
-		kindByName[r.Name] = name
-	}
-	teams, err := h.svc.ListTeams(ctx, org.ID)
-	if err != nil {
-		return nil, err
-	}
-	matrix := rbacMatrix{Roles: roles, Groups: []rbacGroup{}, Mappings: []rbacMapping{}}
-	for _, t := range teams {
-		count := 0
-		if ids, err := h.svc.GroupMemberCount(ctx, t.KeycloakGroupPath); err == nil {
-			count = ids
-		}
-		matrix.Groups = append(matrix.Groups, rbacGroup{Path: t.KeycloakGroupPath, Team: t.Name, MemberCount: count})
-		matrix.Mappings = append(matrix.Mappings, rbacMapping{GroupPath: t.KeycloakGroupPath, ClusterRole: kindByName[t.RoleName]})
-	}
-	out := &getRBACMatrixOutput{}
-	out.Body.RBAC = matrix
-	return out, nil
-}
-
-func (h *Handler) putRBACMappings(ctx context.Context, in *putRBACMappingsInput) (*putRBACMappingsOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRBACManage); err != nil {
-		return nil, err
-	}
-	seen := make(map[string]bool, len(in.Body.Mappings))
-	for _, m := range in.Body.Mappings {
-		if m.RoleID == "" {
-			return nil, huma.Error400BadRequest("roleId is required for team: " + m.Team)
-		}
-		if seen[m.Team] {
-			return nil, huma.Error400BadRequest("duplicate team in mappings: " + m.Team)
-		}
-		seen[m.Team] = true
-	}
-	id := identity(ctx)
-	changes, err := h.svc.SetRBACMappings(ctx, id.Subject, in.Org, in.Body.Mappings)
-	switch {
-	case errors.Is(err, ErrAdminGuardrail):
-		return nil, huma.Error409Conflict("at least one team must retain the tenant.admin permission")
-	case errors.Is(err, ErrRoleNotFound):
-		return nil, huma.Error400BadRequest("role not found")
-	case errors.Is(err, ErrTeamNotFound):
-		return nil, huma.Error404NotFound("team not found")
-	case errors.Is(err, ErrOrgNotFound):
-		return nil, huma.Error404NotFound("organization not found")
-	case err != nil:
-		return nil, err
-	}
-	out := &putRBACMappingsOutput{}
-	out.Body.Changes = changes
 	return out, nil
 }
 

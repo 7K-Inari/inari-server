@@ -34,18 +34,17 @@ type tenancyOrganizationAccess interface {
 
 // Handler exposes the tenancy REST surface.
 type Handler struct {
-	svc         *Service
-	authz       authz.Authorizer
-	access      tenancyOrganizationAccess
-	legacyRoles bool
-	scopes      []config.ServiceScopes
+	svc    *Service
+	authz  authz.Authorizer
+	access tenancyOrganizationAccess
+	scopes []config.ServiceScopes
 	// tenantProvisioningIdentities maps an allowed OAuth client ID (azp) to
 	// its exact Keycloak service-account subject.
 	tenantProvisioningIdentities map[string]string
 }
 
 func NewHandler(svc *Service, az authz.Authorizer) *Handler {
-	h := &Handler{svc: svc, authz: az, legacyRoles: true}
+	h := &Handler{svc: svc, authz: az}
 	h.access = &legacyTenancyAccess{svc: svc, authz: az}
 	return h
 }
@@ -198,9 +197,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.removeMember)
 
 	h.registerIdentityRoutes(api)
-	if h.legacyRoles {
-		h.registerRoleRoutes(api)
-	}
 	h.registerBrokerRoutes(api)
 }
 

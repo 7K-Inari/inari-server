@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -42,7 +43,7 @@ func TestReconcilerEventTypes(t *testing.T) {
 	for _, want := range []string{
 		types.EventClusterRegistered, types.EventClusterDeleted,
 		types.EventTeamCreated, types.EventTeamDeleted,
-		types.EventRBACMappingsUpdated, types.EventTenantCreated,
+		iam.EventClusterAccessGrantsChanged, types.EventTenantCreated,
 		"git.webhook.pr_merged",
 	} {
 		found := false
@@ -81,10 +82,10 @@ func TestReconcilerPassesDeletedClusterName(t *testing.T) {
 	}
 }
 
-func TestReconcilerTeamAndRBACEvents(t *testing.T) {
+func TestReconcilerTeamAndNativeAccessEvents(t *testing.T) {
 	spy := &spyRenderer{}
 	h := NewReconciler(spy, nil, nil)
-	for _, et := range []string{types.EventTeamCreated, types.EventTeamDeleted, types.EventRBACMappingsUpdated, types.EventTenantCreated} {
+	for _, et := range []string{types.EventTeamCreated, types.EventTeamDeleted, iam.EventClusterAccessGrantsChanged, types.EventTenantCreated} {
 		ev := outboxEvent(t, "org:1", et, map[string]any{"orgId": "org:1"})
 		if err := h.Handle(context.Background(), ev); err != nil {
 			t.Fatalf("%s: %v", et, err)

@@ -314,8 +314,12 @@ func (s *Store) insertAuditTx(ctx context.Context, tx pgx.Tx, proposal Proposal,
 }
 
 func getProposal(ctx context.Context, q db.Querier, ownerScope, orgID string, id uuid.UUID, forUpdate bool) (Proposal, error) {
+	if err := validateOwner(ownerScope, orgID); err != nil {
+		return Proposal{}, ErrNotFound
+	}
 	query := `SELECT id,owner_scope,COALESCE(org_id,''),title,description,status,current_revision,created_at,updated_at
-		FROM rice_proposals WHERE id=$1 AND ($2='' OR owner_scope=$2) AND ($3='' OR org_id=$3)`
+		FROM rice_proposals WHERE id=$1 AND owner_scope=$2
+		  AND ((owner_scope='organization' AND org_id=$3) OR (owner_scope='instance' AND org_id IS NULL))`
 	if forUpdate {
 		query += " FOR UPDATE"
 	}

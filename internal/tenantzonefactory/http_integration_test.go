@@ -22,6 +22,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
+	testutilSemantic "github.com/7K-Inari/inari-server/internal/testutil/semantic"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -129,7 +130,7 @@ func newITFixture(t *testing.T, approvalRequired bool) *itFixture {
 		t.Fatal(err)
 	}
 	auditStore := audit.NewStore()
-	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, itItems{}), testutil.StaticSemanticAuthorizer{Allow: true})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, itItems{}), testutilSemantic.StaticSemanticAuthorizer{Allow: true})
 	if err != nil {
 		t.Fatal(err)
 	}

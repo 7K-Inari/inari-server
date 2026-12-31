@@ -23,6 +23,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
+	testutilSemantic "github.com/7K-Inari/inari-server/internal/testutil/semantic"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -83,7 +84,7 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutilSemantic.StaticSemanticAuthorizer{Allow: true})
 	if err != nil {
 		t.Fatal(err)
 	}

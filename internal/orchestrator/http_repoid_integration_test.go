@@ -24,8 +24,8 @@ import (
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
-	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
+	testutilSemantic "github.com/7K-Inari/inari-server/internal/testutil/semantic"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -85,7 +85,7 @@ func itServerWithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitprovi
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutilSemantic.StaticSemanticAuthorizer{Allow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func itServerM3WithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitpro
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutilSemantic.StaticSemanticAuthorizer{Allow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ func itServerEnforcement(t *testing.T) (*httptest.Server, *db.DB, *gitprovider.F
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutilSemantic.StaticSemanticAuthorizer{Allow: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
-	"github.com/7K-Inari/inari-server/internal/testutil"
+	testutilSemantic "github.com/7K-Inari/inari-server/internal/testutil/semantic"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -61,7 +61,7 @@ func TestGitConfigUserTemplateFallback(t *testing.T) {
 	az := &recordingAuthorizer{}
 	auditStore := audit.NewStore()
 	catalogSvc := catalog.NewService(database, catalog.NewStore(), nil, auditStore, nil)
-	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutilSemantic.StaticSemanticAuthorizer{Allow: true})
 	if err != nil {
 		t.Fatal(err)
 	}

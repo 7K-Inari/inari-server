@@ -77,13 +77,13 @@ replacement = "[Filtered]"
 include-method = "DELETE"
 enabled = false
 
-# Protect persona assignments and team/role state. OpenAPI paths are
+# Protect persona assignments and team/IAM state. OpenAPI paths are
 # templated, so these method+path filters necessarily apply to every org;
 # reads remain enabled. The run-owned path.org guard protects everything else.
 [[operations]]
 # One name regex is intentional: separate include-method + include-path keys
 # are OR'ed by Schemathesis and would disable every write operation globally.
-include-name-regex = "^(POST|PUT|PATCH) /api/v1/tenants/\\{org\\}/(members|roles|rbac|teams)(/|$)"
+include-name-regex = "^(POST|PUT|PATCH) /api/v1/tenants/\\{org\\}/(members|iam|teams)(/|$)"
 enabled = false
 
 # A global side effect, not a resource write scoped to the fuzz tenant.

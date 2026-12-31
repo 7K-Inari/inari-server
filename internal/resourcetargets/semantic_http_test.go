@@ -66,8 +66,8 @@ func TestSemanticTargetRouteInventoryOmitsLegacyGrants(t *testing.T) {
 			grantRoutes++
 		}
 	}
-	if grantRoutes != 1 {
-		t.Errorf("V1 grant path count = %d, want the shared set/revoke path", grantRoutes)
+	if grantRoutes != 0 {
+		t.Errorf("retired grant path count = %d, want zero", grantRoutes)
 	}
 }
 

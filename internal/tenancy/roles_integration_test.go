@@ -4,21 +4,13 @@ package tenancy_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
-	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -445,96 +437,4 @@ func TestHasPermissionAndRoleNames(t *testing.T) {
 	}
 }
 
-// TestRoleHTTPRoutes exercises the roles REST surface end-to-end: CRUD,
-// the permission catalog, and the 409 mappings (builtin, in-use,
-// guardrail).
-func TestRoleHTTPRoutes(t *testing.T) {
-	database := setupDB(t)
-	ctx := context.Background()
-	idp := newFakeIdP()
-	idp.users["user-1"] = true
-	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
-	if _, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme"); err != nil {
-		t.Fatal(err)
-	}
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)),
-		fixedValidator{id: &authn.Identity{Subject: "user-1", Organizations: []string{"acme"}}}, readyOK{})
-	tenancy.NewHandler(svc, allowAdmin{}).RegisterRoutes(api)
-	srv := httptest.NewServer(router)
-	t.Cleanup(srv.Close)
-
-	req := func(method, path, body string) (int, map[string]any) {
-		t.Helper()
-		var rdr *strings.Reader
-		rdr = strings.NewReader(body)
-		r, err := http.NewRequest(method, srv.URL+path, rdr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.Header.Set("Authorization", "Bearer good")
-		r.Header.Set("Content-Type", "application/json")
-		resp, err := srv.Client().Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		var out map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		return resp.StatusCode, out
-	}
-
-	// Catalog is served.
-	code, body := req(http.MethodGet, "/api/v1/tenants/acme/permissions/catalog", "")
-	if code != http.StatusOK {
-		t.Fatalf("catalog: %d %v", code, body)
-	}
-	if perms, _ := body["permissions"].([]any); len(perms) != len(authz.PermissionCatalog()) {
-		t.Errorf("catalog entries = %d, want %d", len(perms), len(authz.PermissionCatalog()))
-	}
-
-	// Built-ins are listed; create + get a custom role.
-	code, body = req(http.MethodGet, "/api/v1/tenants/acme/roles", "")
-	if code != http.StatusOK || len(body["roles"].([]any)) != 4 {
-		t.Fatalf("list roles: %d %v", code, body)
-	}
-	code, body = req(http.MethodPost, "/api/v1/tenants/acme/roles",
-		`{"name":"deployer","permissions":["deployments.create","tenant.read"]}`)
-	if code != http.StatusOK && code != http.StatusCreated {
-		t.Fatalf("create role: %d %v", code, body)
-	}
-	code, body = req(http.MethodGet, "/api/v1/tenants/acme/roles/deployer", "")
-	if code != http.StatusOK {
-		t.Fatalf("get role: %d %v", code, body)
-	}
-
-	// 409s: builtin rename, builtin delete, guardrail-violating PATCH.
-	code, _ = req(http.MethodPatch, "/api/v1/tenants/acme/roles/admin", `{"name":"root"}`)
-	if code != http.StatusConflict {
-		t.Errorf("builtin rename: %d, want 409", code)
-	}
-	code, _ = req(http.MethodDelete, "/api/v1/tenants/acme/roles/admin", "")
-	if code != http.StatusConflict {
-		t.Errorf("builtin delete: %d, want 409", code)
-	}
-	code, _ = req(http.MethodPatch, "/api/v1/tenants/acme/roles/admin", `{"permissions":["tenant.read"]}`)
-	if code != http.StatusConflict {
-		t.Errorf("guardrail PATCH: %d, want 409", code)
-	}
-	// Unknown role: 404; unknown permission slug: 400.
-	code, _ = req(http.MethodGet, "/api/v1/tenants/acme/roles/ghost", "")
-	if code != http.StatusNotFound {
-		t.Errorf("ghost role: %d, want 404", code)
-	}
-	code, _ = req(http.MethodPost, "/api/v1/tenants/acme/roles", `{"name":"x","permissions":["bogus.slug"]}`)
-	if code != http.StatusBadRequest {
-		t.Errorf("unknown permission: %d, want 400", code)
-	}
-
-	// Delete the custom role.
-	code, _ = req(http.MethodDelete, "/api/v1/tenants/acme/roles/deployer", "")
-	if code != http.StatusOK && code != http.StatusNoContent {
-		t.Errorf("delete custom role: %d", code)
-	}
-}
-
-func ptr[T any](v T) *T { return &v }
+func ptr(value string) *string { return &value }

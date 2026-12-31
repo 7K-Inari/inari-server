@@ -71,7 +71,7 @@ func TestApprovalGatedRunResumesOnApproval(t *testing.T) {
 	ap, resume := approvalEnv(t, f)
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: gitprovider.NewFake(), GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(), Gate: ap,
 	})
 	// The sync maps requiresApproval → the item's platform-admin policy.
@@ -176,7 +176,7 @@ func TestApprovalGatedRunRejected(t *testing.T) {
 	ap, resume := approvalEnv(t, f)
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: gitprovider.NewFake(), GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(), Gate: ap,
 	})
 	if _, err := f.db.Pool.Exec(ctx,
@@ -219,7 +219,7 @@ func TestUngatedTemplateSkipsApproval(t *testing.T) {
 	ap, _ := approvalEnv(t, f)
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: gitprovider.NewFake(), GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(), Gate: ap,
 	})
 	run, _, _, err := f.svc.CreateRun(ctx, "dev-1", "org:acme", "template:go-service", "", "", json.RawMessage(`{"name":"payments-api"}`))

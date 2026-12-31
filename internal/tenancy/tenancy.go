@@ -1052,23 +1052,6 @@ func (s *Service) CreatePureTeam(ctx context.Context, actor, slug, name string) 
 	return s.CreateTeam(ctx, actor, slug, name, authz.BuiltinRoleViewer)
 }
 
-// EnsureTeam returns the named team, creating it (Keycloak group + DB row
-// + audit/outbox) bound to the named org role when missing — the scaffold
-// binding-rbac seam (M8.W4, plan §6): component maintainer teams follow
-// the same KC group → DB role → outbox → OpenFGA tuple model as every
-// other team.
-func (s *Service) EnsureTeam(ctx context.Context, actor, slug, name, roleName string) (*types.Team, error) {
-	org, err := s.store.GetOrganizationBySlug(ctx, s.db.Pool, slug)
-	if err != nil {
-		return nil, err
-	}
-	role, err := s.store.GetRoleByName(ctx, s.db.Pool, org.ID, roleName)
-	if err != nil {
-		return nil, err
-	}
-	return s.ensureTeam(ctx, actor, org, name, role)
-}
-
 // ensureTeam returns the team with the given name, creating it (with audit
 // + outbox) when missing. Used to lazily materialize role anchor teams such
 // as org-admins.

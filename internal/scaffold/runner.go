@@ -106,6 +106,7 @@ type ExecEnv struct {
 	GitOrg      string // git organization/owner receiving scaffolded repos
 	Upsert      CatalogUpserter
 	RBAC        RBACBinder
+	Access      ClusterAccessGranter
 	Registrar   AppRegistrar
 	Templates   TemplateSource
 	Catalog     TemplateCatalog

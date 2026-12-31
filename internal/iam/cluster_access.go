@@ -84,6 +84,56 @@ func (a *ClusterAccessApplication) ListClusterAccessGrants(ctx context.Context, 
 	return out, nil
 }
 
+// ProposeClusterAccessGrant creates one reviewable native grant. An active
+// grant for the same exact org/cluster/team is returned unchanged when its
+// profile matches, making crash retries free of duplicate audit/outbox events.
+// A conflicting active profile fails rather than silently changing access.
+func (a *ClusterAccessApplication) ProposeClusterAccessGrant(ctx context.Context, orgID, clusterID, team string, profile ClusterAccessProfile, actor string) (ClusterAccessGrant, error) {
+	if !validClusterAccessProfile(profile) {
+		return ClusterAccessGrant{}, &ValidationError{Field: "profile", Code: "invalid_profile", Message: "unknown ClusterAccessGrant profile"}
+	}
+	var result ClusterAccessGrant
+	err := a.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := lockGlobalMaintenanceShared(ctx, tx); err != nil {
+			return err
+		}
+		if err := lockActiveLifecycleOrganization(ctx, tx, orgID); err != nil {
+			return err
+		}
+		var teamID string
+		err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE org_id=$1 AND name=$2 AND deleted_at IS NULL`, orgID, team).Scan(&teamID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: team %s", ErrInactiveSubject, team)
+		}
+		if err != nil {
+			return err
+		}
+		var existingID string
+		err = tx.QueryRow(ctx, `SELECT id FROM cluster_access_grants
+			WHERE org_id=$1 AND cluster_id=$2 AND team_id=$3 AND state<>'deactivated'`, orgID, clusterID, teamID).Scan(&existingID)
+		if err == nil {
+			existing, err := getGrantForUpdate(ctx, tx, orgID, existingID)
+			if err != nil {
+				return err
+			}
+			if existing.Profile != profile {
+				return fmt.Errorf("%w: active grant already exists for team %s", ErrConflict, team)
+			}
+			result = existing
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		result, err = createClusterAccessGrant(ctx, tx, orgID, clusterID, team, profile, actor)
+		if err != nil {
+			return mapWriteError(err)
+		}
+		return a.recordGrantMutation(ctx, tx, "cluster_access_grant.proposed", result, actor)
+	})
+	return result, err
+}
+
 func (a *ClusterAccessApplication) AdjustClusterAccessGrant(ctx context.Context, orgID, id string, profile ClusterAccessProfile, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
 	var result ClusterAccessGrant
 	err := a.database.WithTx(ctx, func(tx pgx.Tx) error {

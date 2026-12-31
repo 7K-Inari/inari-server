@@ -27,6 +27,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/catalog"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -106,14 +107,17 @@ type GitProvider interface {
 // (CatalogUpserter is declared in template_source.go — the template sync
 // and the run engine share it.)
 
-// RBACBinder ensures the component's maintainers team (Keycloak group +
-// DB role row + audit/outbox) and joins the run creator — the established
-// KC group → DB role → outbox → OpenFGA tuple model (tenancy.Service
-// subset; plan §6). Never direct Keycloak role assignments. roleName is an
-// org role name (ADR-0013; built-ins admin/operator/editor/viewer).
+// RBACBinder ensures the component's maintainers team and joins the run
+// creator without selecting a legacy org role (tenancy.Service subset).
 type RBACBinder interface {
-	EnsureTeam(ctx context.Context, actor, slug, name, roleName string) (*types.Team, error)
+	EnsurePureTeam(ctx context.Context, actor, slug, name string) (*types.Team, error)
 	AddMember(ctx context.Context, actor, slug, teamName, userID string) error
+}
+
+// ClusterAccessGranter proposes reviewable access for the exact target cluster.
+// Implementations must make retries idempotent and must not self-confirm grants.
+type ClusterAccessGranter interface {
+	ProposeClusterAccessGrant(ctx context.Context, orgID, clusterID, team string, profile iam.ClusterAccessProfile, actor string) (iam.ClusterAccessGrant, error)
 }
 
 // AppRegistrar enqueues agent commands (agentgateway.Queue subset) — the

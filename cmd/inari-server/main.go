@@ -983,6 +983,7 @@ func run() error {
 			GitOrg:      cfg.ScaffoldGitOrg,
 			Upsert:      catalogSvc,
 			RBAC:        svc,
+			Access:      clusterAccessSvc,
 			Registrar:   gateway.Queue(),
 			Templates:   templateSource,
 			Catalog:     catalogSvc,

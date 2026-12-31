@@ -74,7 +74,7 @@ func TestReconcileGitopsRepoRun(t *testing.T) {
 	}
 
 	f.svc.WithExecEnv(&ExecEnv{
-		Git: git, GitOrg: "acme-platform", Registrar: reg, RBAC: rbac,
+		Git: git, GitOrg: "acme-platform", Registrar: reg, RBAC: rbac, Access: rbac,
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 		GitRepos: gitReposSvc, RootApp: gitReposSvc, Teams: tenancySvc,
 	})

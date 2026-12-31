@@ -121,7 +121,7 @@ func TestCanonicalFullRunContract(t *testing.T) {
 	up := &fakeUpserter{}
 	rbac := &fakeRBACBinder{}
 	f.svc.WithExecEnv(&ExecEnv{
-		Git: git, GitOrg: "acme-platform", Registrar: reg, Upsert: up, RBAC: rbac,
+		Git: git, GitOrg: "acme-platform", Registrar: reg, Upsert: up, RBAC: rbac, Access: rbac,
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 

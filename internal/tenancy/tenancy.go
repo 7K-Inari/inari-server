@@ -334,8 +334,8 @@ func (s *Store) UpsertUser(ctx context.Context, q db.Querier, u *types.User) err
 // AddMembership inserts a membership row, reporting whether a row was
 // actually inserted (false on conflict). Callers use the flag to emit
 // outbox events exactly once even under concurrent adds.
-// membershipEventPayload is the pure membership contract shared with the
-// existing V1 tuple writer. Legacy RoleID remains only in the old shared type.
+// membershipEventPayload is the pure membership contract consumed by the
+// ModelV2 projector. Legacy RoleID remains only in the old shared type.
 type membershipEventPayload struct {
 	OrgID  string `json:"orgId"`
 	TeamID string `json:"teamId"`

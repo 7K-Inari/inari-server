@@ -1,6 +1,8 @@
-// Package authz defines the Authorizer interface (fine PEP) plus the OpenFGA
-// implementation and the outbox-driven tuple writer. The gateway does coarse
-// PEP (internal/authn); module routes call Check/ListObjects via Authorizer.
+// Package authz defines the Authorizer interface (fine PEP) plus the pinned
+// OpenFGA implementation and the separate platform/org-creator exception.
+// Resource IAM relationships are owned exclusively by internal/iam's ModelV2
+// projector. The gateway does coarse PEP (internal/authn); module routes call
+// Check/ListObjects via Authorizer.
 package authz
 
 import (
@@ -255,10 +257,9 @@ func (s *OpenFGAStore) WriteTuples(ctx context.Context, tuples []Tuple) error {
 	if err == nil {
 		return nil
 	}
-	// Tuple sync must be idempotent: reconcilers (Keycloak group sync) and the
-	// outbox tuple writer race to the same tuples, and OpenFGA fails the whole
-	// batch when any tuple already exists. Fall back to per-tuple writes and
-	// treat "already exists" as success.
+	// Projection must be idempotent across retries and competing desired-state
+	// writes. OpenFGA fails the whole batch when any tuple already exists, so
+	// fall back to per-tuple writes and treat "already exists" as success.
 	if !isTupleExistsErr(err) {
 		return fmt.Errorf("authz: write tuples: %w", err)
 	}

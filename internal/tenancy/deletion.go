@@ -513,7 +513,7 @@ func (d *Deleter) stepRevokeClusters(ctx context.Context, del *types.TenantDelet
 				continue
 			}
 			// Emits the existing cluster.revoked outbox event so agents and
-			// the tuple writer reconcile.
+			// the ModelV2 projector reconcile.
 			if err := d.clusters.RevokeCluster(ctx, "system:tenant-deletion", c.ID); err != nil {
 				return fmt.Errorf("revoke cluster %s: %w", c.ID, err)
 			}
@@ -651,9 +651,8 @@ func (s *Service) abortDeletion(ctx context.Context, orgID, approvalID string) e
 
 // restoreOrg returns an org whose decommission was denied or cancelled to
 // active: status restored, tracking row removed, restore audited, and a
-// tenant.restored outbox event carrying the freeze-time snapshot so the
-// tuple writer re-seeds the FGA tuples swept at request time (without it
-// the org comes back active but every org-scoped FGA check keeps failing).
+// tenant.restored outbox event that triggers ModelV2 reprojection from the
+// restored desired state. The freeze-time payload remains immutable history.
 func (s *Service) restoreOrg(ctx context.Context, orgID, approvalID, action string) error {
 	del, err := s.store.GetTenantDeletion(ctx, s.db.Pool, orgID)
 	if errors.Is(err, ErrDeletionNotFound) {

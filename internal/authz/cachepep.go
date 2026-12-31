@@ -124,9 +124,9 @@ func checkResult(allowed bool, err error) string {
 
 // InvalidatingStore decorates a Store so every successful tuple write/delete
 // bumps the PEP cache generation, invalidating all cached Check results at
-// once. One hook covers every FGA write path (outbox TupleWriter,
-// PlatformGroupSync, OrgTeamSync, tenancy.Deleter) because they all take a
-// Store. A failed bump is fail-open: the write already succeeded, and TTL
+// once. One hook covers every FGA write path (the ModelV2 IAM projector and
+// the separate PlatformGroupSync exception) because they all take a Store.
+// A failed bump is fail-open: the write already succeeded, and TTL
 // bounds staleness until the cache recovers.
 type InvalidatingStore struct {
 	inner         Store

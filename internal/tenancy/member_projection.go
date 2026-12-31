@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,25 +30,15 @@ func (s *Store) ActiveTeamScope(ctx context.Context, q db.Querier, teamID string
 // source of truth for team membership; PostgreSQL stores derived current state.
 //
 // Single-writer discipline: this projection does not emit membership outbox or
-// audit events. OrgTeamSync converges the existing V1 OpenFGA membership tuples
-// itself, while invite/removal flows own their transactional events.
+// audit events. The ModelV2 IAM projector derives OpenFGA membership from the
+// resulting PostgreSQL state; invite/removal flows own their transactional events.
 //
 // Group absence never implies organization removal. Rejoining through this path
 // can reactivate organization_members, but it never reactivates RoleBindings.
-func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, members []*types.User, reconciliation ...authz.TeamMembershipReconciliation) error {
-	if len(reconciliation) > 1 {
-		return errors.New("tenancy: multiple membership reconciliations supplied")
-	}
-	var apply, compensate func(context.Context) error
-	if len(reconciliation) == 1 {
-		if reconciliation[0].Apply == nil || reconciliation[0].Compensate == nil {
-			return errors.New("tenancy: incomplete membership reconciliation")
-		}
-		apply, compensate = reconciliation[0].Apply, reconciliation[0].Compensate
-	}
+func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, members []*types.User) error {
 	// Resolve only the lock scope from the stable ID, then take the same
-	// organization lock as invitation, removal, and retirement. The lock covers
-	// V1 Apply, a second active-state validation, and the pure DB projection.
+	// organization lock as invitation, removal, and retirement. Active-state
+	// validation and the pure DB projection share that lock.
 	orgID, _, err := s.store.ActiveTeamScope(ctx, s.db.Pool, ref.TeamID)
 	if err != nil {
 		return err
@@ -68,24 +57,8 @@ func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, m
 			}
 			return nil
 		}
-		fail := func(failure error) error {
-			if compensate == nil {
-				return failure
-			}
-			compensateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			return errors.Join(failure, compensate(compensateCtx))
-		}
 		if err := validateScope(); err != nil {
 			return err
-		}
-		if apply != nil {
-			if err := apply(ctx); err != nil {
-				return fail(err)
-			}
-		}
-		if err := validateScope(); err != nil {
-			return fail(err)
 		}
 		keep := make([]string, 0, len(members))
 		for _, u := range members {
@@ -93,25 +66,25 @@ func (s *Service) SyncTeamMembers(ctx context.Context, ref authz.TeamGroupRef, m
 				continue
 			}
 			if err := s.store.UpsertUser(ctx, tx, u); err != nil {
-				return fail(err)
+				return err
 			}
 			if _, err := s.store.UpsertOrganizationMember(ctx, tx, orgID, u.ID); err != nil {
-				return fail(err)
+				return err
 			}
 			if _, err := s.store.AddTeamMembership(ctx, tx, orgID, ref.TeamID, u.ID); err != nil {
-				return fail(err)
+				return err
 			}
 			keep = append(keep, u.ID)
 		}
 		if err := s.store.RemoveStaleTeamMemberships(ctx, tx, orgID, ref.TeamID, keep); err != nil {
-			return fail(err)
+			return err
 		}
 		return nil
 	})
 }
 
-// assertTeamReactivationReady requires every V1 retirement for this stable
-// team ID to have completed its OpenFGA retraction. Missing and terminal failed
+// assertTeamReactivationReady requires every retirement for this stable team
+// ID to have completed ModelV2 reprojection. Missing and terminal failed
 // deliveries both fail closed; an unprovisioned delivery is still pending.
 func (s *Service) assertTeamReactivationReady(ctx context.Context, q db.Querier, orgID, teamName string) error {
 	var retiredTeamID string
@@ -122,10 +95,7 @@ func (s *Service) assertTeamReactivationReady(ctx context.Context, q db.Querier,
 	if err != nil {
 		return err
 	}
-	handlerName := "authz-tuple-writer"
-	if s.pureIAMLifecycle {
-		handlerName = "iam-reprojection"
-	}
+	const handlerName = "iam-reprojection"
 	var pending bool
 	if err := q.QueryRow(ctx, `SELECT EXISTS(
 		SELECT 1 FROM outbox o

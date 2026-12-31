@@ -1967,8 +1967,15 @@ $$ LANGUAGE plpgsql;
 -- +goose StatementBegin
 CREATE FUNCTION protect_finalized_rice_proposal() RETURNS trigger AS $$
 BEGIN
-    IF OLD.status = 'finalized' THEN
+    IF OLD.status = 'finalized' AND (
+        TG_OP = 'UPDATE' OR OLD.org_id IS NULL OR EXISTS (
+            SELECT 1 FROM organizations WHERE id = OLD.org_id AND status NOT IN ('deleting','deleted')
+        )
+    ) THEN
         RAISE EXCEPTION 'finalized RICE proposals are immutable';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
     END IF;
     RETURN NEW;
 END;
@@ -1979,7 +1986,7 @@ CREATE TRIGGER rice_revisions_immutable BEFORE UPDATE OR DELETE ON rice_revision
     FOR EACH ROW EXECUTE FUNCTION reject_rice_mutation();
 CREATE TRIGGER rice_reach_snapshots_immutable BEFORE UPDATE OR DELETE ON rice_reach_snapshots
     FOR EACH ROW EXECUTE FUNCTION reject_rice_mutation();
-CREATE TRIGGER rice_proposals_finalized_immutable BEFORE UPDATE ON rice_proposals
+CREATE TRIGGER rice_proposals_finalized_immutable BEFORE UPDATE OR DELETE ON rice_proposals
     FOR EACH ROW EXECUTE FUNCTION protect_finalized_rice_proposal();
 
 CREATE TABLE audit_ingestions (

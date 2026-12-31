@@ -16,17 +16,6 @@ func observeReconciliation(ctx context.Context, metrics ReconciliationMetrics, s
 	}
 }
 
-func (s *OrgRoleSync) WithReconciliationMetrics(metrics ReconciliationMetrics) *OrgRoleSync {
-	s.metrics = metrics
-	return s
-}
-func (s *OrgRoleSync) syncOnceObserved(ctx context.Context) error {
-	started := time.Now()
-	err := s.SyncOnce(ctx)
-	observeReconciliation(ctx, s.metrics, "role", started, err)
-	return err
-}
-
 func (s *OrgTeamSync) WithReconciliationMetrics(metrics ReconciliationMetrics) *OrgTeamSync {
 	s.metrics = metrics
 	return s

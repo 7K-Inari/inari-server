@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/7K-Inari/inari-server/internal/adoption"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/config"
 )
@@ -24,6 +25,16 @@ func pruneOutboxHistory(ctx context.Context, worker outboxPruner, age time.Durat
 		}
 	}
 	return nil
+}
+
+type adoptionRetentionAdapter struct {
+	store           *adoption.Store
+	detailRetention time.Duration
+}
+
+func (a adoptionRetentionAdapter) PruneAdoptionRetention(ctx context.Context, now time.Time, batch int) (int, error) {
+	result, err := a.store.PruneRetentionPolicy(ctx, now, batch, a.detailRetention)
+	return result.Processed, err
 }
 
 func runOutboxRetention(ctx context.Context, worker outboxPruner, cfg *config.Config, log *slog.Logger) {

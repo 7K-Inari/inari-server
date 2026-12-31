@@ -1,6 +1,6 @@
 {
-  "version": "v2-sha256-c8581e6986a90e041e9e88da47a5a6a45fafbd8f348d4ca73726002e903e2027",
-  "sha256": "c8581e6986a90e041e9e88da47a5a6a45fafbd8f348d4ca73726002e903e2027",
+  "version": "v2-sha256-adb53bd56234ec81a6d19dfec532081a8e98608320db41f8ac3b89ac668d3351",
+  "sha256": "adb53bd56234ec81a6d19dfec532081a8e98608320db41f8ac3b89ac668d3351",
   "model": {
     "schema_version": "1.1",
     "type_definitions": [
@@ -2907,6 +2907,39 @@
                 }
               ]
             },
+            "allow_analytics_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_analytics_rice_draft": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "allow_analytics_rice_finalize": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
             "allow_approvals_policies_manage": {
               "directly_related_user_types": [
                 {
@@ -3656,6 +3689,39 @@
               ]
             },
             "deny_addons_addons_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_analytics_read": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_analytics_rice_draft": {
+              "directly_related_user_types": [
+                {
+                  "relation": "member",
+                  "type": "team"
+                },
+                {
+                  "type": "user"
+                }
+              ]
+            },
+            "deny_analytics_rice_finalize": {
               "directly_related_user_types": [
                 {
                   "relation": "member",
@@ -4446,6 +4512,15 @@
           "allow_addons_addons_read": {
             "this": {}
           },
+          "allow_analytics_read": {
+            "this": {}
+          },
+          "allow_analytics_rice_draft": {
+            "this": {}
+          },
+          "allow_analytics_rice_finalize": {
+            "this": {}
+          },
           "allow_approvals_policies_manage": {
             "this": {}
           },
@@ -4643,6 +4718,48 @@
           },
           "allow_zones_zones_read": {
             "this": {}
+          },
+          "analytics_read": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_analytics_read"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_analytics_read"
+                }
+              }
+            }
+          },
+          "analytics_rice_draft": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_analytics_rice_draft"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_analytics_rice_draft"
+                }
+              }
+            }
+          },
+          "analytics_rice_finalize": {
+            "difference": {
+              "base": {
+                "computedUserset": {
+                  "relation": "allow_analytics_rice_finalize"
+                }
+              },
+              "subtract": {
+                "computedUserset": {
+                  "relation": "deny_analytics_rice_finalize"
+                }
+              }
+            }
           },
           "approvals_policies_manage": {
             "difference": {
@@ -4973,6 +5090,15 @@
             "this": {}
           },
           "deny_addons_addons_read": {
+            "this": {}
+          },
+          "deny_analytics_read": {
+            "this": {}
+          },
+          "deny_analytics_rice_draft": {
+            "this": {}
+          },
+          "deny_analytics_rice_finalize": {
             "this": {}
           },
           "deny_approvals_policies_manage": {

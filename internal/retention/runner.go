@@ -95,6 +95,11 @@ type AuditRetention interface {
 	PruneAuditRetention(context.Context, *db.DB, time.Time, time.Time, int) (int, error)
 }
 
+// AdoptionRetention prunes the product-analytics projection without changing audit policy.
+type AdoptionRetention interface {
+	PruneAdoptionRetention(context.Context, time.Time, int) (int, error)
+}
+
 // KeycloakIntentRetention prunes only completed lifecycle intents.
 type KeycloakIntentRetention interface {
 	PruneCompletedIntents(context.Context, db.Querier, time.Time, int) (int, error)
@@ -108,6 +113,7 @@ type Dependencies struct {
 	Notifications NotificationRetention
 	Verification  VerificationRetention
 	Audit         AuditRetention
+	Adoption      AdoptionRetention
 	Intents       KeycloakIntentRetention
 }
 
@@ -122,6 +128,7 @@ type Result struct {
 	Notifications ClassResult
 	Verification  ClassResult
 	Audit         ClassResult
+	Adoption      ClassResult
 	Intents       ClassResult
 }
 
@@ -160,6 +167,11 @@ func (r *Runner) RunOnce(ctx context.Context) (Result, error) {
 	if r.cfg.Audit != nil {
 		result.Audit = r.runClass("audit", func(batch int) (int, error) {
 			return r.deps.Audit.PruneAuditRetention(ctx, r.deps.Database, now.Add(-r.cfg.Audit.HotRetention), now.Add(-r.cfg.Audit.ArchiveRetention), batch)
+		}, &errs)
+	}
+	if r.deps.Adoption != nil {
+		result.Adoption = r.runClass("adoption", func(batch int) (int, error) {
+			return r.deps.Adoption.PruneAdoptionRetention(ctx, now, batch)
 		}, &errs)
 	}
 	result.Intents = r.runClass("intents", func(batch int) (int, error) {

@@ -39,6 +39,8 @@ func TestRuntimeIntegrationDefaultsWithoutNATS(t *testing.T) {
 		"OutboxRetentionAge":        30 * 24 * time.Hour,
 		"OutboxRetentionInterval":   15 * time.Minute,
 		"AuthzInitialRetryInterval": 5 * time.Second,
+		"AdoptionRefreshInterval":   time.Minute,
+		"AdoptionDetailRetention":   35 * 24 * time.Hour,
 	}
 	value := reflect.ValueOf(*cfg)
 	for field, want := range durations {
@@ -56,6 +58,7 @@ func TestRuntimeIntegrationDefaultsWithoutNATS(t *testing.T) {
 		"OutboxReplayBatch":         100,
 		"OutboxRetentionBatch":      500,
 		"OutboxRetentionMaxBatches": 4,
+		"AdoptionBatch":             500,
 	}
 	for field, want := range ints {
 		got := value.FieldByName(field)

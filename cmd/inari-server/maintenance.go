@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/7K-Inari/inari-server/internal/adoption"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/cache"
@@ -30,6 +31,7 @@ type maintenanceRequest struct {
 	prune                 audit.RetentionPolicy
 	confirmBackup         bool
 	confirmWritersStopped bool
+	adoption              adoption.BackfillRequest
 }
 
 // runMaintenance handles an operator subcommand and never starts the serving runtime.
@@ -84,6 +86,13 @@ func runMaintenance(ctx context.Context, args []string, stdout io.Writer) (bool,
 		} else {
 			result, err = worker.Replay(ctx, request.replay)
 		}
+		if err != nil {
+			return true, err
+		}
+		return true, json.NewEncoder(stdout).Encode(result)
+	case "adoption-backfill", "adoption-verify":
+		store := adoption.NewStore(database)
+		result, err := store.Backfill(ctx, request.adoption)
 		if err != nil {
 			return true, err
 		}
@@ -188,7 +197,7 @@ func parseMaintenance(args []string, load configLoader) (maintenanceRequest, boo
 	if len(args) == 0 {
 		return request, false, nil
 	}
-	if args[0] != "outbox" && args[0] != "authz" {
+	if args[0] != "outbox" && args[0] != "authz" && args[0] != "adoption" {
 		return request, false, nil
 	}
 	if len(args) < 2 {
@@ -212,6 +221,10 @@ func parseMaintenance(args []string, load configLoader) (maintenanceRequest, boo
 		if err := parsePrune(&request, args[2:]); err != nil {
 			return request, true, err
 		}
+	case "adoption-backfill", "adoption-verify":
+		if err := parseAdoptionMaintenance(&request, args[2:]); err != nil {
+			return request, true, err
+		}
 	case "authz-rebuild", "authz-verify":
 		fs := flag.NewFlagSet(request.operation, flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -227,6 +240,36 @@ func parseMaintenance(args []string, load configLoader) (maintenanceRequest, boo
 		return request, true, fmt.Errorf("maintenance: unknown operation %q", request.operation)
 	}
 	return request, true, nil
+}
+
+func parseAdoptionMaintenance(request *maintenanceRequest, args []string) error {
+	fs := flag.NewFlagSet(request.operation, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var from, to string
+	fs.StringVar(&from, "from", "", "inclusive RFC3339 event-time lower bound")
+	fs.StringVar(&to, "to", "", "exclusive RFC3339 event-time upper bound")
+	fs.IntVar(&request.adoption.Batch, "batch", 100, "maximum source rows per transaction")
+	fs.IntVar(&request.adoption.MaxBatches, "max-batches", 4, "maximum batches in this bounded run")
+	fs.StringVar(&request.adoption.OrgID, "org", "", "optional stable organization ID")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || from == "" || to == "" {
+		return fmt.Errorf("maintenance: adoption requires --from and --to with no positional arguments")
+	}
+	var err error
+	request.adoption.From, err = time.Parse(time.RFC3339, from)
+	if err != nil {
+		return fmt.Errorf("maintenance: invalid adoption --from: %w", err)
+	}
+	request.adoption.To, err = time.Parse(time.RFC3339, to)
+	if err != nil {
+		return fmt.Errorf("maintenance: invalid adoption --to: %w", err)
+	}
+	request.adoption.From = request.adoption.From.UTC()
+	request.adoption.To = request.adoption.To.UTC()
+	if request.adoption.Batch < 1 || request.adoption.Batch > 500 || request.adoption.MaxBatches < 1 {
+		return fmt.Errorf("maintenance: adoption batch must be 1-500 and max-batches positive")
+	}
+	request.adoption.Verify = request.operation == "adoption-verify"
+	return nil
 }
 
 func parseReplay(request *maintenanceRequest, args []string, defaultLimit, maxLimit int) error {

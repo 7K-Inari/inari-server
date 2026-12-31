@@ -22,8 +22,8 @@ cd "$(dirname "$0")/.."
 # Critical shard is always required (migrations, leader lease, PostgreSQL outbox,
 # audit, authz, orchestrator, approvals, inventory store). Long tail balanced
 # by integration test file count.
-CRITICAL="internal/db internal/iam internal/leaderlease internal/audit internal/auditapi internal/planlimits internal/authz internal/orchestrator internal/approvals internal/inventory internal/deploymentplan cmd/inari-server test/load/agentfleet"
-CORE_SERVICES="internal/tenancy internal/scaffold internal/gitrepos internal/gitwebhook"
+CRITICAL="internal/db internal/iam internal/leaderlease internal/audit internal/auditapi internal/adoption internal/planlimits internal/authz internal/orchestrator internal/approvals internal/inventory internal/deploymentplan cmd/inari-server test/load/agentfleet"
+CORE_SERVICES="internal/tenancy internal/scaffold internal/gitrepos internal/gitwebhook internal/rice"
 MODULES_A="internal/policyservice internal/platformresources internal/extensionhost internal/agentgateway internal/kubeproxy internal/usergit internal/featureflags internal/resourcetargets internal/verification"
 MODULES_B="internal/tenantzonefactory internal/secretstores internal/rbacmaterialize internal/notifications internal/fleetmanager internal/clusterregistry internal/cloudaccounts internal/catalog internal/cache internal/addons internal/clusterdex internal/capabilities"
 

@@ -14,8 +14,8 @@ func TestCanonicalActionRegistryValidAndDeterministic(t *testing.T) {
 	}
 	actions := registry.Actions()
 	resources := registry.Resources()
-	if len(actions) != 71 {
-		t.Fatalf("action count = %d, want the reviewed 71-action W1 baseline", len(actions))
+	if len(actions) != 74 {
+		t.Fatalf("action count = %d, want the reviewed 74-action baseline", len(actions))
 	}
 	if len(resources) != 19 {
 		t.Fatalf("resource count = %d, want 19", len(resources))

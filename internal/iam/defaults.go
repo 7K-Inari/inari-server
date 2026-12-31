@@ -116,6 +116,9 @@ func DefaultDefinitions(orgID string) (DefaultLibrary, error) {
 			statementGroup("addon", "addons.addons.read", "addons.addons.manage"),
 			statementGroup("cluster", "addons.addons.adopt")),
 		builder.policy("verification-admin", statementGroup("organization", "verification.suites.read", "verification.suites.manage")),
+		builder.policy("analytics-read", statementGroup("organization", "analytics.read")),
+		builder.policy("rice-draft", statementGroup("organization", "analytics.rice.draft")),
+		builder.policy("rice-finalize", statementGroup("organization", "analytics.rice.finalize")),
 	}
 	policyNames := make([]string, 0, len(policies))
 	for _, policy := range policies {
@@ -123,6 +126,7 @@ func DefaultDefinitions(orgID string) (DefaultLibrary, error) {
 	}
 	operatorRefs := []string{
 		"organization-read", "iam-read", "catalog-read", "catalog-admin", "template-read", "template-consume", "template-admin",
+		"analytics-read", "rice-draft",
 		"cluster-read", "cluster-operate", "cluster-kubectl", "cluster-access-admin", "resource-instance-read", "resource-instance-deploy",
 		"resource-target-read", "resource-target-use", "resource-target-admin", "cloud-account-admin", "fleet-admin", "extension-use", "extension-admin", "approvals-admin",
 	}

@@ -15,12 +15,13 @@ import (
 )
 
 type BackfillRequest struct {
-	From       time.Time
-	To         time.Time
-	Batch      int
-	MaxBatches int
-	OrgID      string
-	Verify     bool
+	From                 time.Time
+	To                   time.Time
+	Batch                int
+	MaxBatches           int
+	OrgID                string
+	Verify               bool
+	UseIncrementalCursor bool
 }
 
 type BackfillResult struct {
@@ -36,6 +37,13 @@ func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (Backfill
 		return BackfillResult{}, err
 	}
 	result := BackfillResult{}
+	quiesced, err := s.backfillWritersQuiesced(ctx, request.To)
+	if err != nil {
+		return result, err
+	}
+	if !quiesced {
+		return result, nil
+	}
 	complete := true
 	for _, source := range []string{"audit_hot", "audit_archive"} {
 		done, err := s.backfillAuditSource(ctx, request, source, &result)
@@ -84,6 +92,20 @@ func normalizeBackfillRequest(request BackfillRequest) (BackfillRequest, error) 
 		return request, fmt.Errorf("adoption: backfill max-batches must be positive")
 	}
 	return request, nil
+}
+
+// backfillWritersQuiesced prevents an event-time cursor from passing an older
+// uncommitted transaction. A writer starting after this check has a timestamp
+// beyond the requested upper bound and is therefore excluded from the scans.
+func (s *Store) backfillWritersQuiesced(ctx context.Context, to time.Time) (bool, error) {
+	var quiesced bool
+	if err := s.database.Pool.QueryRow(ctx, `SELECT NOT EXISTS(
+		SELECT 1 FROM pg_stat_activity
+		WHERE datname=current_database() AND pid<>pg_backend_pid()
+		  AND xact_start IS NOT NULL AND xact_start < $1)`, to).Scan(&quiesced); err != nil {
+		return false, fmt.Errorf("adoption: inspect active source writers: %w", err)
+	}
+	return quiesced, nil
 }
 
 type auditSourceRow struct {
@@ -163,7 +185,7 @@ func (s *Store) backfillAuditSource(ctx context.Context, request BackfillRequest
 				}
 			}
 			last := batch[len(batch)-1]
-			if request.OrgID == "" && !request.Verify {
+			if request.OrgID == "" && !request.Verify && request.UseIncrementalCursor {
 				if _, err := tx.Exec(ctx, `INSERT INTO adoption_ingest_cursors
 					(source_name,cursor_time,cursor_id,rule_version,updated_at) VALUES ($1,$2,$3,$4,now())
 					ON CONFLICT (source_name) DO UPDATE SET cursor_time=EXCLUDED.cursor_time,cursor_id=EXCLUDED.cursor_id,
@@ -209,7 +231,7 @@ func processBackfillFact(ctx context.Context, tx pgx.Tx, fact Fact, verify bool)
 }
 
 func (s *Store) auditCursor(ctx context.Context, request BackfillRequest, source string) (bool, time.Time, uuid.UUID, error) {
-	if request.OrgID != "" || request.Verify {
+	if request.OrgID != "" || request.Verify || !request.UseIncrementalCursor {
 		return false, request.From, uuid.Nil, nil
 	}
 	var cursorTime *time.Time
@@ -290,7 +312,7 @@ func (s *Store) backfillOutbox(ctx context.Context, request BackfillRequest, res
 				}
 			}
 			last := batch[len(batch)-1]
-			if request.OrgID == "" && !request.Verify {
+			if request.OrgID == "" && !request.Verify && request.UseIncrementalCursor {
 				if _, err := tx.Exec(ctx, `INSERT INTO adoption_ingest_cursors
 					(source_name,cursor_time,cursor_id,rule_version,updated_at) VALUES ('outbox',$1,$2,$3,now())
 					ON CONFLICT (source_name) DO UPDATE SET cursor_time=EXCLUDED.cursor_time,cursor_id=EXCLUDED.cursor_id,
@@ -316,7 +338,7 @@ func (s *Store) backfillOutbox(ctx context.Context, request BackfillRequest, res
 }
 
 func (s *Store) outboxCursor(ctx context.Context, request BackfillRequest) (bool, time.Time, int64, error) {
-	if request.OrgID != "" || request.Verify {
+	if request.OrgID != "" || request.Verify || !request.UseIncrementalCursor {
 		return false, request.From, 0, nil
 	}
 	var cursorTime *time.Time

@@ -26,7 +26,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("adoption: invalid runner interval or batch")
 	}
 	now := r.now().UTC()
-	result, err := r.store.Backfill(ctx, BackfillRequest{From: now.Add(-35 * 24 * time.Hour), To: now, Batch: r.batch, MaxBatches: 100})
+	result, err := r.store.Backfill(ctx, BackfillRequest{From: now.Add(-35 * 24 * time.Hour), To: now, Batch: r.batch, MaxBatches: 100, UseIncrementalCursor: true})
 	if err != nil {
 		return fmt.Errorf("adoption: refresh source ingestion: %w", err)
 	}

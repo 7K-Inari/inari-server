@@ -477,6 +477,7 @@ func TestUiExtensionHTTPRoutes(t *testing.T) {
 // fakeExtensionClients fakes the Keycloak client CRUD seam (identity
 // lifecycle assertions without a realm).
 type fakeExtensionClients struct {
+	mu       sync.Mutex
 	created  []tenancy.ClientSpec
 	rotated  []string
 	disabled []string
@@ -484,16 +485,22 @@ type fakeExtensionClients struct {
 }
 
 func (f *fakeExtensionClients) CreateClient(_ context.Context, spec tenancy.ClientSpec) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.created = append(f.created, spec)
 	f.secretN++
 	return fmt.Sprintf("secret-%d", f.secretN), nil
 }
 func (f *fakeExtensionClients) RotateClientSecret(_ context.Context, clientID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.rotated = append(f.rotated, clientID)
 	f.secretN++
 	return fmt.Sprintf("secret-%d", f.secretN), nil
 }
 func (f *fakeExtensionClients) DisableClient(_ context.Context, clientID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.disabled = append(f.disabled, clientID)
 	return nil
 }
@@ -667,6 +674,9 @@ func TestExtensionConcurrentRegisterKeepsWinnerClient(t *testing.T) {
 	}
 	if oks != 1 || conflicts != 1 {
 		t.Fatalf("errs = %v, want one success and one ErrConflict", errs)
+	}
+	if len(clients.created) != 2 {
+		t.Fatalf("created = %v, want two gated client creations", clients.created)
 	}
 	if len(clients.disabled) != 0 {
 		t.Fatalf("loser disabled winner's client: %v", clients.disabled)

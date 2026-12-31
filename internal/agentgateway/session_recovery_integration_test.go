@@ -206,10 +206,31 @@ func TestGracefulShutdownStopsAdmissionAndReleasesOnlyOwnedGeneration(t *testing
 	}
 }
 
+func waitForSessionLeaseRenewal(t *testing.T, h *sessionHandle) {
+	t.Helper()
+	previous := h.leaseExpiry()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if h.leaseExpiry().After(previous) {
+			return
+		}
+		select {
+		case <-h.done:
+			t.Fatal("session was drained while waiting for lease renewal")
+		case <-timeout.C:
+			t.Fatalf("session lease was not renewed before timeout; expiry = %s, want after %s", h.leaseExpiry(), previous)
+		case <-ticker.C:
+		}
+	}
+}
+
 func TestFirstStreamCancellationDoesNotStopGatewayLifecycle(t *testing.T) {
 	r := newRig(t, false)
 	clusterID := activeClusterForSessions(t, r)
-	r.gw.cfg.SessionTTL = 160 * time.Millisecond
+	r.gw.cfg.SessionTTL = 30 * time.Second
 	r.gw.cfg.SessionRenewInterval = 20 * time.Millisecond
 	r.gw.cfg.SessionRenewJitter = 0
 
@@ -236,7 +257,7 @@ func TestFirstStreamCancellationDoesNotStopGatewayLifecycle(t *testing.T) {
 	if err := waitForWG(waitCtx, &r.gw.runWG); err == nil {
 		t.Fatal("first stream cancellation stopped the gateway runtime")
 	}
-	time.Sleep(2 * r.gw.cfg.SessionTTL)
+	waitForSessionLeaseRenewal(t, second)
 	if !r.gw.hasLiveSession(clusterID) {
 		t.Fatal("second generation was not renewed after the first stream cancelled")
 	}
@@ -265,7 +286,7 @@ func TestFirstStreamCancellationDoesNotStopGatewayLifecycle(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("future admission did not notify and drain the peer generation")
 	}
-	time.Sleep(2 * r.gw.cfg.SessionTTL)
+	waitForSessionLeaseRenewal(t, third)
 	if !r.gw.hasLiveSession(clusterID) {
 		t.Fatal("future generation was not renewed")
 	}

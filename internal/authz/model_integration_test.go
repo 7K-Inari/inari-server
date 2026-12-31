@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/testutil"
+	openfga "github.com/openfga/go-sdk"
 	"github.com/openfga/go-sdk/client"
 )
 
@@ -51,15 +52,15 @@ func authorizationModelCount(t *testing.T, store *OpenFGAStore) int {
 func TestOpenFGAStoreReusesExactModel(t *testing.T) {
 	endpoint := integrationModelEndpoint(t)
 	name := fmt.Sprintf("model-reuse-%d", time.Now().UnixNano())
-	first, err := NewOpenFGAStore(context.Background(), endpoint, name)
+	first, err := NewOpenFGAStoreV2(context.Background(), endpoint, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.AuthorizationModelID() == "" || first.AuthorizationModelVersion() != ModelV1Version {
+	if first.AuthorizationModelID() == "" || first.AuthorizationModelVersion() != ModelV2Version {
 		t.Fatalf("model identity = %q / %q", first.AuthorizationModelID(), first.AuthorizationModelVersion())
 	}
 	before := authorizationModelCount(t, first)
-	second, err := NewOpenFGAStore(context.Background(), endpoint, name)
+	second, err := NewOpenFGAStoreV2(context.Background(), endpoint, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,12 +80,15 @@ func TestOpenFGAStoreReusesExactModel(t *testing.T) {
 
 func TestOpenFGAStoreRejectsModelDrift(t *testing.T) {
 	endpoint := integrationModelEndpoint(t)
-	store, err := NewOpenFGAStore(context.Background(), endpoint, fmt.Sprintf("model-drift-%d", time.Now().UnixNano()))
+	store, err := NewOpenFGAStoreV2(context.Background(), endpoint, fmt.Sprintf("model-drift-%d", time.Now().UnixNano()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := ModelV1()
-	changed.TypeDefinitions = changed.TypeDefinitions[:len(changed.TypeDefinitions)-1]
+	changed, err := ModelV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed.TypeDefinitions = append(changed.TypeDefinitions, openfga.TypeDefinition{Type: "unused_model_drift"})
 	response, err := store.client.WriteAuthorizationModel(context.Background()).Body(changed).Execute()
 	if err != nil {
 		t.Fatal(err)

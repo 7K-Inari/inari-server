@@ -209,7 +209,7 @@ func TestScopedV2WritersRejectInvalidReleaseBeforeWrites(t *testing.T) {
 	stores := map[string]Store{
 		"missing metadata": newCountingStore(),
 		"empty release":    &releaseCountingStore{countingStore: newCountingStore(), release: ""},
-		"v1 release":       &releaseCountingStore{countingStore: newCountingStore(), release: ModelV1Version},
+		"v1 release":       &releaseCountingStore{countingStore: newCountingStore(), release: "v1-sha256-legacy"},
 		"unknown release":  &releaseCountingStore{countingStore: newCountingStore(), release: "unknown"},
 		"mismatched v2":    &releaseCountingStore{countingStore: newCountingStore(), release: "v2-sha256-unknown"},
 	}

@@ -13,13 +13,8 @@ import (
 	"github.com/openfga/go-sdk/client"
 )
 
-// ModelV1Version pins the reviewed content hash of ModelV1.
-const ModelV1Version = "v1-sha256-557d0654c5f62630c7221ac48ed3ed6089d46b260702ac39d3ab6ce76b952752"
-
 // ModelV2Version pins the reviewed Phase 0 canonical model content.
 const ModelV2Version = "v2-sha256-c8581e6986a90e041e9e88da47a5a6a45fafbd8f348d4ca73726002e903e2027"
-
-const modelVersionPrefix = "v1-sha256-"
 
 const modelV2VersionPrefix = "v2-sha256-"
 
@@ -30,20 +25,12 @@ type authorizationModelRelease struct {
 	model    func() (client.ClientWriteAuthorizationModelRequest, error)
 }
 
-var (
-	releaseModelV1 = authorizationModelRelease{
-		version: ModelV1Version, prefix: modelVersionPrefix, validate: ValidateModelV1Release,
-		model: func() (client.ClientWriteAuthorizationModelRequest, error) { return ModelV1(), nil },
-	}
-	releaseModelV2 = authorizationModelRelease{
-		version: ModelV2Version, prefix: modelV2VersionPrefix, validate: ValidateModelV2Release, model: ModelV2,
-	}
-)
+var releaseModelV2 = authorizationModelRelease{
+	version: ModelV2Version, prefix: modelV2VersionPrefix, validate: ValidateModelV2Release, model: ModelV2,
+}
 
 func authorizationModelReleaseForVersion(version string) (authorizationModelRelease, error) {
 	switch version {
-	case ModelV1Version:
-		return releaseModelV1, nil
 	case ModelV2Version:
 		return releaseModelV2, nil
 	default:
@@ -58,29 +45,12 @@ type ModelExport struct {
 	Model   client.ClientWriteAuthorizationModelRequest `json:"model"`
 }
 
-// ValidateModelV1Release rejects a canonical model that no longer matches its
-// reviewed release pin.
-func ValidateModelV1Release() error {
-	digest, err := modelContentDigest(ModelV1())
-	if err != nil {
-		return err
-	}
-	if ModelV1Version != modelVersionPrefix+digest {
-		return fmt.Errorf("authz: model release drift: pinned %q does not match canonical content %q", ModelV1Version, modelVersionPrefix+digest)
-	}
-	return nil
-}
-
-// MarshalModelV1Export renders the inspectable versioned JSON model export.
-func MarshalModelV1Export() ([]byte, error) {
-	return marshalModelExport(ModelV1(), ModelV1Version)
-}
-
-// ModelV2 returns the isolated Phase 0 canonical model. It is not selected by
-// the production OpenFGAStore startup path.
+// ModelV2 returns the sole production canonical model.
 func ModelV2() (client.ClientWriteAuthorizationModelRequest, error) {
 	return generateModelV2(CanonicalActionRegistry())
 }
+
+func ptr[T any](v T) *T { return &v }
 
 type modelV2Requirement struct {
 	direct bool

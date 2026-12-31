@@ -45,7 +45,7 @@ func TestOpenFGAPublicationCheckerReadsOnlyCanonicalParentEdge(t *testing.T) {
 }
 
 func TestOpenFGAPublicationCheckerRejectsLegacyAndStoreFailures(t *testing.T) {
-	if _, err := NewOpenFGAPublicationChecker(&semanticCheckStore{model: authz.ModelV1Version}); err == nil {
+	if _, err := NewOpenFGAPublicationChecker(&semanticCheckStore{model: "v1-sha256-legacy"}); err == nil {
 		t.Fatal("legacy publication store was accepted")
 	}
 	store := &semanticCheckStore{model: authz.ModelV2Version, allowed: true, err: errors.New("backend unavailable")}

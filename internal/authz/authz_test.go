@@ -43,7 +43,10 @@ func TestAuthorizerDelegates(t *testing.T) {
 }
 
 func TestPlatformModelShape(t *testing.T) {
-	m := ModelV1()
+	m, err := ModelV2()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var found bool
 	for _, td := range m.TypeDefinitions {
 		if td.Type != TypePlatform {
@@ -63,7 +66,7 @@ func TestPlatformModelShape(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("platform type not found in ModelV1")
+		t.Error("platform type not found in ModelV2")
 	}
 }
 

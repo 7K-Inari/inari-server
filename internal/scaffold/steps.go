@@ -21,7 +21,7 @@ import (
 
 	agentv1 "github.com/7K-Inari/inari-api/gen/go/inari/agent/v1"
 
-	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	gitgithub "github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider/github"
 	"github.com/7K-Inari/inari-server/internal/renderer"
@@ -175,8 +175,8 @@ func componentMaintainersTeam(component string) string {
 // (double dash, same unambiguous decomposition as componentNamespace — a
 // single dash would let org "acme"+component "payments-api" collide with
 // org "acme-payments"+component "api", a cross-tenant upsert), the owning
-// org on the item (the outbox payload feeds the OpenFGA tuple writer's
-// org→catalog_item parent grant), and a version payload carrying the
+// org on the item (the ModelV2 projector derives its parent relationship),
+// and a version payload carrying the
 // tenant labels + repo attribution. Pure — kept separate from
 // stepRegisteringCatalog so tests assert the mapping without seams.
 func componentCatalogPlan(rc *RunContext, component, repoURL string) (*types.CatalogItem, *types.CatalogItemVersion, error) {
@@ -653,39 +653,37 @@ func stepCreatingPipeline(ctx context.Context, env *ExecEnv, rc *RunContext, ste
 // bindRBACResult is the shape persisted for the binding-rbac step; its
 // presence (with teamId) short-circuits re-entry.
 type bindRBACResult struct {
-	TeamID    string `json:"teamId"`
-	TeamName  string `json:"teamName"`
-	GroupPath string `json:"groupPath"`
-	Role      string `json:"role"`
-	Member    string `json:"member,omitempty"`
+	TeamID     string                      `json:"teamId"`
+	TeamName   string                      `json:"teamName"`
+	GroupPath  string                      `json:"groupPath"`
+	Role       string                      `json:"role"`
+	Member     string                      `json:"member,omitempty"`
+	GrantID    string                      `json:"grantId,omitempty"`
+	GrantState iam.ClusterAccessGrantState `json:"grantState,omitempty"`
 }
 
-// rbacRole validates a manifest bindRbac.role value against the org role
-// vocabulary (ADR-0013). The built-in names (admin/operator/editor/viewer)
-// are canonical; the retired enum values are accepted and mapped for
-// template compatibility.
-func rbacRole(raw string) (string, error) {
+// rbacRole validates a manifest bindRbac.role value against the reviewed
+// native ClusterAccessGrant profiles. Retired enum values are accepted and
+// mapped for template compatibility without restoring legacy role writes.
+func rbacRole(raw string) (iam.ClusterAccessProfile, error) {
 	switch raw {
-	case authz.BuiltinRoleAdmin, authz.BuiltinRoleOperator, authz.BuiltinRoleEditor, authz.BuiltinRoleViewer:
-		return raw, nil
+	case string(iam.ClusterAccessAdmin), string(iam.ClusterAccessOperator), string(iam.ClusterAccessEditor), string(iam.ClusterAccessViewer):
+		return iam.ClusterAccessProfile(raw), nil
 	case "org-admin":
-		return authz.BuiltinRoleAdmin, nil
+		return iam.ClusterAccessAdmin, nil
 	case "platform-engineer":
-		return authz.BuiltinRoleOperator, nil
+		return iam.ClusterAccessOperator, nil
 	case "developer":
-		return authz.BuiltinRoleEditor, nil
+		return iam.ClusterAccessEditor, nil
 	}
 	return "", fmt.Errorf("scaffold: invalid bindRbac.role %q", raw)
 }
 
-// stepBindingRBAC binds the tenant context into the scaffolded component
-// (plan §5.2 step 5, §6): ensures the <component>-maintainers team
-// (Keycloak group tenant-<slug>/<team> + DB role row + outbox events via
-// the RBACBinder seam), then joins the run creator. The existing OpenFGA
-// tuple writer consumes those outbox events — no direct Keycloak role
-// assignments. Idempotent: a persisted result with teamId skips both
-// calls; EnsureTeam/AddMember are themselves idempotent, so a retry after
-// a crash between them is safe.
+// stepBindingRBAC binds the tenant context into the scaffolded component:
+// ensure a pure <component>-maintainers team, join the run creator, and propose
+// a native grant for the exact target cluster. The grant stays proposed for
+// independent confirmation; the scaffold actor never self-confirms access.
+// Persisted results and the IAM proposal operation make retries idempotent.
 func stepBindingRBAC(ctx context.Context, env *ExecEnv, rc *RunContext, step *types.ScaffoldRunStep) (bool, error) {
 	var prev bindRBACResult
 	if len(step.Result) > 0 {
@@ -699,7 +697,13 @@ func stepBindingRBAC(ctx context.Context, env *ExecEnv, rc *RunContext, step *ty
 	if rc.Tenant == nil || rc.Tenant.Slug == "" {
 		return false, errors.New("scaffold: tenant context required for RBAC binding")
 	}
-	role := authz.BuiltinRoleEditor
+	if env.Access == nil {
+		return false, errors.New("scaffold: no native access granter configured")
+	}
+	if rc.Tenant.ClusterID == "" {
+		return false, errors.New("scaffold: target cluster required for native access grant")
+	}
+	role := iam.ClusterAccessEditor
 	var pkg *TemplatePackage
 	if env.Templates != nil {
 		var err error
@@ -707,7 +711,7 @@ func stepBindingRBAC(ctx context.Context, env *ExecEnv, rc *RunContext, step *ty
 		if err != nil {
 			return false, err
 		}
-		if role, err = rbacRole(manifestParam(&pkg.Manifest, "bindRbac", "role", authz.BuiltinRoleEditor)); err != nil {
+		if role, err = rbacRole(manifestParam(&pkg.Manifest, "bindRbac", "role", string(iam.ClusterAccessEditor))); err != nil {
 			return false, err
 		}
 	}
@@ -732,7 +736,7 @@ func stepBindingRBAC(ctx context.Context, env *ExecEnv, rc *RunContext, step *ty
 			return false, err
 		}
 		teamName = componentMaintainersTeam(component)
-		team, err = env.RBAC.EnsureTeam(ctx, rc.Actor, rc.Tenant.Slug, teamName, role)
+		team, err = env.RBAC.EnsurePureTeam(ctx, rc.Actor, rc.Tenant.Slug, teamName)
 		if err != nil {
 			return false, fmt.Errorf("scaffold: ensure team %s: %w", teamName, err)
 		}
@@ -748,9 +752,13 @@ func stepBindingRBAC(ctx context.Context, env *ExecEnv, rc *RunContext, step *ty
 		}
 		member = rc.Run.CreatedBy
 	}
+	grant, err := env.Access.ProposeClusterAccessGrant(ctx, rc.Tenant.OrgID, rc.Tenant.ClusterID, teamName, role, rc.Actor)
+	if err != nil {
+		return false, fmt.Errorf("scaffold: propose native access for team %s on cluster %s: %w", teamName, rc.Tenant.ClusterID, err)
+	}
 	raw, err := json.Marshal(bindRBACResult{
 		TeamID: team.ID, TeamName: teamName, GroupPath: team.KeycloakGroupPath,
-		Role: string(role), Member: member,
+		Role: string(role), Member: member, GrantID: grant.ID, GrantState: grant.State,
 	})
 	if err != nil {
 		return false, err

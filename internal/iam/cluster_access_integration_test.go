@@ -108,6 +108,42 @@ func TestClusterAccessApplicationRegistrationProposalsAreAtomic(t *testing.T) {
 	}
 }
 
+func TestClusterAccessApplicationProposeGrantIsEventEmittingAndIdempotent(t *testing.T) {
+	fixture := newIAMStoreFixture(t)
+	application, err := NewClusterAccessApplication(fixture.database, audit.NewStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	orgID := fixture.orgs[0]
+	beforeGrants, beforeAudits, beforeOutbox := clusterAccessCounts(t, fixture.database, orgID)
+	first, err := application.ProposeClusterAccessGrant(ctx, orgID, "cluster-a", "developers", ClusterAccessEditor, "scaffold-actor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.State != GrantProposed || first.TeamID == "" || first.ConfirmedBy != "" {
+		t.Fatalf("proposed grant = %+v", first)
+	}
+	second, err := application.ProposeClusterAccessGrant(ctx, orgID, "cluster-a", "developers", ClusterAccessEditor, "scaffold-actor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID || second.Revision != first.Revision {
+		t.Fatalf("idempotent retry = %+v, want unchanged %+v", second, first)
+	}
+	grants, audits, outbox := clusterAccessCounts(t, fixture.database, orgID)
+	if grants != beforeGrants+1 || audits != beforeAudits+1 || outbox != beforeOutbox+1 {
+		t.Fatalf("grant/audit/outbox counts = %d/%d/%d, want one mutation", grants, audits, outbox)
+	}
+	if _, err := application.ProposeClusterAccessGrant(ctx, orgID, "cluster-a", "developers", ClusterAccessAdmin, "scaffold-actor"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting active grant error = %v, want ErrConflict", err)
+	}
+	grants, audits, outbox = clusterAccessCounts(t, fixture.database, orgID)
+	if grants != beforeGrants+1 || audits != beforeAudits+1 || outbox != beforeOutbox+1 {
+		t.Fatalf("conflict changed grant/audit/outbox counts = %d/%d/%d", grants, audits, outbox)
+	}
+}
+
 func TestClusterAccessApplicationLifecycleEventsPreserveStoreNoEventContract(t *testing.T) {
 	fixture := newIAMStoreFixture(t)
 	application, err := NewClusterAccessApplication(fixture.database, audit.NewStore())

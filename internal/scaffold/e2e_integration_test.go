@@ -45,7 +45,7 @@ func TestRetryAfterTransientGitFailure(t *testing.T) {
 	writeFixtureTemplate(t, dir, "go-service", "1.0.0", map[string]string{"a.txt.tmpl": "{{ .Values.name }}"})
 	git := &failOnceGit{inner: gitprovider.NewFake(), armed: true}
 	f.svc.WithExecEnv(&ExecEnv{
-		Git: git, GitOrg: "acme-platform", Registrar: &fakeRegistrar{}, Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Git: git, GitOrg: "acme-platform", Registrar: &fakeRegistrar{}, Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 
@@ -120,7 +120,7 @@ func TestCancelMidRunRetainsOutputs(t *testing.T) {
 	writeFixtureTemplate(t, dir, "go-service", "1.0.0", map[string]string{"a.txt.tmpl": "{{ .Values.name }}"})
 	git := &cancelAfterCommitGit{inner: gitprovider.NewFake()}
 	f.svc.WithExecEnv(&ExecEnv{
-		Git: git, GitOrg: "acme-platform", Registrar: &fakeRegistrar{}, Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Git: git, GitOrg: "acme-platform", Registrar: &fakeRegistrar{}, Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 

@@ -82,7 +82,7 @@ func TestQAUnslugifiableComponentName(t *testing.T) {
 	writeFixtureTemplate(t, dir, "go-service", "1.0.0", map[string]string{"a.txt.tmpl": "x"})
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: gitprovider.NewFake(), GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 
@@ -125,7 +125,7 @@ func TestQACancelCanonicalRun(t *testing.T) {
 	writeFixtureTemplate(t, dir, "go-service", "1.0.0", map[string]string{"a.txt.tmpl": "x"})
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: gitprovider.NewFake(), GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 

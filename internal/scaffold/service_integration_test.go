@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -42,7 +43,7 @@ func TestReconcileDrivesRendering(t *testing.T) {
 	up := &fakeUpserter{}
 	rbac := &fakeRBACBinder{}
 	f.svc.WithExecEnv(&ExecEnv{
-		Git: git, GitOrg: "acme-platform", Registrar: reg, Upsert: up, RBAC: rbac,
+		Git: git, GitOrg: "acme-platform", Registrar: reg, Upsert: up, RBAC: rbac, Access: rbac,
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 
@@ -100,8 +101,9 @@ func TestReconcileDrivesRendering(t *testing.T) {
 		t.Fatalf("binding-rbac step = %+v", steps[4])
 	}
 	if len(rbac.teams) != 1 || rbac.teams[0].Name != "payments-api-maintainers" ||
-		rbac.teams[0].RoleName != "editor" || len(rbac.members) != 1 || rbac.members[0].UserID != "dev-1" {
-		t.Fatalf("rbac binding = teams %+v members %+v", rbac.teams, rbac.members)
+		len(rbac.members) != 1 || rbac.members[0].UserID != "dev-1" ||
+		len(rbac.grants) != 1 || rbac.grants[0].Profile != iam.ClusterAccessEditor || rbac.grants[0].ClusterID != "cluster:dev-1" {
+		t.Fatalf("rbac binding = teams %+v members %+v grants %+v", rbac.teams, rbac.members, rbac.grants)
 	}
 	var outputs map[string]any
 	if err := json.Unmarshal(got.Outputs, &outputs); err != nil ||

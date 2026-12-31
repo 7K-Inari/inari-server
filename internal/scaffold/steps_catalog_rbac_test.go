@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -144,28 +145,41 @@ func TestRegisteringCatalogGuards(t *testing.T) {
 	}
 }
 
-// fakeRBACBinder records EnsureTeam/AddMember calls and can fail the next
-// AddMember (transient error retry tests).
+// fakeRBACBinder records pure-team/member calls and can fail the next
+// AddMember (transient error retry tests). It also records native grant proposals.
 type fakeRBACBinder struct {
 	teams    []ensureTeamCall
 	members  []addMemberCall
+	grants   []proposeGrantCall
 	failNext bool
 }
 
 type ensureTeamCall struct {
 	Actor, Slug, Name string
-	RoleName          string
 }
 
 type addMemberCall struct {
 	Actor, Slug, Team, UserID string
 }
 
-func (f *fakeRBACBinder) EnsureTeam(_ context.Context, actor, slug, name, roleName string) (*types.Team, error) {
-	f.teams = append(f.teams, ensureTeamCall{actor, slug, name, roleName})
+type proposeGrantCall struct {
+	OrgID, ClusterID, Team, Actor string
+	Profile                       iam.ClusterAccessProfile
+}
+
+func (f *fakeRBACBinder) EnsurePureTeam(_ context.Context, actor, slug, name string) (*types.Team, error) {
+	f.teams = append(f.teams, ensureTeamCall{actor, slug, name})
 	return &types.Team{
-		ID: "team:" + name, OrgID: "org:acme", Name: name, RoleName: roleName,
+		ID: "team:" + name, OrgID: "org:acme", Name: name, RoleName: "viewer",
 		KeycloakGroupPath: "tenant-" + slug + "/" + name,
+	}, nil
+}
+
+func (f *fakeRBACBinder) ProposeClusterAccessGrant(_ context.Context, orgID, clusterID, team string, profile iam.ClusterAccessProfile, actor string) (iam.ClusterAccessGrant, error) {
+	f.grants = append(f.grants, proposeGrantCall{OrgID: orgID, ClusterID: clusterID, Team: team, Profile: profile, Actor: actor})
+	return iam.ClusterAccessGrant{
+		ID: "grant-" + team, OrgID: orgID, ClusterID: clusterID, TeamID: "team:" + team,
+		Profile: profile, State: iam.GrantProposed, Revision: 1,
 	}, nil
 }
 
@@ -183,16 +197,20 @@ func TestBindingRBACHappyPath(t *testing.T) {
 	rc.Run.CreatedBy = "user:dev-1"
 	b := &fakeRBACBinder{}
 
-	done, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b}, rc, rbac)
+	done, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b, Access: b}, rc, rbac)
 	if err != nil || !done {
 		t.Fatalf("done=%v err=%v", done, err)
 	}
 	if len(b.teams) != 1 {
-		t.Fatalf("EnsureTeam calls = %+v", b.teams)
+		t.Fatalf("EnsurePureTeam calls = %+v", b.teams)
 	}
 	team := b.teams[0]
-	if team.Slug != "acme" || team.Name != "payments-api-maintainers" || team.RoleName != "editor" {
-		t.Fatalf("EnsureTeam = %+v", team)
+	if team.Slug != "acme" || team.Name != "payments-api-maintainers" {
+		t.Fatalf("EnsurePureTeam = %+v", team)
+	}
+	if len(b.grants) != 1 || b.grants[0].OrgID != "org:acme" || b.grants[0].ClusterID != "cluster:dev-1" ||
+		b.grants[0].Team != "payments-api-maintainers" || b.grants[0].Profile != iam.ClusterAccessEditor || b.grants[0].Actor != rc.Actor {
+		t.Fatalf("native grant proposal = %+v", b.grants)
 	}
 	if len(b.members) != 1 {
 		t.Fatalf("AddMember calls = %+v", b.members)
@@ -207,7 +225,8 @@ func TestBindingRBACHappyPath(t *testing.T) {
 	}
 	if res.TeamID != "team:payments-api-maintainers" ||
 		res.GroupPath != "tenant-acme/payments-api-maintainers" ||
-		res.Role != "editor" || res.Member != "user:dev-1" {
+		res.Role != "editor" || res.Member != "user:dev-1" ||
+		res.GrantID != "grant-payments-api-maintainers" || res.GrantState != iam.GrantProposed {
 		t.Fatalf("result = %+v", res)
 	}
 }
@@ -217,12 +236,12 @@ func TestBindingRBACIdempotentReentry(t *testing.T) {
 	rbac.Result = json.RawMessage(`{"teamId":"team:x","teamName":"payments-api-maintainers","groupPath":"tenant-acme/payments-api-maintainers","role":"developer","member":"user:dev-1"}`)
 	b := &fakeRBACBinder{}
 
-	done, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b}, rc, rbac)
+	done, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b, Access: b}, rc, rbac)
 	if err != nil || !done {
 		t.Fatalf("done=%v err=%v", done, err)
 	}
-	if len(b.teams) != 0 || len(b.members) != 0 {
-		t.Fatalf("re-entry hit the binder: teams=%v members=%v", b.teams, b.members)
+	if len(b.teams) != 0 || len(b.members) != 0 || len(b.grants) != 0 {
+		t.Fatalf("re-entry hit access writers: teams=%v members=%v grants=%v", b.teams, b.members, b.grants)
 	}
 }
 
@@ -230,7 +249,7 @@ func TestBindingRBACTransientErrorRetry(t *testing.T) {
 	rc, _, rbac := catalogFixture(t, `{"name":"payments-api"}`)
 	rc.Run.CreatedBy = "user:dev-1"
 	b := &fakeRBACBinder{failNext: true}
-	env := &ExecEnv{RBAC: b}
+	env := &ExecEnv{RBAC: b, Access: b}
 
 	if _, err := stepBindingRBAC(context.Background(), env, rc, rbac); err == nil {
 		t.Fatal("first attempt must surface the transient error")
@@ -242,10 +261,10 @@ func TestBindingRBACTransientErrorRetry(t *testing.T) {
 	if err != nil || !done {
 		t.Fatalf("retry: done=%v err=%v", done, err)
 	}
-	// EnsureTeam is idempotent: the retry re-ensures the team, then adds
+	// EnsurePureTeam is idempotent: the retry re-ensures the team, then adds
 	// the member exactly once.
-	if len(b.teams) != 2 || len(b.members) != 1 {
-		t.Fatalf("teams=%d members=%d", len(b.teams), len(b.members))
+	if len(b.teams) != 2 || len(b.members) != 1 || len(b.grants) != 1 {
+		t.Fatalf("teams=%d members=%d grants=%d", len(b.teams), len(b.members), len(b.grants))
 	}
 }
 
@@ -255,8 +274,11 @@ func TestBindingRBACGuards(t *testing.T) {
 	if _, err := stepBindingRBAC(context.Background(), &ExecEnv{}, rc, rbac); err == nil {
 		t.Fatal("nil RBAC binder must fail")
 	}
+	if _, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: &fakeRBACBinder{}}, rc, rbac); err == nil {
+		t.Fatal("nil native access granter must fail")
+	}
 	noTenant := &RunContext{Run: rc.Run, Steps: rc.Steps}
-	if _, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: &fakeRBACBinder{}}, noTenant, rbac); err == nil {
+	if _, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{}}, noTenant, rbac); err == nil {
 		t.Fatal("missing tenant context must fail")
 	}
 }
@@ -268,12 +290,12 @@ func TestBindingRBACEmptyCreator(t *testing.T) {
 	rc.Run.CreatedBy = ""
 	b := &fakeRBACBinder{}
 
-	done, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b}, rc, rbac)
+	done, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b, Access: b}, rc, rbac)
 	if err != nil || !done {
 		t.Fatalf("done=%v err=%v", done, err)
 	}
 	if len(b.teams) != 1 {
-		t.Fatalf("EnsureTeam calls = %+v", b.teams)
+		t.Fatalf("EnsurePureTeam calls = %+v", b.teams)
 	}
 	if len(b.members) != 0 {
 		t.Fatalf("AddMember must be skipped, got %+v", b.members)
@@ -290,14 +312,14 @@ func TestBindingRBACManifestRoleOverride(t *testing.T) {
 		testScaffoldBlock+"  bindRbac:\n    role: platform-engineer\n", map[string]string{"a.txt": "x"})
 	rc, _, rbac := catalogFixture(t, `{"name":"payments-api"}`)
 	b := &fakeRBACBinder{}
-	env := &ExecEnv{RBAC: b, Templates: &FilePuller{Root: dir}}
+	env := &ExecEnv{RBAC: b, Access: b, Templates: &FilePuller{Root: dir}}
 
 	done, err := stepBindingRBAC(context.Background(), env, rc, rbac)
 	if err != nil || !done {
 		t.Fatalf("done=%v err=%v", done, err)
 	}
-	if b.teams[0].RoleName != "operator" {
-		t.Fatalf("role = %q", b.teams[0].RoleName)
+	if len(b.grants) != 1 || b.grants[0].Profile != iam.ClusterAccessOperator {
+		t.Fatalf("grant profile = %+v", b.grants)
 	}
 }
 
@@ -307,7 +329,7 @@ func TestBindingRBACRejectsInvalidManifestRole(t *testing.T) {
 		testScaffoldBlock+"  bindRbac:\n    role: superuser\n", map[string]string{"a.txt": "x"})
 	rc, _, rbac := catalogFixture(t, `{"name":"payments-api"}`)
 	b := &fakeRBACBinder{}
-	env := &ExecEnv{RBAC: b, Templates: &FilePuller{Root: dir}}
+	env := &ExecEnv{RBAC: b, Access: b, Templates: &FilePuller{Root: dir}}
 
 	if _, err := stepBindingRBAC(context.Background(), env, rc, rbac); err == nil {
 		t.Fatal("invalid role must fail")

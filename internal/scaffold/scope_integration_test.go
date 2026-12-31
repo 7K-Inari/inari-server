@@ -31,7 +31,7 @@ func userScopeEnv(t *testing.T, dir string, git GitProvider, ug UserGitResolver,
 	t.Helper()
 	return &ExecEnv{
 		Git: git, GitOrg: "acme-platform",
-		Registrar: &fakeRegistrar{}, Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Registrar: &fakeRegistrar{}, Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 		UserGit: ug, GitConfigs: cfgs,
 	}

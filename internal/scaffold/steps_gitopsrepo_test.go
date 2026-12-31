@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/gitrepos"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -442,7 +443,7 @@ func TestBindingRBACGitopsKind(t *testing.T) {
 	rc, steps := gitopsFixture(t, gitopsValuesJSON)
 	rc.Run.CreatedBy = "user:dev-1"
 	b := &fakeRBACBinder{}
-	env := &ExecEnv{RBAC: b, Teams: gitopsTeams(), Templates: &FilePuller{Root: dir}}
+	env := &ExecEnv{RBAC: b, Access: b, Teams: gitopsTeams(), Templates: &FilePuller{Root: dir}}
 
 	done, err := stepBindingRBAC(context.Background(), env, rc, steps["binding-rbac"])
 	if err != nil || !done {
@@ -462,7 +463,8 @@ func TestBindingRBACGitopsKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.TeamID != "team:team-a" || res.TeamName != "team-a" ||
-		res.GroupPath != "tenant-acme/team-a" || res.Member != "" {
+		res.GroupPath != "tenant-acme/team-a" || res.Member != "" ||
+		res.GrantID != "grant-team-a" || res.GrantState != iam.GrantProposed {
 		t.Fatalf("result = %+v", res)
 	}
 }
@@ -473,7 +475,7 @@ func TestBindingRBACGitopsKindUnknownTeam(t *testing.T) {
 	rc, steps := gitopsFixture(t, `{"repoName":"team-a-gitops","team":"no-such-team"}`)
 	b := &fakeRBACBinder{}
 
-	_, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b, Teams: gitopsTeams(), Templates: &FilePuller{Root: dir}}, rc, steps["binding-rbac"])
+	_, err := stepBindingRBAC(context.Background(), &ExecEnv{RBAC: b, Access: b, Teams: gitopsTeams(), Templates: &FilePuller{Root: dir}}, rc, steps["binding-rbac"])
 	if err == nil {
 		t.Fatal("unknown owning team must fail")
 	}

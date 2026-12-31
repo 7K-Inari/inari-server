@@ -64,7 +64,7 @@ func TestRetryFailedRun(t *testing.T) {
 	failing := failGit{inner: git}
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: failing, GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 
@@ -77,7 +77,7 @@ func TestRetryFailedRun(t *testing.T) {
 	// The git outage clears; the operator retries via the canonical API.
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: git, GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 	code, body := f.req(t, "POST", "/api/v1/tenants/acme/scaffold-runs/"+run.ID+"/retry", "good", "")
@@ -132,7 +132,7 @@ func TestRetryRejectsNonFailedRun(t *testing.T) {
 	writeFixtureTemplate(t, dir, "go-service", "1.0.0", map[string]string{"a.txt.tmpl": "{{ .Values.name }}"})
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: gitprovider.NewFake(), GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(),
 	})
 	run, _, _, err := f.svc.CreateRun(context.Background(), "dev-1", "org:acme", "template:go-service", "", "", json.RawMessage(`{"name":"payments-api"}`))
@@ -166,7 +166,7 @@ func TestRetryRejectedGatedRunReGates(t *testing.T) {
 	ap, resume := approvalEnv(t, f)
 	f.svc.WithExecEnv(&ExecEnv{
 		Git: gitprovider.NewFake(), GitOrg: "acme-platform", Registrar: &fakeRegistrar{},
-		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{},
+		Upsert: &fakeUpserter{}, RBAC: &fakeRBACBinder{}, Access: &fakeRBACBinder{},
 		Templates: &FilePuller{Root: dir}, Tenants: itResolver(), Gate: ap,
 	})
 	if _, err := f.db.Pool.Exec(ctx,

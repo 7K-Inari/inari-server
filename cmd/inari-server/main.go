@@ -831,8 +831,8 @@ func run() error {
 	}, log)
 
 	// Tenant deletion (ADR-0006): approval-gated, resumable teardown state
-	// machine. FGA tuple cleanup is a synchronous Deleter step; the
-	// clusterregistry provides the force-revoke seam.
+	// machine. ModelV2 projection cleanup is a synchronous Deleter step;
+	// the clusterregistry provides the force-revoke seam.
 	tenantDeleter := tenancy.NewSemanticDeleter(database, idp, tenancy.NewStore(), auditStore, iamReprojection, registry, log)
 	svc.WithDeletionApprovalGate(deletionApprovalGate{approvalsSvc}).WithDeleter(tenantDeleter.WithOrgCache(orgCache))
 	// Lease-gated: the resume scan runs once per lease acquisition (so a

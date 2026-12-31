@@ -19,6 +19,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -56,17 +57,18 @@ func (f *fakeRevoker) RevokeCluster(_ context.Context, _, clusterID string) erro
 	return nil
 }
 
-// flakyTuples fails DeleteTuples until told otherwise.
-type flakyTuples struct {
-	recordingStore
-	fail bool
+// recordingProjection records semantic cleanup and can fail until retry.
+type recordingProjection struct {
+	orgIDs []string
+	fail   bool
 }
 
-func (f *flakyTuples) DeleteTuples(ctx context.Context, t []authz.Tuple) error {
-	if f.fail {
-		return errors.New("fga unavailable")
+func (r *recordingProjection) ReprojectOrganization(_ context.Context, orgID string) (iam.ProjectionReport, error) {
+	if r.fail {
+		return iam.ProjectionReport{}, errors.New("fga unavailable")
 	}
-	return f.recordingStore.DeleteTuples(ctx, t)
+	r.orgIDs = append(r.orgIDs, orgID)
+	return iam.ProjectionReport{}, nil
 }
 
 // fakeApprovalLoader serves a stored approval for the resume handler.
@@ -89,9 +91,9 @@ func TestTenantDeletionResumeSkipsUndecided(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	rec := &recordingStore{}
+	rec := &recordingProjection{}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
 	svc.WithDeleter(deleter)
 
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
@@ -131,8 +133,8 @@ func TestTenantDeletionResumeSkipsUndecided(t *testing.T) {
 	if del.State != types.TenantDeletionStateAwaitingApproval {
 		t.Fatalf("state after resume scans = %q, want awaiting_approval", del.State)
 	}
-	if len(rec.deleted) != 0 {
-		t.Errorf("FGA tuples retracted without approval: %v", rec.deleted)
+	if len(rec.orgIDs) != 0 {
+		t.Errorf("IAM projection retracted without approval: %v", rec.orgIDs)
 	}
 
 	// A direct Run on an undecided row is refused outright.
@@ -151,9 +153,9 @@ func TestTenantDeletionHappyPath(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	rec := &recordingStore{}
+	rec := &recordingProjection{}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
 	svc.WithDeleter(deleter)
 
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
@@ -262,16 +264,10 @@ func TestTenantDeletionHappyPath(t *testing.T) {
 		t.Errorf("pre-deletion delivery rows = %d, want 0 (cascaded)", n)
 	}
 
-	// FGA tuples retracted: the org permission tuples of every default
-	// team (21+15+5+1 across the built-in bundles, including target management)
-	// + the creator's two membership tuples (org-admins + platform-team).
-	if want := 21 + 15 + 5 + 1 + 2; len(rec.deleted) != want {
-		t.Errorf("deleted tuples = %d, want %d: %+v", len(rec.deleted), want, rec.deleted)
-	}
-	for _, tup := range rec.deleted {
-		if !strings.Contains(tup.Object, "organization:kc-acme") && !strings.HasPrefix(tup.Object, "team:") {
-			t.Errorf("unexpected deleted tuple %+v", tup)
-		}
+	// The single ModelV2 projection path retracts the deleting organization's
+	// complete current access before the desired-state row is removed.
+	if len(rec.orgIDs) != 1 || rec.orgIDs[0] != org.ID {
+		t.Errorf("reprojected organizations = %v, want [%s]", rec.orgIDs, org.ID)
 	}
 
 	// Keycloak org is gone.
@@ -295,10 +291,10 @@ func TestTenantDeletionBlockersAndForce(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	rec := &recordingStore{}
+	rec := &recordingProjection{}
 	revoker := &fakeRevoker{}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, rec, revoker, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, rec, revoker, slog.Default())
 	svc.WithDeleter(deleter)
 
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
@@ -361,9 +357,9 @@ func TestTenantDeletionDeniedRestoresOrg(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	rec := &recordingStore{}
+	rec := &recordingProjection{}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
 	svc.WithDeleter(deleter)
 
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
@@ -419,8 +415,8 @@ func TestTenantDeletionDeniedRestoresOrg(t *testing.T) {
 	if n != 1 {
 		t.Errorf("denial audit rows = %d, want 1", n)
 	}
-	// The restore must emit tenant.restored carrying the freeze-time
-	// snapshot so the tuple writer re-seeds the swept FGA tuples.
+	// The restore emits tenant.restored for current-state reprojection. The
+	// legacy snapshot remains in the immutable event payload for compatibility.
 	var restoredPayload []byte
 	if err := database.Pool.QueryRow(ctx,
 		`SELECT payload FROM outbox WHERE org_id = $1 AND event_type = 'tenant.restored'`, org.ID).Scan(&restoredPayload); err != nil {
@@ -445,9 +441,9 @@ func TestTenantDeletionCancelledRestoresOrg(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	rec := &recordingStore{}
+	rec := &recordingProjection{}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, rec, nil, slog.Default())
 	svc.WithDeleter(deleter)
 
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
@@ -498,8 +494,8 @@ func TestTenantDeletionCancelledRestoresOrg(t *testing.T) {
 	if n != 1 {
 		t.Errorf("tenant.restored outbox rows = %d, want 1", n)
 	}
-	if len(rec.written) != 0 || len(rec.deleted) != 0 {
-		t.Errorf("resume handler must not touch FGA directly; got %+v written %+v deleted", rec.written, rec.deleted)
+	if len(rec.orgIDs) != 0 {
+		t.Errorf("resume handler must not reproject directly; got %v", rec.orgIDs)
 	}
 }
 
@@ -510,9 +506,9 @@ func TestTenantDeletionResumeAfterFailure(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	flaky := &flakyTuples{fail: true}
+	flaky := &recordingProjection{fail: true}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, flaky, nil, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, flaky, nil, slog.Default())
 	svc.WithDeleter(deleter)
 
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
@@ -556,8 +552,8 @@ func TestTenantDeletionResumeAfterFailure(t *testing.T) {
 	if _, err := store.GetOrganizationBySlug(ctx, database.Pool, "acme"); !errors.Is(err, tenancy.ErrOrgNotFound) {
 		t.Errorf("org after retry: err = %v, want ErrOrgNotFound", err)
 	}
-	if len(flaky.deleted) == 0 {
-		t.Error("FGA tuples were not retracted on retry")
+	if len(flaky.orgIDs) == 0 {
+		t.Error("IAM access was not reprojected on retry")
 	}
 }
 
@@ -583,9 +579,9 @@ func TestDeleteTenantHTTP(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	rec := &recordingStore{}
+	rec := &recordingProjection{}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	svc.WithDeleter(tenancy.NewDeleter(database, idp, store, auditStore, rec, nil, slog.Default()))
+	svc.WithDeleter(tenancy.NewSemanticDeleter(database, idp, store, auditStore, rec, nil, slog.Default()))
 	if _, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme"); err != nil {
 		t.Fatal(err)
 	}
@@ -666,16 +662,16 @@ func TestDeleteTenantHTTP(t *testing.T) {
 	}
 }
 
-func TestTenantDeletionTupleWriterSweep(t *testing.T) {
+func TestTenantDeletionOutboxProjectionSweep(t *testing.T) {
 	database := setupDB(t)
 	ctx := context.Background()
 	idp := newFakeIdP()
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	gate := &fakeGate{}
-	rec := &recordingStore{}
+	rec := &recordingProjection{}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(gate)
-	svc.WithDeleter(tenancy.NewDeleter(database, idp, store, auditStore, rec, nil, slog.Default()))
+	svc.WithDeleter(tenancy.NewSemanticDeleter(database, idp, store, auditStore, rec, nil, slog.Default()))
 
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
 	if err != nil {
@@ -684,20 +680,21 @@ func TestTenantDeletionTupleWriterSweep(t *testing.T) {
 	if _, err := svc.DeleteTenant(ctx, "user-1", "acme", false, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Dispatch pending outbox events: the tenant.deleting sweep must retract
-	// tuples through the TupleWriter too (defensive second path).
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
+	// The durable tenant.deleting event drives the same semantic projection
+	// operation as the synchronous deletion step, never a raw-tuple writer.
+	handler := audit.HandlerFunc{Types: []string{types.EventTenantDeleting}, Fn: func(ctx context.Context, event *types.OutboxEvent) error {
+		if event.OrgID != org.ID {
+			return errors.New("unexpected projection organization")
+		}
+		_, err := rec.ReprojectOrganization(ctx, event.OrgID)
+		return err
+	}}
+	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("iam-reprojection", handler))
 	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
 		t.Fatal(err)
 	}
-	foundRole := false
-	for _, tup := range rec.deleted {
-		if tup.Object == "organization:"+org.KeycloakOrgID {
-			foundRole = true
-		}
-	}
-	if !foundRole {
-		t.Errorf("tuplewriter sweep did not retract org role tuples: %+v", rec.deleted)
+	if len(rec.orgIDs) != 1 || rec.orgIDs[0] != org.ID {
+		t.Errorf("outbox reprojected organizations = %v, want [%s]", rec.orgIDs, org.ID)
 	}
 }
 
@@ -743,9 +740,9 @@ func TestTenantDeletionRetriesTransientFailureAfterArchive(t *testing.T) {
 	idp := newFakeIdP()
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
-	flaky := &flakyTuples{fail: true}
+	flaky := &recordingProjection{fail: true}
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(&fakeGate{})
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, flaky, nil, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, flaky, nil, slog.Default())
 	svc.WithDeleter(deleter)
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
 	if err != nil {
@@ -921,7 +918,7 @@ func TestTenantDeletionMissingNonterminalStateDoesNotComplete(t *testing.T) {
 	store := tenancy.NewStore()
 	auditStore := audit.NewStore()
 	svc := tenancy.NewService(database, idp, store, auditStore).WithDeletionApprovalGate(&fakeGate{})
-	deleter := tenancy.NewDeleter(database, idp, store, auditStore, &recordingStore{}, nil, slog.Default())
+	deleter := tenancy.NewSemanticDeleter(database, idp, store, auditStore, &recordingProjection{}, nil, slog.Default())
 	svc.WithDeleter(deleter)
 	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme Corp")
 	if err != nil {

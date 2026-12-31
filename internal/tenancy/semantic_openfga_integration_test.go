@@ -1,6 +1,6 @@
 //go:build integration
 
-package orgauth
+package tenancy_test
 
 import (
 	"context"
@@ -18,11 +18,18 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/orgauth"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-func TestSemanticResolverAgainstOpenFGA(t *testing.T) {
+type semanticOrgTenantFunc func(ctx context.Context, slug string) (*types.Organization, error)
+
+func (f semanticOrgTenantFunc) GetTenant(ctx context.Context, slug string) (*types.Organization, error) {
+	return f(ctx, slug)
+}
+
+func TestSemanticOrganizationResolverAgainstOpenFGA(t *testing.T) {
 	ctx := context.Background()
 	endpoint, err := testutil.SharedOpenFGA(ctx)
 	if err != nil {
@@ -49,13 +56,14 @@ func TestSemanticResolverAgainstOpenFGA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := []string{}
-	tenants := &testTenants{org: &types.Organization{ID: orgID, Slug: "acme"}, calls: &calls}
+	tenants := semanticOrgTenantFunc(func(context.Context, string) (*types.Organization, error) {
+		return &types.Organization{ID: orgID, Slug: "acme"}, nil
+	})
 	member := &authn.Identity{Subject: "user-1", Organizations: []string{"acme"}}
-	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testValidator{id: member}, testReady{})
+	router, api := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), fixedValidator{id: member}, readyOK{})
 	huma.Register(api, huma.Operation{OperationID: "integrationSemanticOrgauth", Method: http.MethodGet, Path: "/api/v1/integration-semantic-orgauth", Security: httpserver.SecurityRequirement()},
 		func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-			_, _, err := AuthorizeSemantic(ctx, tenants, semantic, "acme", "organization.read")
+			_, _, err := orgauth.AuthorizeSemantic(ctx, tenants, semantic, "acme", "organization.read")
 			return &struct{}{}, err
 		})
 	request := func() int {

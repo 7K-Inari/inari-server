@@ -2,10 +2,7 @@ package authz
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
-
-	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 type fakeStore struct {
@@ -30,15 +27,6 @@ func (f *fakeStore) WriteTuples(_ context.Context, t []Tuple) error {
 func (f *fakeStore) DeleteTuples(_ context.Context, t []Tuple) error {
 	f.deleted = append(f.deleted, t...)
 	return nil
-}
-
-func event(t *testing.T, typ string, payload any) *types.OutboxEvent {
-	t.Helper()
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &types.OutboxEvent{EventType: typ, Payload: raw}
 }
 
 func TestAuthorizerDelegates(t *testing.T) {

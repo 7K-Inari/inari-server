@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/fleetmanager"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
@@ -23,11 +24,25 @@ type TenantResolver interface {
 	GetTenant(ctx context.Context, slug string) (*types.Organization, error)
 }
 
+type clusterControlPlaneAccess interface {
+	Register(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error)
+	List(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error)
+	Read(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error)
+	Cordon(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error)
+	Decommission(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error)
+	Review(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error)
+	Confirm(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error)
+	Manage(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error)
+}
+
 // Handler exposes the cluster registry REST surface.
 type Handler struct {
 	svc       *Service
 	tenants   TenantResolver
 	authz     authz.Authorizer
+	access    clusterControlPlaneAccess
+	semantic  bool
+	grants    ClusterAccessApplication
 	caps      CapabilitiesLister
 	issuerURL string
 	// Platform-declared agent compatibility policy (INARI_AGENT_* envs);
@@ -57,7 +72,9 @@ func (f CapabilitiesListerFunc) List(ctx context.Context, clusterID string) ([]t
 }
 
 func NewHandler(svc *Service, tenants TenantResolver, az authz.Authorizer, caps CapabilitiesLister) *Handler {
-	return &Handler{svc: svc, tenants: tenants, authz: az, caps: caps}
+	h := &Handler{svc: svc, tenants: tenants, authz: az, caps: caps}
+	h.access = &legacyClusterAccess{handler: h}
+	return h
 }
 
 // WithAccessInfo wires the platform OIDC issuer URL used by the cluster
@@ -134,13 +151,23 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Security:    httpserver.SecurityRequirement(),
 	}, h.createCluster)
 
-	huma.Register(api, huma.Operation{
-		OperationID: "listClusters",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/tenants/{org}/clusters",
-		Summary:     "List clusters of a tenant with connection health",
-		Security:    httpserver.SecurityRequirement(),
-	}, h.listClusters)
+	if h.semantic {
+		huma.Register(api, huma.Operation{
+			OperationID: "listClusters",
+			Method:      http.MethodGet,
+			Path:        "/api/v1/tenants/{org}/clusters",
+			Summary:     "List clusters of a tenant with connection health",
+			Security:    httpserver.SecurityRequirement(),
+		}, h.listClustersSemantic)
+	} else {
+		huma.Register(api, huma.Operation{
+			OperationID: "listClusters",
+			Method:      http.MethodGet,
+			Path:        "/api/v1/tenants/{org}/clusters",
+			Summary:     "List clusters of a tenant with connection health",
+			Security:    httpserver.SecurityRequirement(),
+		}, h.listClusters)
+	}
 
 	huma.Register(api, huma.Operation{
 		OperationID: "getCluster",
@@ -253,6 +280,9 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Summary:     "Rebind a cluster to a different baseline repo (Feature A)",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.rebindBaseline)
+	if h.semantic {
+		h.registerSemanticGrantRoutes(api)
+	}
 }
 
 type createClusterInput struct {
@@ -270,7 +300,7 @@ type clusterOutput struct {
 }
 
 func (h *Handler) createCluster(ctx context.Context, in *createClusterInput) (*clusterOutput, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Register(ctx, in.Org, "")
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +334,7 @@ type listClustersOutput struct {
 }
 
 func (h *Handler) listClusters(ctx context.Context, in *orgPathInput) (*listClustersOutput, error) {
-	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.List(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +356,7 @@ type clusterPathInput struct {
 }
 
 func (h *Handler) getCluster(ctx context.Context, in *clusterPathInput) (*clusterOutput, error) {
-	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +387,7 @@ type accessInfoOutput struct {
 // (EnsureKubectlClient); the API-server URL is never returned — the hub
 // doesn't know it (pull-only).
 func (h *Handler) getAccessInfo(ctx context.Context, in *clusterPathInput) (*accessInfoOutput, error) {
-	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +452,7 @@ type kubeconfigOutput struct {
 // getKubeconfig renders the canonical secret-free exec-credential
 // kubeconfig (plan §7.2) for download — the same renderer the CLI mirrors.
 func (h *Handler) getKubeconfig(ctx context.Context, in *kubeconfigInput) (*kubeconfigOutput, error) {
-	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +499,7 @@ type tokenOutput struct {
 }
 
 func (h *Handler) issueToken(ctx context.Context, in *clusterPathInput) (*tokenOutput, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Register(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +527,7 @@ type listTokensOutput struct {
 }
 
 func (h *Handler) listTokens(ctx context.Context, in *clusterPathInput) (*listTokensOutput, error) {
-	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +550,7 @@ type revokeTokenInput struct {
 }
 
 func (h *Handler) revokeToken(ctx context.Context, in *revokeTokenInput) (*struct{}, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Register(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -538,7 +568,7 @@ func (h *Handler) revokeToken(ctx context.Context, in *revokeTokenInput) (*struc
 }
 
 func (h *Handler) approveCluster(ctx context.Context, in *clusterPathInput) (*clusterOutput, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Register(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -558,7 +588,7 @@ func (h *Handler) approveCluster(ctx context.Context, in *clusterPathInput) (*cl
 }
 
 func (h *Handler) revokeCluster(ctx context.Context, in *clusterPathInput) (*struct{}, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Decommission(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +602,7 @@ func (h *Handler) revokeCluster(ctx context.Context, in *clusterPathInput) (*str
 }
 
 func (h *Handler) deleteCluster(ctx context.Context, in *clusterPathInput) (*struct{}, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Register(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -611,7 +641,7 @@ type decommissionOutput struct {
 }
 
 func (h *Handler) decommissionCluster(ctx context.Context, in *decommissionInput) (*decommissionOutput, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Decommission(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -636,7 +666,7 @@ func (h *Handler) decommissionCluster(ctx context.Context, in *decommissionInput
 
 // lifecycle runs a simple state-transition endpoint (cordon/uncordon).
 func (h *Handler) lifecycle(ctx context.Context, in *clusterPathInput, fn func(context.Context, string, string) (*types.Cluster, error)) (*clusterOutput, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Cordon(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -664,7 +694,7 @@ type rebindBaselineInput struct {
 }
 
 func (h *Handler) rebindBaseline(ctx context.Context, in *rebindBaselineInput) (*clusterOutput, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationClustersRegister)
+	org, id, err := h.access.Register(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +720,7 @@ type listCapabilitiesOutput struct {
 }
 
 func (h *Handler) listCapabilities(ctx context.Context, in *clusterPathInput) (*listCapabilitiesOutput, error) {
-	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -722,4 +752,52 @@ func (h *Handler) requireOrgCluster(ctx context.Context, orgID, clusterID string
 		return huma.Error404NotFound("cluster not found")
 	}
 	return nil
+}
+
+type legacyClusterAccess struct{ handler *Handler }
+
+func (a *legacyClusterAccess) Register(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error) {
+	org, id, err := orgauth.Authorize(ctx, a.handler.tenants, a.handler.authz, slug, authz.RelationClustersRegister)
+	if err != nil {
+		return nil, nil, err
+	}
+	if clusterID != "" {
+		if err := a.handler.requireOrgCluster(ctx, org.ID, clusterID); err != nil {
+			return nil, nil, err
+		}
+	}
+	return org, id, nil
+}
+
+func (a *legacyClusterAccess) List(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error) {
+	return orgauth.Authorize(ctx, a.handler.tenants, a.handler.authz, slug, authz.RelationTenantRead)
+}
+
+func (a *legacyClusterAccess) Read(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error) {
+	org, id, err := orgauth.Authorize(ctx, a.handler.tenants, a.handler.authz, slug, authz.RelationTenantRead)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := a.handler.requireOrgCluster(ctx, org.ID, clusterID); err != nil {
+		return nil, nil, err
+	}
+	return org, id, nil
+}
+
+func (a *legacyClusterAccess) Cordon(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error) {
+	return a.Register(ctx, slug, clusterID)
+}
+
+func (a *legacyClusterAccess) Decommission(ctx context.Context, slug, clusterID string) (*types.Organization, *authn.Identity, error) {
+	return a.Register(ctx, slug, clusterID)
+}
+
+func (a *legacyClusterAccess) Review(context.Context, string, string) (*types.Organization, *authn.Identity, error) {
+	return nil, nil, errors.New("clusterregistry: native grant review requires semantic authorization")
+}
+func (a *legacyClusterAccess) Confirm(context.Context, string, string) (*types.Organization, *authn.Identity, error) {
+	return nil, nil, errors.New("clusterregistry: native grant confirmation requires semantic authorization")
+}
+func (a *legacyClusterAccess) Manage(context.Context, string, string) (*types.Organization, *authn.Identity, error) {
+	return nil, nil, errors.New("clusterregistry: native grant management requires semantic authorization")
 }

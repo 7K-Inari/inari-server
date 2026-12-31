@@ -22,18 +22,32 @@ import (
 // service-account identity; it never replaces the org_creator check.
 const TenantProvisioningScope = "provisioning"
 
+type tenancyOrganizationAccess interface {
+	Read(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error)
+	Admin(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error)
+	WriteSettings(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error)
+	ManageMembers(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error)
+	ManageTeams(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error)
+	ManageIdentity(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error)
+	List(ctx context.Context, id *authn.Identity) ([]types.Organization, error)
+}
+
 // Handler exposes the tenancy REST surface.
 type Handler struct {
-	svc    *Service
-	authz  authz.Authorizer
-	scopes []config.ServiceScopes
+	svc         *Service
+	authz       authz.Authorizer
+	access      tenancyOrganizationAccess
+	legacyRoles bool
+	scopes      []config.ServiceScopes
 	// tenantProvisioningIdentities maps an allowed OAuth client ID (azp) to
 	// its exact Keycloak service-account subject.
 	tenantProvisioningIdentities map[string]string
 }
 
 func NewHandler(svc *Service, az authz.Authorizer) *Handler {
-	return &Handler{svc: svc, authz: az}
+	h := &Handler{svc: svc, authz: az, legacyRoles: true}
+	h.access = &legacyTenancyAccess{svc: svc, authz: az}
+	return h
 }
 
 func (h *Handler) WithTenantProvisioningIdentities(identities map[string]string) *Handler {
@@ -184,7 +198,9 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.removeMember)
 
 	h.registerIdentityRoutes(api)
-	h.registerRoleRoutes(api)
+	if h.legacyRoles {
+		h.registerRoleRoutes(api)
+	}
 	h.registerBrokerRoutes(api)
 }
 
@@ -289,26 +305,12 @@ func (h *Handler) listTenants(ctx context.Context, _ *struct{}) (*listTenantsOut
 	if id == nil {
 		return nil, huma.Error401Unauthorized("unauthenticated")
 	}
-	// Fine PEP: objects the caller may view per OpenFGA.
-	allowed, err := h.authz.ListObjects(ctx, authz.UserObject(id.Subject), authz.RelationTenantRead, authz.TypeOrganization)
-	if err != nil {
-		return nil, err
-	}
-	allowedSet := map[string]bool{}
-	for _, o := range allowed {
-		allowedSet[o] = true
-	}
-	all, err := h.svc.ListTenants(ctx)
+	all, err := h.access.List(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	out := &listTenantsOutput{}
-	for _, org := range all {
-		// Authorize by claim AND relationship store.
-		if id.MemberOf(org.Slug) && allowedSet[authz.OrgObject(org.ID)] {
-			out.Body.Tenants = append(out.Body.Tenants, org)
-		}
-	}
+	out.Body.Tenants = all
 	return out, nil
 }
 
@@ -317,7 +319,7 @@ type orgPathInput struct {
 }
 
 func (h *Handler) getTenant(ctx context.Context, in *orgPathInput) (*tenantOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +354,7 @@ type deleteTenantOutput struct {
 }
 
 func (h *Handler) deleteTenant(ctx context.Context, in *deleteTenantInput) (*deleteTenantOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantAdmin); err != nil {
+	if _, _, err := h.access.Admin(ctx, in.Org); err != nil {
 		// Platform org_creators may force-decommission a tenant whose admin
 		// chain is broken (e.g. orgs created before the org-admin bootstrap
 		// fix, where no org-admin exists at all).
@@ -385,7 +387,7 @@ type deletionDependenciesOutput struct {
 }
 
 func (h *Handler) deletionDependencies(ctx context.Context, in *orgPathInput) (*deletionDependenciesOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantAdmin); err != nil {
+	if _, _, err := h.access.Admin(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	blockers, err := h.svc.DeletionDependencies(ctx, in.Org)
@@ -426,7 +428,7 @@ func (h *Handler) authorizePlatform(ctx context.Context) error {
 }
 
 func (h *Handler) retryDeletion(ctx context.Context, in *orgPathInput) (*retryDeletionOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantAdmin); err != nil {
+	if _, _, err := h.access.Admin(ctx, in.Org); err != nil {
 		// A frozen org's tuples are already swept, so the original org-admin
 		// can no longer pass the org check; platform org_creators may retry.
 		if perr := h.authorizePlatform(ctx); perr != nil {
@@ -454,7 +456,7 @@ type listTeamsOutput struct {
 }
 
 func (h *Handler) listTeams(ctx context.Context, in *orgPathInput) (*listTeamsOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +487,7 @@ type listMembersOutput struct {
 }
 
 func (h *Handler) listMembers(ctx context.Context, in *listMembersInput) (*listMembersOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +516,7 @@ type addMemberInput struct {
 }
 
 func (h *Handler) addMember(ctx context.Context, in *addMemberInput) (*struct{}, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantMembersManage)
+	org, _, err := h.access.ManageMembers(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +545,7 @@ type removeMemberInput struct {
 }
 
 func (h *Handler) removeMember(ctx context.Context, in *removeMemberInput) (*struct{}, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantMembersManage)
+	org, _, err := h.access.ManageMembers(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +580,7 @@ func (h *Handler) updateTenant(ctx context.Context, in *updateTenantInput) (*ten
 	if hasControlCharacter(in.Body.DisplayName) {
 		return nil, huma.Error400BadRequest("displayName must not contain control characters")
 	}
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantSettingsWrite)
+	org, _, err := h.access.WriteSettings(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -614,7 +616,7 @@ type teamOutput struct {
 }
 
 func (h *Handler) createTeam(ctx context.Context, in *createTeamInput) (*teamOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantTeamsManage)
+	org, _, err := h.access.ManageTeams(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -647,7 +649,7 @@ type updateTeamInput struct {
 }
 
 func (h *Handler) updateTeam(ctx context.Context, in *updateTeamInput) (*teamOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantTeamsManage)
+	org, _, err := h.access.ManageTeams(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -672,7 +674,7 @@ func (h *Handler) updateTeam(ctx context.Context, in *updateTeamInput) (*teamOut
 }
 
 func (h *Handler) deleteTeam(ctx context.Context, in *teamPathInput) (*struct{}, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantTeamsManage)
+	org, _, err := h.access.ManageTeams(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -714,7 +716,7 @@ type listOrgMembersOutput struct {
 }
 
 func (h *Handler) listOrgMembers(ctx context.Context, in *listOrgMembersInput) (*listOrgMembersOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -736,7 +738,7 @@ type putMemberInput struct {
 }
 
 func (h *Handler) putMember(ctx context.Context, in *putMemberInput) (*struct{}, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantMembersManage)
+	org, _, err := h.access.ManageMembers(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -764,7 +766,7 @@ type removeOrgMemberInput struct {
 }
 
 func (h *Handler) removeOrgMember(ctx context.Context, in *removeOrgMemberInput) (*struct{}, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantMembersManage)
+	org, _, err := h.access.ManageMembers(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -795,31 +797,85 @@ func ensureOrgActive(org *types.Organization) error {
 	return nil
 }
 
-// authorizeOrg performs coarse PEP (org claim) + fine PEP (OpenFGA Check).
+// authorizeOrg retains the legacy V1 role-route PEP. Semantic construction does
+// not register those routes and uses tenancyOrganizationAccess everywhere else.
 func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, error) {
+	org, _, err := authorizeLegacyOrganization(ctx, h.svc, h.authz, slug, relation)
+	return org, err
+}
+
+type legacyTenancyAccess struct {
+	svc   *Service
+	authz authz.Authorizer
+}
+
+func authorizeLegacyOrganization(ctx context.Context, svc *Service, az authz.Authorizer, slug, relation string) (*types.Organization, *authn.Identity, error) {
 	id := identity(ctx)
+	if id == nil {
+		return nil, nil, huma.Error401Unauthorized("unauthenticated")
+	}
+	if !id.MemberOf(slug) {
+		return nil, nil, huma.Error403Forbidden("not a member of this organization")
+	}
+	org, err := svc.GetTenant(ctx, slug)
+	if errors.Is(err, ErrOrgNotFound) {
+		return nil, nil, huma.Error404NotFound("organization not found")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	ok, err := az.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok {
+		return nil, nil, huma.Error403Forbidden("insufficient permissions")
+	}
+	return org, id, nil
+}
+
+func (a *legacyTenancyAccess) Read(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error) {
+	return authorizeLegacyOrganization(ctx, a.svc, a.authz, slug, authz.RelationTenantRead)
+}
+func (a *legacyTenancyAccess) Admin(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error) {
+	return authorizeLegacyOrganization(ctx, a.svc, a.authz, slug, authz.RelationTenantAdmin)
+}
+func (a *legacyTenancyAccess) WriteSettings(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error) {
+	return authorizeLegacyOrganization(ctx, a.svc, a.authz, slug, authz.RelationTenantSettingsWrite)
+}
+func (a *legacyTenancyAccess) ManageMembers(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error) {
+	return authorizeLegacyOrganization(ctx, a.svc, a.authz, slug, authz.RelationTenantMembersManage)
+}
+func (a *legacyTenancyAccess) ManageTeams(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error) {
+	return authorizeLegacyOrganization(ctx, a.svc, a.authz, slug, authz.RelationTenantTeamsManage)
+}
+func (a *legacyTenancyAccess) ManageIdentity(ctx context.Context, slug string) (*types.Organization, *authn.Identity, error) {
+	return authorizeLegacyOrganization(ctx, a.svc, a.authz, slug, authz.RelationTenantIdentityManage)
+}
+
+func (a *legacyTenancyAccess) List(ctx context.Context, id *authn.Identity) ([]types.Organization, error) {
 	if id == nil {
 		return nil, huma.Error401Unauthorized("unauthenticated")
 	}
-	// Coarse PEP: tenant comes from the token claim, never the URL alone.
-	if !id.MemberOf(slug) {
-		return nil, huma.Error403Forbidden("not a member of this organization")
-	}
-	org, err := h.svc.GetTenant(ctx, slug)
-	if errors.Is(err, ErrOrgNotFound) {
-		return nil, huma.Error404NotFound("organization not found")
-	}
+	allowed, err := a.authz.ListObjects(ctx, authz.UserObject(id.Subject), authz.RelationTenantRead, authz.TypeOrganization)
 	if err != nil {
 		return nil, err
 	}
-	ok, err := h.authz.Check(ctx, authz.UserObject(id.Subject), relation, authz.OrgObject(org.ID))
+	allowedSet := map[string]bool{}
+	for _, object := range allowed {
+		allowedSet[object] = true
+	}
+	all, err := a.svc.ListTenants(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, huma.Error403Forbidden("insufficient permissions")
+	out := make([]types.Organization, 0, len(all))
+	for _, org := range all {
+		if id.MemberOf(org.Slug) && allowedSet[authz.OrgObject(org.ID)] {
+			out = append(out, org)
+		}
 	}
-	return org, nil
+	return out, nil
 }
 
 func identity(ctx context.Context) *authn.Identity {

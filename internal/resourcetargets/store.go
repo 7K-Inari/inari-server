@@ -96,6 +96,52 @@ func (s *Store) List(ctx context.Context, q db.Querier, orgID, capability string
 	return out, rows.Err()
 }
 
+// ListCandidates returns one stable SQL page before IAM filtering. The cursor
+// always advances past the last SQL row, including rows later denied by IAM.
+func (s *Store) ListCandidates(ctx context.Context, q db.Querier, orgID, capability string, resourceRef *TargetResourceRef, after *TargetCursor, limit int) ([]*Target, *TargetCursor, error) {
+	if limit < 1 || limit > semanticTargetPageSize {
+		return nil, nil, fmt.Errorf("resourcetargets: candidate limit must be between 1 and %d", semanticTargetPageSize)
+	}
+	resourceKind, resourceID := "", ""
+	if resourceRef != nil {
+		if resourceRef.Kind == "" || resourceRef.ID == "" {
+			return nil, nil, errors.New("resourcetargets: resource filter requires kind and ID")
+		}
+		resourceKind, resourceID = resourceRef.Kind, resourceRef.ID
+	}
+	afterName, afterID := "", ""
+	if after != nil {
+		if after.Name == "" || after.ID == "" {
+			return nil, nil, errors.New("resourcetargets: invalid candidate cursor")
+		}
+		afterName, afterID = after.Name, after.ID
+	}
+	rows, err := q.Query(ctx, `SELECT `+targetColumns+` FROM resource_targets
+		WHERE org_id=$1 AND ($2='' OR capability=$2) AND ($3='' OR resource_kind=$3) AND ($4='' OR resource_id=$4)
+		  AND ($5='' OR name>$5 OR (name=$5 AND id>$6))
+		ORDER BY name,id LIMIT $7`, orgID, capability, resourceKind, resourceID, afterName, afterID, limit+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	targets := make([]*Target, 0, limit+1)
+	for rows.Next() {
+		target, err := scanTarget(rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		targets = append(targets, target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(targets) <= limit {
+		return targets, nil, nil
+	}
+	next := &TargetCursor{Name: targets[limit-1].Name, ID: targets[limit-1].ID}
+	return targets[:limit], next, nil
+}
+
 // ListAll feeds authorization convergence. Deleting organizations are skipped
 // so this reconciler cannot resurrect tuples retracted by tenant teardown.
 func (s *Store) ListAll(ctx context.Context, q db.Querier) ([]*Target, error) {

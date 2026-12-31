@@ -276,7 +276,12 @@ func (s *Service) List(ctx context.Context, orgID string, f ListFilters) ([]Inst
 	if err != nil {
 		return nil, err
 	}
+	return s.withBadges(ctx, instances)
+}
+
+func (s *Service) withBadges(ctx context.Context, instances []types.ResourceInstance) ([]InstanceView, error) {
 	var latest map[string]string
+	var err error
 	if s.catalog != nil {
 		seen := map[string]bool{}
 		var ids []string

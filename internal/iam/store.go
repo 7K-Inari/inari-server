@@ -1175,99 +1175,31 @@ func sanitizeProjectionError(message string) string {
 }
 
 func (s *Store) CreateClusterAccessGrant(ctx context.Context, orgID, clusterID, team string, profile ClusterAccessProfile, actor string) (ClusterAccessGrant, error) {
-	if !validClusterAccessProfile(profile) {
-		return ClusterAccessGrant{}, &ValidationError{Field: "profile", Code: "invalid_profile", Message: "unknown ClusterAccessGrant profile"}
-	}
 	var grant ClusterAccessGrant
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
-		if err := lockActiveLifecycleOrganization(ctx, tx, orgID); err != nil {
-			return err
-		}
-		var clusterExists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clusters WHERE org_id=$1 AND id=$2)`, orgID, clusterID).Scan(&clusterExists); err != nil {
-			return err
-		}
-		if !clusterExists {
-			return fmt.Errorf("%w: cluster %s", ErrInvalidReference, clusterID)
-		}
-		var teamID string
-		err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE org_id=$1 AND name=$2 AND deleted_at IS NULL`, orgID, team).Scan(&teamID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: team %s", ErrInactiveSubject, team)
-		}
-		if err != nil {
-			return err
-		}
-		grant = ClusterAccessGrant{OrgID: orgID, ClusterID: clusterID, TeamID: teamID, Profile: profile, State: GrantProposed, Revision: 1, ProposedBy: actor}
-		return tx.QueryRow(ctx, `INSERT INTO cluster_access_grants(org_id,cluster_id,team_id,profile,proposed_by)
-			VALUES ($1,$2,$3,$4,$5) RETURNING id,created_at,updated_at`, orgID, clusterID, teamID, profile, actor).Scan(&grant.ID, &grant.CreatedAt, &grant.UpdatedAt)
+		var err error
+		grant, err = createClusterAccessGrant(ctx, tx, orgID, clusterID, team, profile, actor)
+		return err
 	})
 	return grant, mapWriteError(err)
 }
 
 func (s *Store) AdjustClusterAccessGrant(ctx context.Context, orgID, id string, profile ClusterAccessProfile, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
-	if !validClusterAccessProfile(profile) {
-		return ClusterAccessGrant{}, &ValidationError{Field: "profile", Code: "invalid_profile", Message: "unknown ClusterAccessGrant profile"}
-	}
 	var result ClusterAccessGrant
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
-		grant, err := getGrantForUpdate(ctx, tx, orgID, id)
-		if err != nil {
-			return err
-		}
-		if grant.Revision != expectedRevision {
-			return ErrStaleRevision
-		}
-		if grant.State != GrantProposed {
-			return fmt.Errorf("%w: only proposed grants can be adjusted", ErrConflict)
-		}
-		result = grant
-		result.Profile = profile
-		result.Revision++
-		result.ProposedBy = actor
-		return tx.QueryRow(ctx, `UPDATE cluster_access_grants SET profile=$3,proposed_by=$4,revision=revision+1,updated_at=now()
-			WHERE org_id=$1 AND id=$2 RETURNING updated_at`, orgID, id, profile, actor).Scan(&result.UpdatedAt)
+		var err error
+		result, err = adjustClusterAccessGrant(ctx, tx, orgID, id, profile, expectedRevision, actor)
+		return err
 	})
 	return result, err
 }
 
 func (s *Store) ConfirmClusterAccessGrant(ctx context.Context, orgID, id string, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
-	if strings.TrimSpace(actor) == "" {
-		return ClusterAccessGrant{}, &ValidationError{Field: "actor", Code: "required", Message: "confirmation actor is required"}
-	}
 	var result ClusterAccessGrant
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
-		if err := lockActiveLifecycleOrganization(ctx, tx, orgID); err != nil {
-			return err
-		}
-		grant, err := getGrantForUpdate(ctx, tx, orgID, id)
-		if err != nil {
-			return err
-		}
-		if grant.Revision != expectedRevision {
-			return ErrStaleRevision
-		}
-		if grant.State != GrantProposed {
-			return fmt.Errorf("%w: only proposed grants can be confirmed", ErrConflict)
-		}
-		var activeTeam bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams WHERE org_id=$1 AND id=$2 AND deleted_at IS NULL)`, orgID, grant.TeamID).Scan(&activeTeam); err != nil {
-			return err
-		}
-		if !activeTeam {
-			return fmt.Errorf("%w: team %s", ErrInactiveSubject, grant.TeamID)
-		}
-		result = grant
-		result.State = GrantConfirmed
-		result.Revision++
-		result.ConfirmedBy = actor
-		var confirmedAt time.Time
-		if err := tx.QueryRow(ctx, `UPDATE cluster_access_grants SET state='confirmed',confirmed_by=$3,confirmed_at=now(),revision=revision+1,updated_at=now()
-			WHERE org_id=$1 AND id=$2 RETURNING confirmed_at,updated_at`, orgID, id, actor).Scan(&confirmedAt, &result.UpdatedAt); err != nil {
-			return err
-		}
-		result.ConfirmedAt = &confirmedAt
-		return nil
+		var err error
+		result, err = confirmClusterAccessGrant(ctx, tx, orgID, id, expectedRevision, actor)
+		return err
 	})
 	return result, err
 }
@@ -1275,26 +1207,9 @@ func (s *Store) ConfirmClusterAccessGrant(ctx context.Context, orgID, id string,
 func (s *Store) DeactivateClusterAccessGrant(ctx context.Context, orgID, id string, expectedRevision int64) (ClusterAccessGrant, error) {
 	var result ClusterAccessGrant
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
-		grant, err := getGrantForUpdate(ctx, tx, orgID, id)
-		if err != nil {
-			return err
-		}
-		if grant.Revision != expectedRevision {
-			return ErrStaleRevision
-		}
-		if grant.State == GrantDeactivated {
-			return fmt.Errorf("%w: grant is already deactivated", ErrConflict)
-		}
-		result = grant
-		result.State = GrantDeactivated
-		result.Revision++
-		var deactivatedAt time.Time
-		if err := tx.QueryRow(ctx, `UPDATE cluster_access_grants SET state='deactivated',deactivated_at=now(),revision=revision+1,updated_at=now()
-			WHERE org_id=$1 AND id=$2 RETURNING deactivated_at,updated_at`, orgID, id).Scan(&deactivatedAt, &result.UpdatedAt); err != nil {
-			return err
-		}
-		result.DeactivatedAt = &deactivatedAt
-		return nil
+		var err error
+		result, err = deactivateClusterAccessGrant(ctx, tx, orgID, id, expectedRevision)
+		return err
 	})
 	return result, err
 }

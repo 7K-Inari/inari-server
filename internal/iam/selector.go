@@ -136,6 +136,19 @@ func canonicalStoredResourceID(kind, storedID string) string {
 		return strings.TrimPrefix(storedID, "rollout:")
 	case "drift_event":
 		return strings.TrimPrefix(storedID, "drift:")
+	case "notification_endpoint":
+		return strings.TrimPrefix(storedID, "nep:")
+	case "secret_store":
+		return strings.TrimPrefix(storedID, "secretstore:")
+	case "scaffold_run":
+		if !strings.HasPrefix(storedID, "run:") {
+			return ""
+		}
+		trimmed := strings.TrimPrefix(storedID, "run:")
+		if strings.HasPrefix(trimmed, "run:") || !validCanonicalID(trimmed, true) {
+			return ""
+		}
+		return trimmed
 	default:
 		return storedID
 	}

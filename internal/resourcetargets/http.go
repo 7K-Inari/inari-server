@@ -20,9 +20,10 @@ type TenantResolver interface {
 }
 
 type Handler struct {
-	svc     *Service
-	tenants TenantResolver
-	authz   authz.Authorizer
+	svc      *Service
+	tenants  TenantResolver
+	authz    authz.Authorizer
+	semantic bool
 }
 
 func NewHandler(svc *Service, tenants TenantResolver, az authz.Authorizer) *Handler {
@@ -33,9 +34,15 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{OperationID: "listResourceTargetProviders", Method: http.MethodGet,
 		Path: "/api/v1/tenants/{org}/resource-target-providers", Summary: "List resource target provider config and UI schemas",
 		Security: httpserver.SecurityRequirement()}, h.providers)
-	huma.Register(api, huma.Operation{OperationID: "listResourceTargets", Method: http.MethodGet,
-		Path: "/api/v1/tenants/{org}/resource-targets", Summary: "List caller-entitled shared resource targets",
-		Security: httpserver.SecurityRequirement()}, h.list)
+	if h.semantic {
+		huma.Register(api, huma.Operation{OperationID: "listResourceTargets", Method: http.MethodGet,
+			Path: "/api/v1/tenants/{org}/resource-targets", Summary: "List caller-entitled shared resource targets",
+			Security: httpserver.SecurityRequirement()}, h.listSemantic)
+	} else {
+		huma.Register(api, huma.Operation{OperationID: "listResourceTargets", Method: http.MethodGet,
+			Path: "/api/v1/tenants/{org}/resource-targets", Summary: "List caller-entitled shared resource targets",
+			Security: httpserver.SecurityRequirement()}, h.list)
+	}
 	huma.Register(api, huma.Operation{OperationID: "registerResourceTarget", Method: http.MethodPost,
 		Path: "/api/v1/tenants/{org}/resource-targets", Summary: "Adopt an existing inventory resource as a shared target",
 		Security: httpserver.SecurityRequirement()}, h.create)
@@ -48,12 +55,14 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{OperationID: "deleteResourceTarget", Method: http.MethodDelete,
 		Path: "/api/v1/tenants/{org}/resource-targets/{id}", Summary: "Delete a target overlay without deleting its resource",
 		Security: httpserver.SecurityRequirement()}, h.delete)
-	huma.Register(api, huma.Operation{OperationID: "setResourceTargetGrant", Method: http.MethodPut,
-		Path: "/api/v1/tenants/{org}/resource-targets/{id}/grants/{teamId}", Summary: "Set a team's view, use, or provision grant",
-		Security: httpserver.SecurityRequirement()}, h.setGrant)
-	huma.Register(api, huma.Operation{OperationID: "revokeResourceTargetGrant", Method: http.MethodDelete,
-		Path: "/api/v1/tenants/{org}/resource-targets/{id}/grants/{teamId}", Summary: "Revoke a team's target grant",
-		Security: httpserver.SecurityRequirement()}, h.revokeGrant)
+	if !h.semantic {
+		huma.Register(api, huma.Operation{OperationID: "setResourceTargetGrant", Method: http.MethodPut,
+			Path: "/api/v1/tenants/{org}/resource-targets/{id}/grants/{teamId}", Summary: "Set a team's view, use, or provision grant",
+			Security: httpserver.SecurityRequirement()}, h.setGrant)
+		huma.Register(api, huma.Operation{OperationID: "revokeResourceTargetGrant", Method: http.MethodDelete,
+			Path: "/api/v1/tenants/{org}/resource-targets/{id}/grants/{teamId}", Summary: "Revoke a team's target grant",
+			Security: httpserver.SecurityRequirement()}, h.revokeGrant)
+	}
 }
 
 func (h *Handler) authorize(ctx context.Context, slug string, manage bool) (*types.Organization, *authn.Identity, error) {
@@ -74,7 +83,7 @@ func (h *Handler) authorize(ctx context.Context, slug string, manage bool) (*typ
 	if manage && org.Status != types.OrgStatusActive {
 		return nil, nil, huma.Error409Conflict("tenant is being deleted and no longer accepts changes")
 	}
-	if manage {
+	if manage && !h.semantic {
 		allowed, err := h.authz.Check(ctx, authz.UserObject(id.Subject), authz.RelationResourceTargetsManage, authz.OrgObject(org.ID))
 		if err != nil {
 			return nil, nil, huma.Error503ServiceUnavailable("authorization backend unavailable")
@@ -160,7 +169,7 @@ func (h *Handler) list(ctx context.Context, in *listInput) (*listOutput, error) 
 	}
 	targets, err := h.svc.List(ctx, org.ID, id.Subject, filter)
 	if err != nil {
-		return nil, targetHTTPError(err)
+		return nil, h.targetError(err)
 	}
 	out := &listOutput{}
 	out.Body.Targets = targets
@@ -194,7 +203,7 @@ func (h *Handler) create(ctx context.Context, in *createInput) (*targetOutput, e
 		Config: in.Body.Config, IsDefault: in.Body.IsDefault,
 	})
 	if err != nil {
-		return nil, targetHTTPError(err)
+		return nil, h.targetError(err)
 	}
 	out := &targetOutput{}
 	out.Body.Target = target
@@ -213,7 +222,7 @@ func (h *Handler) get(ctx context.Context, in *targetInput) (*targetOutput, erro
 	}
 	target, err := h.svc.Get(ctx, org.ID, id.Subject, in.ID)
 	if err != nil {
-		return nil, targetHTTPError(err)
+		return nil, h.targetError(err)
 	}
 	out := &targetOutput{}
 	out.Body.Target = target
@@ -241,7 +250,7 @@ func (h *Handler) update(ctx context.Context, in *updateInput) (*targetOutput, e
 		Name: in.Body.Name, Config: in.Body.Config, Enabled: in.Body.Enabled, IsDefault: in.Body.IsDefault, Revision: in.Body.Revision,
 	})
 	if err != nil {
-		return nil, targetHTTPError(err)
+		return nil, h.targetError(err)
 	}
 	out := &targetOutput{}
 	out.Body.Target = target
@@ -260,7 +269,7 @@ func (h *Handler) delete(ctx context.Context, in *targetInput) (*deleteOutput, e
 		return nil, err
 	}
 	if err := h.svc.Delete(ctx, org.ID, in.ID, "user:"+id.Subject); err != nil {
-		return nil, targetHTTPError(err)
+		return nil, h.targetError(err)
 	}
 	out := &deleteOutput{}
 	out.Body.Deleted = true
@@ -289,7 +298,7 @@ func (h *Handler) setGrant(ctx context.Context, in *grantInput) (*grantOutput, e
 	}
 	grant, err := h.svc.SetGrant(ctx, org.ID, in.ID, in.TeamID, Action(in.Body.Relation), "user:"+id.Subject)
 	if err != nil {
-		return nil, targetHTTPError(err)
+		return nil, h.targetError(err)
 	}
 	out := &grantOutput{}
 	out.Body.Grant = grant
@@ -308,7 +317,7 @@ func (h *Handler) revokeGrant(ctx context.Context, in *revokeInput) (*deleteOutp
 		return nil, err
 	}
 	if err := h.svc.RevokeGrant(ctx, org.ID, in.ID, in.TeamID, "user:"+id.Subject); err != nil {
-		return nil, targetHTTPError(err)
+		return nil, h.targetError(err)
 	}
 	out := &deleteOutput{}
 	out.Body.Deleted = true

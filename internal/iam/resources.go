@@ -113,6 +113,9 @@ func (r *SQLResourceResolver) ResolveIdentitySelection(ctx context.Context, orgI
 	if selection.ResourceType == "organization" {
 		return r.resolveOrganizationSelection(ctx, orgID, selection)
 	}
+	if _, ok := structuralQueryForKind(selection.ResourceType); ok {
+		return r.resolveStructuralOrganizationSelection(ctx, orgID, selection)
+	}
 	if selection.ResourceType == "cluster" || selection.ResourceType == "resource_instance" || selection.ResourceType == "resource_target" || selection.ResourceType == "addon" {
 		return r.resolveInventorySelection(ctx, orgID, selection)
 	}
@@ -169,6 +172,70 @@ func finishStatementResolution(orgID string, selection statementSelection, attes
 	return StatementResolution{Selection: selection, Attestations: attestations, Resolution: resolution}, nil
 }
 
+func (r *SQLResourceResolver) resolveStructuralOrganizationSelection(ctx context.Context, orgID string, selection statementSelection) (StatementResolution, error) {
+	if _, ok := structuralQueryForKind(selection.ResourceType); !ok {
+		return StatementResolution{}, fmt.Errorf("%w: exact or typed resolution for %s is not supported", ErrResourceResolution, selection.ResourceType)
+	}
+	if selection.Mode == selectionExact {
+		attestations := make([]ResourceAttestation, 0, len(selection.Resources))
+		for _, irn := range selection.Resources {
+			if irn.WholeType {
+				continue
+			}
+			matches, err := r.queryStructuralOrganizationResources(ctx, orgID, selection.ResourceType, irn.ResourceID, 2)
+			if err != nil {
+				return StatementResolution{}, err
+			}
+			if len(matches) == 0 {
+				return StatementResolution{}, fmt.Errorf("%w: %s", ErrResourceNotFound, irn.String())
+			}
+			if len(matches) != 1 {
+				return StatementResolution{}, fmt.Errorf("%w: canonical resource ID collision for %s", ErrResourceResolution, irn.ResourceID)
+			}
+			attestations = append(attestations, matches...)
+		}
+		return finishStatementResolution(orgID, selection, attestations)
+	}
+	matches, err := r.queryStructuralOrganizationResources(ctx, orgID, selection.ResourceType, "", r.limits.MaxCandidates+1)
+	if err != nil {
+		return StatementResolution{}, err
+	}
+	if len(matches) > r.limits.MaxCandidates {
+		return StatementResolution{}, fmt.Errorf("%w: candidates exceed %d", ErrResourceResolutionLimit, r.limits.MaxCandidates)
+	}
+	if len(matches) > r.limits.MaxMatches {
+		return StatementResolution{}, fmt.Errorf("%w: matches exceed %d", ErrResourceResolutionLimit, r.limits.MaxMatches)
+	}
+	return finishStatementResolution(orgID, selection, matches)
+}
+
+func structuralStoredIDPrefix(kind string) string {
+	switch kind {
+	case "cloud_account":
+		return "cloudaccount:"
+	case "policy_pack":
+		return "policypack:"
+	case "cluster_set":
+		return "clusterset:"
+	case "tenant_zone":
+		return "zone:"
+	case "extension":
+		return "extension:"
+	case "rollout":
+		return "rollout:"
+	case "drift_event":
+		return "drift:"
+	case "notification_endpoint":
+		return "nep:"
+	case "secret_store":
+		return "secretstore:"
+	case "scaffold_run":
+		return "run:"
+	default:
+		return ""
+	}
+}
+
 type structuralQuerySpec struct {
 	table     string
 	orgColumn string
@@ -179,8 +246,7 @@ type structuralQuerySpec struct {
 func structuralQueryForKind(kind string) (structuralQuerySpec, bool) {
 	specs := map[string]structuralQuerySpec{
 		"approval_request":      {table: "approval_requests", orgColumn: "org_id", idColumn: "id"},
-		"audit_event":           {table: "audit_events", orgColumn: "org_id", idColumn: "id"},
-		"cloud_account":         {table: "cloud_accounts", orgColumn: "org_id", idColumn: "account_id"},
+		"cloud_account":         {table: "cloud_accounts", orgColumn: "org_id", idColumn: "id"},
 		"cluster_set":           {table: "cluster_sets", orgColumn: "org_id", idColumn: "id"},
 		"drift_event":           {table: "drift_events", orgColumn: "org_id", idColumn: "id"},
 		"extension":             {table: "extensions", orgColumn: "org_id", idColumn: "id"},
@@ -189,7 +255,7 @@ func structuralQueryForKind(kind string) (structuralQuerySpec, bool) {
 		"rollout":               {table: "rollouts", orgColumn: "org_id", idColumn: "id"},
 		"scaffold_run":          {table: "scaffold_runs", orgColumn: "org_id", idColumn: "id"},
 		"secret_store":          {table: "secret_stores", orgColumn: "org_id", idColumn: "id"},
-		"tenant_zone":           {table: "tenant_zones", orgColumn: "org_id", idColumn: "id", condition: "state <> 'closed'"},
+		"tenant_zone":           {table: "tenant_zones", orgColumn: "owner_org_id", idColumn: "id", condition: "state <> 'closed'"},
 	}
 	spec, ok := specs[kind]
 	return spec, ok
@@ -204,6 +270,11 @@ func (r *SQLResourceResolver) LoadStructuralParents(ctx context.Context, orgID s
 	limit := min(r.limits.MaxCandidates, r.limits.MaxWork)
 	out := make([]ResourceAttestation, 0)
 	for _, resource := range authz.CanonicalActionRegistry().Resources() {
+		// Audit APIs use organization-level read/export decisions. Per-event parent
+		// tuples would make every audit append unboundedly grow FGA desired state.
+		if resource.Kind == "audit_event" {
+			continue
+		}
 		var structuralParent *authz.ParentSpec
 		for _, parent := range resource.Parents {
 			if parent.Purpose == authz.ParentEdgeStructural {
@@ -225,7 +296,7 @@ func (r *SQLResourceResolver) LoadStructuralParents(ctx context.Context, orgID s
 			if structuralParent.Kind != "organization" {
 				return nil, fmt.Errorf("%w: no structural query for %s parent %s", ErrResourceResolution, resource.Kind, structuralParent.Kind)
 			}
-			matches, err = r.queryStructuralOrganizationResources(ctx, orgID, resource.Kind, remaining)
+			matches, err = r.queryStructuralOrganizationResources(ctx, orgID, resource.Kind, "", remaining)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("structural %s resolution: %w", resource.Kind, err)
@@ -239,7 +310,7 @@ func (r *SQLResourceResolver) LoadStructuralParents(ctx context.Context, orgID s
 	return out, nil
 }
 
-func (r *SQLResourceResolver) queryStructuralOrganizationResources(ctx context.Context, orgID, kind string, limit int) ([]ResourceAttestation, error) {
+func (r *SQLResourceResolver) queryStructuralOrganizationResources(ctx context.Context, orgID, kind, exactID string, limit int) ([]ResourceAttestation, error) {
 	if limit <= 0 || limit > r.limits.MaxWork {
 		return nil, fmt.Errorf("%w: structural query work exceeds %d", ErrResourceResolutionLimit, r.limits.MaxWork)
 	}
@@ -247,12 +318,17 @@ func (r *SQLResourceResolver) queryStructuralOrganizationResources(ctx context.C
 	if !ok {
 		return nil, fmt.Errorf("%w: no reviewed structural query for %s", ErrResourceResolution, kind)
 	}
-	where := spec.orgColumn + "=$1"
+	where := []string{spec.orgColumn + "=$1"}
+	args := []any{orgID}
 	if spec.condition != "" {
-		where += " AND " + spec.condition
+		where = append(where, spec.condition)
 	}
-	query := `SELECT ` + spec.idColumn + ` FROM ` + spec.table + ` WHERE ` + where + ` ORDER BY ` + spec.idColumn + ` LIMIT $2`
-	rows, err := r.querier.Query(ctx, query, orgID, limit)
+	if exactID != "" {
+		where, args = addCanonicalIDFilter(where, args, spec.idColumn, structuralStoredIDPrefix(kind), exactID)
+	}
+	args = append(args, limit)
+	query := `SELECT ` + spec.idColumn + ` FROM ` + spec.table + ` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + spec.idColumn + ` LIMIT $` + fmt.Sprint(len(args))
+	rows, err := r.querier.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +338,9 @@ func (r *SQLResourceResolver) queryStructuralOrganizationResources(ctx context.C
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
+		}
+		if exactID != "" && canonicalStoredResourceID(kind, id) != exactID {
+			return nil, fmt.Errorf("%w: stored %s identity %q does not match requested canonical ID %q", ErrResourceResolution, kind, id, exactID)
 		}
 		attestation, err := inventoryAttestation(orgID, kind, inventoryResolutionRow{id: id})
 		if err != nil {

@@ -93,7 +93,12 @@ func (s *Service) reapExpired(ctx context.Context) {
 	if s.cfg.RunTTL <= 0 {
 		return
 	}
-	n, err := s.store.DeleteTerminalRuns(ctx, s.db.Pool, time.Now().Add(-s.cfg.RunTTL))
+	var n int64
+	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		n, err = s.store.DeleteTerminalRuns(ctx, tx, time.Now().Add(-s.cfg.RunTTL))
+		return err
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("scaffold: run reaper failed", "error", err)

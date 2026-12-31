@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/types"
@@ -190,6 +191,44 @@ func (s *Store) ListClusters(ctx context.Context, q db.Querier, orgID string) ([
 		out = append(out, *c)
 	}
 	return out, rows.Err()
+}
+
+// ListClusterCandidates returns one stable SQL page before semantic IAM filtering.
+func (s *Store) ListClusterCandidates(ctx context.Context, q db.Querier, orgID string, after *ClusterCursor, limit int) ([]types.Cluster, *ClusterCursor, error) {
+	if limit < 1 || limit > semanticClusterPageSize {
+		return nil, nil, fmt.Errorf("clusterregistry: candidate limit must be between 1 and %d", semanticClusterPageSize)
+	}
+	afterID := ""
+	var afterCreatedAt time.Time
+	if after != nil {
+		if after.ID == "" || after.CreatedAt.IsZero() {
+			return nil, nil, errors.New("clusterregistry: invalid candidate cursor")
+		}
+		afterID, afterCreatedAt = after.ID, after.CreatedAt
+	}
+	rows, err := q.Query(ctx, `SELECT `+clusterCols+` FROM clusters
+		WHERE org_id=$1 AND ($2='' OR (created_at,id)>($3,$2))
+		ORDER BY created_at,id LIMIT $4`, orgID, afterID, afterCreatedAt, limit+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	clusters := make([]types.Cluster, 0, limit+1)
+	for rows.Next() {
+		cluster, err := scanCluster(rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		clusters = append(clusters, *cluster)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(clusters) <= limit {
+		return clusters, nil, nil
+	}
+	next := &ClusterCursor{CreatedAt: clusters[limit-1].CreatedAt, ID: clusters[limit-1].ID}
+	return clusters[:limit], next, nil
 }
 
 // DeleteCluster removes the cluster row; registration tokens cascade away.
@@ -387,6 +426,8 @@ type Service struct {
 	planLimits       planlimits.PlanLimitsProvider
 	limitEvaluator   planlimits.Evaluator
 	metering         planlimits.MeteringEventEmitter
+	semanticAuthz    authz.SemanticAuthorizer
+	grantProposals   clusterGrantProposalWriter
 }
 
 // InventoryStore is the inventory module seam for baseline repo operations
@@ -552,6 +593,11 @@ func (s *Service) CreateCluster(ctx context.Context, actor, orgID, name string, 
 		}
 		if err := s.store.CreateCluster(ctx, tx, c); err != nil {
 			return err
+		}
+		if s.grantProposals != nil {
+			if err := s.grantProposals.ProposeClusterRegistrationDefaults(ctx, tx, orgID, c.ID, actor); err != nil {
+				return err
+			}
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: orgID, Actor: actor, Action: "cluster.created", ObjectType: "cluster", ObjectID: c.ID,

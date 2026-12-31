@@ -121,6 +121,9 @@ type ListFilter struct {
 	ResourceRef        *TargetResourceRef
 	Action             Action
 	IncludeUnavailable bool
+	// Limit and Cursor are used only by the unregistered semantic candidate-first path.
+	Limit  int
+	Cursor *TargetCursor
 }
 
 type ResolveInput struct {

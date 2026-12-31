@@ -11,7 +11,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -71,7 +70,7 @@ type listBrokeredIdPsOutput struct {
 }
 
 func (h *Handler) listBrokeredIdPs(ctx context.Context, in *orgPathInput) (*listBrokeredIdPsOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage)
+	org, _, err := h.access.ManageIdentity(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +107,7 @@ type brokeredIdPOutput struct {
 }
 
 func (h *Handler) createBrokeredIdP(ctx context.Context, in *createBrokeredIdPInput) (*brokeredIdPOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	id := identity(ctx)
@@ -131,7 +130,7 @@ type brokeredIdPPathInput struct {
 }
 
 func (h *Handler) getBrokeredIdP(ctx context.Context, in *brokeredIdPPathInput) (*brokeredIdPOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	broker, err := h.svc.GetBrokeredIdP(ctx, in.Org, in.Alias)
@@ -151,7 +150,7 @@ type updateBrokeredIdPInput struct {
 }
 
 func (h *Handler) updateBrokeredIdP(ctx context.Context, in *updateBrokeredIdPInput) (*brokeredIdPOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	broker, err := h.svc.GetBrokeredIdP(ctx, in.Org, in.Alias)
@@ -185,7 +184,7 @@ func (h *Handler) updateBrokeredIdP(ctx context.Context, in *updateBrokeredIdPIn
 }
 
 func (h *Handler) deleteBrokeredIdP(ctx context.Context, in *brokeredIdPPathInput) (*struct{}, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	id := identity(ctx)

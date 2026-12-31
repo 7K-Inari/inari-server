@@ -186,6 +186,40 @@ func (s *Store) ListOrganizations(ctx context.Context, q db.Querier) ([]types.Or
 	return out, rows.Err()
 }
 
+// ListActiveOrganizationCandidates returns one stable page of organizations
+// where userID is an active organization member. It is the semantic replacement
+// for unbounded raw ListObjects tenant enumeration.
+func (s *Store) ListActiveOrganizationCandidates(ctx context.Context, q db.Querier, userID, after string, limit int) (organizationCandidatePage, error) {
+	if limit < 1 || limit > semanticOrganizationPageSize {
+		return organizationCandidatePage{}, fmt.Errorf("tenancy: organization candidate limit must be between 1 and %d", semanticOrganizationPageSize)
+	}
+	rows, err := q.Query(ctx, `SELECT o.id,o.slug,o.display_name,o.keycloak_org_id,o.status,o.created_at
+		FROM organization_members om JOIN organizations o ON o.id=om.org_id
+		WHERE om.user_id=$1 AND om.removed_at IS NULL AND ($2='' OR o.id>$2)
+		ORDER BY o.id LIMIT $3`, userID, after, limit+1)
+	if err != nil {
+		return organizationCandidatePage{}, err
+	}
+	defer rows.Close()
+	organizations := make([]types.Organization, 0, limit+1)
+	for rows.Next() {
+		var org types.Organization
+		if err := rows.Scan(&org.ID, &org.Slug, &org.DisplayName, &org.KeycloakOrgID, &org.Status, &org.CreatedAt); err != nil {
+			return organizationCandidatePage{}, err
+		}
+		organizations = append(organizations, org)
+	}
+	if err := rows.Err(); err != nil {
+		return organizationCandidatePage{}, err
+	}
+	page := organizationCandidatePage{Organizations: organizations}
+	if len(organizations) > limit {
+		page.NextAfter = organizations[limit-1].ID
+		page.Organizations = organizations[:limit]
+	}
+	return page, nil
+}
+
 func (s *Store) CreateTeam(ctx context.Context, q db.Querier, team *types.Team) error {
 	// A soft-retired row is reactivated with its stable ID so immutable IAM
 	// history remains attached. An active name conflict changes nothing.
@@ -522,18 +556,19 @@ type Service struct {
 	clients ClientManager
 	// tunnelClients manages the per-cluster kubectl-tunnel Keycloak clients
 	// (plan §7.2); nil disables tunnel-client provisioning/kill switches.
-	tunnelClients  TunnelClientManager
-	brokers        IdentityProviderManager
-	platform       PlatformResourceEnsurer
-	gate           DeletionApprovalGate
-	deleter        *Deleter
-	store          *Store
-	audit          *audit.Store
-	orgCache       *OrgCache
-	planLimits     planlimits.PlanLimitsProvider
-	limitEvaluator planlimits.Evaluator
-	metering       planlimits.MeteringEventEmitter
-	iamDefaults    IAMDefaultsSeeder
+	tunnelClients    TunnelClientManager
+	brokers          IdentityProviderManager
+	platform         PlatformResourceEnsurer
+	gate             DeletionApprovalGate
+	deleter          *Deleter
+	store            *Store
+	audit            *audit.Store
+	orgCache         *OrgCache
+	planLimits       planlimits.PlanLimitsProvider
+	limitEvaluator   planlimits.Evaluator
+	metering         planlimits.MeteringEventEmitter
+	iamDefaults      IAMDefaultsSeeder
+	pureIAMLifecycle bool
 }
 
 func NewService(d *db.DB, idp IdentityProvider, store *Store, auditStore *audit.Store) *Service {
@@ -1195,12 +1230,14 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 		if err := s.store.DeleteTeamMemberships(ctx, tx, org.ID, existing.ID); err != nil {
 			return err
 		}
-		ok, err := s.store.AdminGuardrailHolds(ctx, tx, org.ID)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return ErrAdminGuardrail
+		if !s.pureIAMLifecycle {
+			ok, err := s.store.AdminGuardrailHolds(ctx, tx, org.ID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrAdminGuardrail
+			}
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: org.ID, Actor: actor, Action: "team.deleted", ObjectType: "team", ObjectID: deleted.ID,

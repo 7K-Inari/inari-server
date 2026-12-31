@@ -93,21 +93,23 @@ func (h *Handler) registerIdentityRoutes(api huma.API) {
 		Security:    sec,
 	}, h.listIdentityScopes)
 
-	huma.Register(api, huma.Operation{
-		OperationID: "getRBACMatrix",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/tenants/{org}/rbac",
-		Summary:     "RBAC matrix: tenant Keycloak groups × cluster roles with current mappings",
-		Security:    sec,
-	}, h.getRBACMatrix)
+	if h.legacyRoles {
+		huma.Register(api, huma.Operation{
+			OperationID: "getRBACMatrix",
+			Method:      http.MethodGet,
+			Path:        "/api/v1/tenants/{org}/rbac",
+			Summary:     "RBAC matrix: tenant Keycloak groups × cluster roles with current mappings",
+			Security:    sec,
+		}, h.getRBACMatrix)
 
-	huma.Register(api, huma.Operation{
-		OperationID: "putRBACMappings",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/tenants/{org}/rbac/mappings",
-		Summary:     "Declarative bulk set of team→role mappings, applied atomically (tenant.rbac.manage)",
-		Security:    sec,
-	}, h.putRBACMappings)
+		huma.Register(api, huma.Operation{
+			OperationID: "putRBACMappings",
+			Method:      http.MethodPut,
+			Path:        "/api/v1/tenants/{org}/rbac/mappings",
+			Summary:     "Declarative bulk set of team→role mappings, applied atomically (tenant.rbac.manage)",
+			Security:    sec,
+		}, h.putRBACMappings)
+	}
 }
 
 type listIdentityClientsOutput struct {
@@ -117,7 +119,7 @@ type listIdentityClientsOutput struct {
 }
 
 func (h *Handler) listIdentityClients(ctx context.Context, in *orgPathInput) (*listIdentityClientsOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage)
+	org, _, err := h.access.ManageIdentity(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +157,7 @@ type createIdentityClientOutput struct {
 }
 
 func (h *Handler) createIdentityClient(ctx context.Context, in *createIdentityClientInput) (*createIdentityClientOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	id := identity(ctx)
@@ -188,7 +190,7 @@ type identityClientPathInput struct {
 }
 
 func (h *Handler) getIdentityClient(ctx context.Context, in *identityClientPathInput) (*identityClientOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	client, err := h.svc.GetIdentityClient(ctx, in.Org, in.ClientID)
@@ -207,7 +209,7 @@ type updateIdentityClientInput struct {
 }
 
 func (h *Handler) updateIdentityClient(ctx context.Context, in *updateIdentityClientInput) (*identityClientOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	client, err := h.svc.GetIdentityClient(ctx, in.Org, in.ClientID)
@@ -246,7 +248,7 @@ func (h *Handler) updateIdentityClient(ctx context.Context, in *updateIdentityCl
 }
 
 func (h *Handler) disableIdentityClient(ctx context.Context, in *identityClientPathInput) (*struct{}, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	id := identity(ctx)
@@ -271,7 +273,7 @@ type putClientScopesInput struct {
 }
 
 func (h *Handler) putIdentityClientScopes(ctx context.Context, in *putClientScopesInput) (*identityClientOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	client, err := h.svc.GetIdentityClient(ctx, in.Org, in.ClientID)
@@ -302,7 +304,7 @@ type rotateSecretOutput struct {
 }
 
 func (h *Handler) rotateIdentityClientSecret(ctx context.Context, in *identityClientPathInput) (*rotateSecretOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	id := identity(ctx)
@@ -327,7 +329,7 @@ type listIdentityScopesOutput struct {
 }
 
 func (h *Handler) listIdentityScopes(ctx context.Context, in *orgPathInput) (*listIdentityScopesOutput, error) {
-	if _, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantIdentityManage); err != nil {
+	if _, _, err := h.access.ManageIdentity(ctx, in.Org); err != nil {
 		return nil, err
 	}
 	out := &listIdentityScopesOutput{}
@@ -384,7 +386,7 @@ type getRBACMatrixOutput struct {
 }
 
 func (h *Handler) getRBACMatrix(ctx context.Context, in *getRBACMatrixInput) (*getRBACMatrixOutput, error) {
-	org, err := h.authorizeOrg(ctx, in.Org, authz.RelationTenantRead)
+	org, _, err := h.access.Read(ctx, in.Org)
 	if err != nil {
 		return nil, err
 	}

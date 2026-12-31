@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -257,16 +259,48 @@ func (s *Store) ResetForRetry(ctx context.Context, q db.Querier, id string, next
 	return err
 }
 
-// DeleteTerminalRuns reaps completed/failed runs whose last update is
-// older than cutoff (M8.W6 run retention, INARI_SCAFFOLD_RUN_TTL). Steps
-// cascade with the run row. Returns the number of runs deleted.
+// DeleteTerminalRuns reaps one bounded batch of completed/failed runs whose
+// last update is older than cutoff. Steps cascade with each run. The caller
+// must supply an open transaction so deletion and per-run outbox events commit
+// or roll back together.
 func (s *Store) DeleteTerminalRuns(ctx context.Context, q db.Querier, cutoff time.Time) (int64, error) {
-	const sql = `DELETE FROM scaffold_runs WHERE phase IN ('completed','failed') AND updated_at < $1`
-	tag, err := q.Exec(ctx, sql, cutoff)
+	const sql = `DELETE FROM scaffold_runs WHERE id IN (
+		SELECT id FROM scaffold_runs WHERE phase IN ('completed','failed') AND updated_at < $1
+		ORDER BY updated_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+	) RETURNING org_id,id,phase,updated_at`
+	rows, err := q.Query(ctx, sql, cutoff)
 	if err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	type reapedRun struct {
+		payload   types.ScaffoldRunPayload
+		updatedAt time.Time
+	}
+	var reaped []reapedRun
+	for rows.Next() {
+		var run reapedRun
+		if err := rows.Scan(&run.payload.OrgID, &run.payload.RunID, &run.payload.Phase, &run.updatedAt); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		reaped = append(reaped, run)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	sort.Slice(reaped, func(i, j int) bool {
+		if !reaped[i].updatedAt.Equal(reaped[j].updatedAt) {
+			return reaped[i].updatedAt.Before(reaped[j].updatedAt)
+		}
+		return reaped[i].payload.RunID < reaped[j].payload.RunID
+	})
+	for _, run := range reaped {
+		if err := audit.AppendOutbox(ctx, q, run.payload.OrgID, types.EventScaffoldRunReaped, run.payload); err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(reaped)), nil
 }
 
 // SetCancelled raises the cooperative cancel flag. Only non-terminal runs

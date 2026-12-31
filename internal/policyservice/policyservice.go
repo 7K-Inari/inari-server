@@ -696,8 +696,13 @@ func (s *Service) CreatePolicyPack(ctx context.Context, actor, orgID, name, engi
 		if err := s.store.CreatePolicyPack(ctx, tx, p); err != nil {
 			return err
 		}
-		return s.audit.Record(ctx, tx, &types.AuditEvent{
+		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: orgID, Actor: actor, Action: "policy_pack.created", ObjectType: "policy_pack", ObjectID: p.ID,
+		}); err != nil {
+			return err
+		}
+		return audit.AppendOutbox(ctx, tx, orgID, types.EventPolicyPackCreated, types.PolicyPackAssignedPayload{
+			OrgID: orgID, PackID: p.ID,
 		})
 	})
 	if err != nil {

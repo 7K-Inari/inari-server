@@ -10,9 +10,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
+
+// assertLegacyAdminAfterRemoval preserves the V1-only lifecycle guard. Semantic
+// membership flows use the IAM member-aware guard alone, never legacy role behavior.
+func (s *Service) assertLegacyAdminAfterRemoval(ctx context.Context, q db.Querier, orgID, userID, teamID string, organization bool) error {
+	if s.pureIAMLifecycle {
+		return nil
+	}
+	return s.store.assertLegacyAdminAfterRemoval(ctx, q, orgID, userID, teamID, organization)
+}
 
 // teamByName resolves a team and the org role its membership grants.
 func (s *Service) teamByName(ctx context.Context, orgID, teamName string) (*types.Team, error) {
@@ -159,7 +169,7 @@ func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userI
 	if err := lifecycle.AssertTeamMemberRemoval(ctx, s.db.Pool, org.ID, team.ID, userID); err != nil {
 		return err
 	}
-	if err := s.store.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, team.ID, false); err != nil {
+	if err := s.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, team.ID, false); err != nil {
 		return err
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
@@ -174,7 +184,7 @@ func (s *Service) RemoveMember(ctx context.Context, actor, slug, teamName, userI
 		if err := lifecycle.AssertTeamMemberRemoval(ctx, tx, org.ID, team.ID, userID); err != nil {
 			return err
 		}
-		if err := s.store.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, team.ID, false); err != nil {
+		if err := s.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, team.ID, false); err != nil {
 			return err
 		}
 		if err := s.idp.RemoveGroupMember(ctx, team.KeycloakGroupPath, userID); err != nil {
@@ -266,7 +276,7 @@ func (s *Service) RemoveOrgMember(ctx context.Context, actor, slug, userID strin
 	if err := lifecycle.AssertOrganizationMemberRemoval(ctx, s.db.Pool, org.ID, userID); err != nil {
 		return err
 	}
-	if err := s.store.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, "", true); err != nil {
+	if err := s.assertLegacyAdminAfterRemoval(ctx, s.db.Pool, org.ID, userID, "", true); err != nil {
 		return err
 	}
 	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
@@ -276,7 +286,7 @@ func (s *Service) RemoveOrgMember(ctx context.Context, actor, slug, userID strin
 		if err := lifecycle.AssertOrganizationMemberRemoval(ctx, tx, org.ID, userID); err != nil {
 			return err
 		}
-		if err := s.store.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, "", true); err != nil {
+		if err := s.assertLegacyAdminAfterRemoval(ctx, tx, org.ID, userID, "", true); err != nil {
 			return err
 		}
 		current, err := s.store.ListTeamMembershipPaths(ctx, tx, org.ID, userID)

@@ -35,7 +35,8 @@ func itDB(t *testing.T) *db.DB {
 	if _, err := database.Pool.Exec(ctx,
 		`INSERT INTO organizations (id, slug, display_name, keycloak_org_id) VALUES ('org:1','acme','Acme','kc-1');
 		INSERT INTO outbox (id, org_id, event_type, payload) VALUES
-		(1,'org:1','approval.requested','{}'),(2,'org:1','approval.requested','{}')`); err != nil {
+		(1,'org:1','approval.requested','{}'),(2,'org:1','approval.requested','{}');
+		SELECT setval(pg_get_serial_sequence('outbox','id'),2,true)`); err != nil {
 		t.Fatal(err)
 	}
 	return database

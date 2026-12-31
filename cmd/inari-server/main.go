@@ -872,12 +872,16 @@ func run() error {
 		platformResourcesSvc.WithGitOps(cfg.PlatformGitOpsRepo, gitPerRepo)
 	}
 	resourceTargetStore := resourcetargets.NewStore()
-	resourceTargetsSvc := resourcetargets.NewService(database, resourceTargetStore, resourcetargets.DefaultRegistry(), nil, auditStore,
+	resourceTargetsBase := resourcetargets.NewService(database, resourceTargetStore, resourcetargets.DefaultRegistry(), nil, auditStore,
 		resourcetargets.Sources{Clusters: registry, Inventory: invStore, Capabilities: capsStore, Teams: svc})
+	resourceTargetsSvc, err := resourcetargets.NewSemanticService(resourceTargetsBase, semanticAuthorizer)
+	if err != nil {
+		return err
+	}
 
-	orchestratorSvc := orchestrator.NewService(database, invStore, catalogSvc, registry,
-		approvalsSvc, gateway.Queue(), git, auditStore).
-		WithResourceTargets(resourceTargetsSvc)
+	orchestratorBase := orchestrator.NewService(database, invStore, catalogSvc, registry,
+		approvalsSvc, gateway.Queue(), git, auditStore)
+	orchestratorBase.WithResourceTargets(resourceTargetsSvc)
 
 	// Multi-repo GitOps registry (Feature A): team-filtered repo CRUD with
 	// guarded unregister, over the same inventory store + a repo-aware git
@@ -917,7 +921,7 @@ func run() error {
 	}
 	// Writers resolve their target repo through the registry (Feature A):
 	// deploy/update/delete honor the repoId selector / recorded repo.
-	orchestratorSvc.WithRepoResolver(repoResolver)
+	orchestratorBase.WithRepoResolver(repoResolver)
 
 	// First-class addons (Feature C): discover → adopt → update over the
 	// source-agnostic renderer, committed per repo policy and registered
@@ -951,7 +955,13 @@ func run() error {
 	policySvc := policyservice.NewService(database, policyservice.NewStore(),
 		policyservice.NewOPAEvaluator(), registry, gateway.Queue(), auditStore).
 		WithLimitEvaluator(limitEvaluator)
-	orchestratorSvc.WithPolicyChecker(policyCheckerAdapter{policySvc})
+	orchestratorBase.WithPolicyChecker(policyCheckerAdapter{policySvc})
+	// REST and every background/approval consumer share this semantic service;
+	// no worker falls back to the retired blanket org-permission evaluator.
+	orchestratorSvc, err := orchestrator.NewSemanticService(orchestratorBase, semanticAuthorizer, semanticCatalog)
+	if err != nil {
+		return err
+	}
 
 	// Scaffolding / Software Templates (M8, plan §4/§10): template browsing
 	// + scaffold run lifecycle API. W3 added the step engine; W4 wires the

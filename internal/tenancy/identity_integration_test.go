@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
@@ -23,7 +22,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
-	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -279,102 +277,6 @@ func TestEnsureKubectlClient(t *testing.T) {
 	}
 }
 
-func TestSetRBACMappings(t *testing.T) {
-	database := setupDB(t)
-	ctx := context.Background()
-	svc := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
-	org, teams, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var devTeamID string
-	for _, tm := range teams {
-		if tm.Name == "developers" {
-			devTeamID = tm.ID
-		}
-	}
-
-	// Unknown role fails the whole request.
-	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: "superuser"},
-	}); !errors.Is(err, tenancy.ErrRoleNotFound) {
-		t.Errorf("err = %v, want ErrRoleNotFound", err)
-	}
-
-	// Unknown team fails the whole request with no partial writes.
-	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: "viewer"},
-		{Team: "ghost", RoleID: "viewer"},
-	}); !errors.Is(err, tenancy.ErrTeamNotFound) {
-		t.Errorf("err = %v, want ErrTeamNotFound", err)
-	}
-	after, err := svc.ListTeams(ctx, org.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tm := range after {
-		if tm.Name == "developers" && tm.RoleName != "editor" {
-			t.Errorf("developers role changed despite failed request: %q", tm.RoleName)
-		}
-	}
-
-	// Valid bulk set applies atomically.
-	changes, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: "operator"},
-		{Team: "viewers", RoleID: "admin"},
-		{Team: "platform-team", RoleID: "operator"}, // unchanged
-	})
-	if err != nil {
-		t.Fatalf("SetRBACMappings: %v", err)
-	}
-	if len(changes) != 2 {
-		t.Fatalf("changes = %v, want 2 (unchanged team skipped)", changes)
-	}
-	after, _ = svc.ListTeams(ctx, org.ID)
-	roles := map[string]string{}
-	for _, tm := range after {
-		roles[tm.Name] = tm.RoleName
-	}
-	if roles["developers"] != "operator" || roles["viewers"] != "admin" {
-		t.Errorf("roles = %v", roles)
-	}
-
-	// Audit + outbox, then tuple rewrite on dispatch.
-	events, err := audit.NewStore().List(ctx, database.Pool, org.ID, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, e := range events {
-		if e.Action == "rbac.mappings.updated" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("no rbac.mappings.updated audit event")
-	}
-
-	rec := &recordingStore{}
-	disp := outboxtest.Dispatcher(t, database, 50*time.Millisecond, audit.Named("authz-tuple-writer", authz.NewTupleWriter(rec)))
-	if err := outboxtest.DispatchOnce(ctx, disp); err != nil {
-		t.Fatalf("dispatch: %v", err)
-	}
-	var delDev, addDev bool
-	for _, tp := range rec.deleted {
-		if tp.User == "team:"+devTeamID+"#member" && tp.Relation == "deployments_create" {
-			delDev = true
-		}
-	}
-	for _, tp := range rec.written {
-		if tp.User == "team:"+devTeamID+"#member" && tp.Relation == "clusters_register" {
-			addDev = true
-		}
-	}
-	if !delDev || !addDev {
-		t.Errorf("tuple rewrite missing: deleted=%v written=%v", rec.deleted, rec.written)
-	}
-}
-
 // allowAdmin grants the tenant administration permission relations (fine
 // PEP pass-through).
 type allowAdmin struct{}
@@ -519,28 +421,6 @@ func TestIdentityClientHTTPRoutes(t *testing.T) {
 	}
 	if len(catalog.Scopes) != 1 || catalog.Scopes[0].Audience != "inari-server" {
 		t.Errorf("catalog = %+v", catalog)
-	}
-
-	// RBAC mappings.
-	resp = do(http.MethodPut, "/api/v1/tenants/acme/rbac/mappings",
-		`{"mappings":[{"team":"developers","roleId":"viewer"}]}`)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("mappings: got %d", resp.StatusCode)
-	}
-	resp = do(http.MethodPut, "/api/v1/tenants/acme/rbac/mappings",
-		`{"mappings":[{"team":"ghost","roleId":"viewer"}]}`)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Errorf("mappings unknown team: got %d, want 404", resp.StatusCode)
-	}
-	resp = do(http.MethodPut, "/api/v1/tenants/acme/rbac/mappings",
-		`{"mappings":[{"team":"developers","roleId":"superuser"}]}`)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("mappings bad role: got %d, want 400", resp.StatusCode)
-	}
-	resp = do(http.MethodPut, "/api/v1/tenants/acme/rbac/mappings",
-		`{"mappings":[{"team":"developers","roleId":"viewer"},{"team":"developers","roleId":"admin"}]}`)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("mappings duplicate team: got %d, want 400", resp.StatusCode)
 	}
 
 	// Control-character scopes are rejected before any Keycloak write.

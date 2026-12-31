@@ -30,9 +30,6 @@ func TestSemanticHandlerSelectsSemanticAccessWithoutMutatingLegacyService(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handler.legacyRoles {
-		t.Fatal("semantic handler registers legacy role routes")
-	}
 	if _, ok := handler.access.(*semanticTenancyAccess); !ok {
 		t.Fatalf("semantic access type = %T", handler.access)
 	}
@@ -40,9 +37,6 @@ func TestSemanticHandlerSelectsSemanticAccessWithoutMutatingLegacyService(t *tes
 		t.Fatal("semantic handler did not retain its independent semantic service")
 	}
 	legacyHandler := NewHandler(legacy, flagAuthorizer{allow: true})
-	if !legacyHandler.legacyRoles {
-		t.Fatal("V1 handler lost legacy role routes")
-	}
 	if _, ok := legacyHandler.access.(*legacyTenancyAccess); !ok {
 		t.Fatalf("legacy access type = %T", legacyHandler.access)
 	}
@@ -81,9 +75,14 @@ func TestSemanticHandlerOmitsLegacyRBACRoutes(t *testing.T) {
 
 	_, legacyAPI := httpserver.NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	NewHandler(legacy, flagAuthorizer{allow: true}).RegisterRoutes(legacyAPI)
-	for _, path := range []string{"/api/v1/tenants/{org}/rbac", "/api/v1/tenants/{org}/rbac/mappings"} {
-		if legacyAPI.OpenAPI().Paths[path] == nil {
-			t.Errorf("V1 lost legacy RBAC route %s", path)
+	for _, path := range []string{
+		"/api/v1/tenants/{org}/rbac",
+		"/api/v1/tenants/{org}/rbac/mappings",
+		"/api/v1/tenants/{org}/roles",
+		"/api/v1/tenants/{org}/permissions/catalog",
+	} {
+		if legacyAPI.OpenAPI().Paths[path] != nil {
+			t.Errorf("retired RBAC route %s remains registered", path)
 		}
 	}
 }

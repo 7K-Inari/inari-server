@@ -47,8 +47,8 @@ HTTP 500 is never retried into a pass.
 - **No DELETE:** a single `include-method = "DELETE"`, `enabled = false` block
   disables every DELETE operation. Coverage's unexpected-method probes are
   also disabled as defense in depth.
-- **Personas/RBAC protected:** POST/PUT/PATCH under members, teams, roles, and
-  RBAC paths are disabled with one operation-name regex; reads remain covered.
+- **Personas/IAM protected:** POST/PUT/PATCH under members, teams, and IAM paths
+  are disabled with one operation-name regex; reads remain covered.
   Multiple `include-*` keys are not used in a disabled block because
   Schemathesis ORs them (a broad-exclusion regression is covered by tests).
 - **No global sync:** `POST /api/v1/admin/catalog/sync` is disabled.

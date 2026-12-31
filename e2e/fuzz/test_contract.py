@@ -38,8 +38,8 @@ class SchemathesisConfigContract(unittest.TestCase):
             )
         )
 
-    def test_seeded_membership_team_and_rbac_mutations_are_disabled(self) -> None:
-        marker = "(members|roles|rbac|teams)"
+    def test_seeded_membership_team_and_iam_mutations_are_disabled(self) -> None:
+        marker = "(members|iam|teams)"
         blocks = [
             operation
             for operation in self.operations

@@ -135,7 +135,7 @@ func newQADeploymentEnvironment(t *testing.T) *qaDeploymentEnvironment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := targets.SetGrant(ctx, "org:1", target.ID, teamID, resourcetargets.ActionUse, "user:admin"); err != nil {
+	if err := resourcetargets.NewStore().SetGrant(ctx, database.Pool, &resourcetargets.Grant{TargetID: target.ID, TeamID: teamID, Relation: resourcetargets.ActionUse}); err != nil {
 		t.Fatal(err)
 	}
 	return &qaDeploymentEnvironment{
@@ -193,7 +193,7 @@ func TestQARealResolverApprovalResumeRevocation(t *testing.T) {
 			ctx := context.Background()
 			switch revocation {
 			case "grant":
-				if err := env.targets.RevokeGrant(ctx, "org:1", env.targetID, env.teamID, "user:admin"); err != nil {
+				if err := resourcetargets.NewStore().DeleteGrant(ctx, env.database.Pool, "org:1", env.targetID, env.teamID); err != nil {
 					t.Fatal(err)
 				}
 			case "membership":

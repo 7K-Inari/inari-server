@@ -66,31 +66,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 	}, h.deletePin)
 
 	huma.Register(api, huma.Operation{
-		OperationID: "listCatalogVisibility",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/tenants/{org}/catalog-visibility",
-		Summary:     "List effective catalog visibility for the tenant (platform rule AND org overlay)",
-		Security:    httpserver.SecurityRequirement(),
-	}, h.listOrgVisibility)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "setCatalogOrgVisibility",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/tenants/{org}/catalog-visibility/{item}",
-		Summary:     "Set the org-level visibility overlay for one catalog item (org admin)",
-		Security:    httpserver.SecurityRequirement(),
-	}, h.setOrgVisibility)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "setCatalogVisibility",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/admin/catalog/{item}/visibility",
-		Summary:     "Set per-tenant/cluster visibility rules (platform engineer)",
-		Security:    httpserver.SecurityRequirement(),
-		Errors:      []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, h.setVisibility)
-
-	huma.Register(api, huma.Operation{
 		OperationID: "syncCatalog",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/admin/catalog/sync",
@@ -139,21 +114,6 @@ func (h *Handler) RegisterRoutes(api huma.API) {
 		Summary:     "Remove a source-qualified version pin",
 		Security:    httpserver.SecurityRequirement(),
 	}, h.deleteSourcePin)
-	huma.Register(api, huma.Operation{
-		OperationID: "setSourceCatalogOrgVisibility",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/tenants/{org}/catalog-visibility/{source}/{name}",
-		Summary:     "Set org visibility for a source-qualified item",
-		Security:    httpserver.SecurityRequirement(),
-	}, h.setSourceOrgVisibility)
-	huma.Register(api, huma.Operation{
-		OperationID: "setSourceCatalogVisibility",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/admin/catalog/{source}/{name}/visibility",
-		Summary:     "Set visibility for a source-qualified item (platform engineer)",
-		Security:    httpserver.SecurityRequirement(),
-		Errors:      []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, h.setSourceVisibility)
 }
 
 // authorizePlatform gates admin endpoints: any org the caller belongs to
@@ -287,84 +247,6 @@ func (h *Handler) deletePin(ctx context.Context, in *itemPathInput) (*struct{}, 
 	return nil, h.svc.DeletePin(ctx, "user:"+id.Subject, org.ID, in.Item)
 }
 
-type listOrgVisibilityInput struct {
-	Org string `path:"org"`
-}
-
-type listOrgVisibilityOutput struct {
-	Body struct {
-		Items []OrgVisibilityEntry `json:"items"`
-	}
-}
-
-func (h *Handler) listOrgVisibility(ctx context.Context, in *listOrgVisibilityInput) (*listOrgVisibilityOutput, error) {
-	org, _, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantRead)
-	if err != nil {
-		return nil, err
-	}
-	items, err := h.svc.ListOrgVisibility(ctx, org.ID)
-	if err != nil {
-		return nil, err
-	}
-	out := &listOrgVisibilityOutput{}
-	out.Body.Items = items
-	return out, nil
-}
-
-type orgVisibilityInput struct {
-	Org  string `path:"org"`
-	Item string `path:"item"`
-	Body struct {
-		Visible bool `json:"visible" doc:"false hides the item for this org; true shows it (subject to platform rules)"`
-	}
-}
-
-func (h *Handler) setOrgVisibility(ctx context.Context, in *orgVisibilityInput) (*struct{}, error) {
-	org, id, err := orgauth.Authorize(ctx, h.tenants, h.authz, in.Org, authz.RelationTenantAdmin)
-	if err != nil {
-		return nil, err
-	}
-	err = h.svc.SetOrgVisibility(ctx, "user:"+id.Subject, org.ID, in.Item, in.Body.Visible)
-	if errors.Is(err, ErrItemNotFound) {
-		return nil, huma.Error404NotFound("catalog item not found")
-	}
-	return nil, err
-}
-
-type visibilityInput struct {
-	Item string `path:"item"`
-	Body struct {
-		Rules []struct {
-			OrgID     string `json:"orgId" minLength:"1"`
-			ClusterID string `json:"clusterId,omitempty"`
-		} `json:"rules"`
-	}
-}
-
-func (h *Handler) setVisibility(ctx context.Context, in *visibilityInput) (*struct{}, error) {
-	id, err := h.authorizePlatform(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := h.svc.GetItemByID(ctx, in.Item); err != nil {
-		if errors.Is(err, ErrItemNotFound) {
-			return nil, huma.Error404NotFound("catalog item not found")
-		}
-		return nil, err
-	}
-	rules := make([]types.VisibilityRule, 0, len(in.Body.Rules))
-	for _, r := range in.Body.Rules {
-		rules = append(rules, types.VisibilityRule{ItemID: in.Item, OrgID: r.OrgID, ClusterID: r.ClusterID})
-	}
-	if err := h.svc.SetVisibility(ctx, "user:"+id.Subject, rules); err != nil {
-		if errors.Is(err, ErrItemNotFound) {
-			return nil, huma.Error404NotFound("catalog item not found")
-		}
-		return nil, err
-	}
-	return nil, nil
-}
-
 type syncOutput struct {
 	Body struct {
 		Synced  int                         `json:"synced"`
@@ -454,34 +336,4 @@ func (h *Handler) setSourcePin(ctx context.Context, in *sourcePinInput) (*struct
 
 func (h *Handler) deleteSourcePin(ctx context.Context, in *sourceItemPathInput) (*struct{}, error) {
 	return h.deletePin(ctx, &itemPathInput{Org: in.Org, Item: in.Source + "/" + in.Name})
-}
-
-type sourceOrgVisibilityInput struct {
-	Org     string `path:"org"`
-	Source  string `path:"source"`
-	Name    string `path:"name"`
-	Cluster string `query:"cluster"`
-	Body    struct {
-		Visible bool `json:"visible" doc:"false hides the item for this org; true shows it (subject to platform rules)"`
-	}
-}
-
-func (h *Handler) setSourceOrgVisibility(ctx context.Context, in *sourceOrgVisibilityInput) (*struct{}, error) {
-	return h.setOrgVisibility(ctx, &orgVisibilityInput{Org: in.Org, Item: in.Source + "/" + in.Name, Body: in.Body})
-}
-
-type sourceVisibilityInput struct {
-	Source  string `path:"source"`
-	Name    string `path:"name"`
-	Cluster string `query:"cluster"`
-	Body    struct {
-		Rules []struct {
-			OrgID     string `json:"orgId" minLength:"1"`
-			ClusterID string `json:"clusterId,omitempty"`
-		} `json:"rules"`
-	}
-}
-
-func (h *Handler) setSourceVisibility(ctx context.Context, in *sourceVisibilityInput) (*struct{}, error) {
-	return h.setVisibility(ctx, &visibilityInput{Item: in.Source + "/" + in.Name, Body: in.Body})
 }

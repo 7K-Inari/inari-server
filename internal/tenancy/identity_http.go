@@ -93,21 +93,23 @@ func (h *Handler) registerIdentityRoutes(api huma.API) {
 		Security:    sec,
 	}, h.listIdentityScopes)
 
-	huma.Register(api, huma.Operation{
-		OperationID: "getRBACMatrix",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/tenants/{org}/rbac",
-		Summary:     "RBAC matrix: tenant Keycloak groups × cluster roles with current mappings",
-		Security:    sec,
-	}, h.getRBACMatrix)
+	if h.legacyRoles {
+		huma.Register(api, huma.Operation{
+			OperationID: "getRBACMatrix",
+			Method:      http.MethodGet,
+			Path:        "/api/v1/tenants/{org}/rbac",
+			Summary:     "RBAC matrix: tenant Keycloak groups × cluster roles with current mappings",
+			Security:    sec,
+		}, h.getRBACMatrix)
 
-	huma.Register(api, huma.Operation{
-		OperationID: "putRBACMappings",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/tenants/{org}/rbac/mappings",
-		Summary:     "Declarative bulk set of team→role mappings, applied atomically (tenant.rbac.manage)",
-		Security:    sec,
-	}, h.putRBACMappings)
+		huma.Register(api, huma.Operation{
+			OperationID: "putRBACMappings",
+			Method:      http.MethodPut,
+			Path:        "/api/v1/tenants/{org}/rbac/mappings",
+			Summary:     "Declarative bulk set of team→role mappings, applied atomically (tenant.rbac.manage)",
+			Security:    sec,
+		}, h.putRBACMappings)
+	}
 }
 
 type listIdentityClientsOutput struct {

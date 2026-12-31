@@ -1230,12 +1230,14 @@ func (s *Service) DeleteTeam(ctx context.Context, actor, slug, name string) erro
 		if err := s.store.DeleteTeamMemberships(ctx, tx, org.ID, existing.ID); err != nil {
 			return err
 		}
-		ok, err := s.store.AdminGuardrailHolds(ctx, tx, org.ID)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return ErrAdminGuardrail
+		if !s.pureIAMLifecycle {
+			ok, err := s.store.AdminGuardrailHolds(ctx, tx, org.ID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrAdminGuardrail
+			}
 		}
 		if err := s.audit.Record(ctx, tx, &types.AuditEvent{
 			OrgID: org.ID, Actor: actor, Action: "team.deleted", ObjectType: "team", ObjectID: deleted.ID,

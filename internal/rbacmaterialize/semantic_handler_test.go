@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/iam"
+	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -136,6 +138,24 @@ func TestSemanticHandlerDeduplicatesIdenticalSharedRepositoryState(t *testing.T)
 	}
 	if git.commits != 1 {
 		t.Errorf("identical shared-state commits = %d, want one deduplicated commit", git.commits)
+	}
+}
+
+func TestInventoryClusterGitReposPropagatesUnresolvedSelection(t *testing.T) {
+	resolver := &inventoryClusterGitRepos{db: &db.DB{}, store: clusterBaselineRepoStoreFunc(func(context.Context, db.Querier, string) (map[string]*types.TenantGitRepo, error) {
+		return nil, inventory.ErrRepoNotFound
+	})}
+	row, err := resolver.ResolveClusterGitRepo(context.Background(), "org:1", "cluster-1")
+	if !errors.Is(err, inventory.ErrRepoNotFound) || row != nil {
+		t.Fatalf("unresolved selection = row %#v, err %v; want ErrRepoNotFound and no fallback row", row, err)
+	}
+
+	resolver.store = clusterBaselineRepoStoreFunc(func(context.Context, db.Querier, string) (map[string]*types.TenantGitRepo, error) {
+		return map[string]*types.TenantGitRepo{}, nil
+	})
+	row, err = resolver.ResolveClusterGitRepo(context.Background(), "org:1", "cluster-1")
+	if err != nil || row != nil {
+		t.Fatalf("ordinary absent row = %#v, %v; want nil,nil for convention fallback", row, err)
 	}
 }
 

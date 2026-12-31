@@ -4,10 +4,13 @@ package tenancy_test
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/audit"
+	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
 )
 
@@ -119,4 +122,55 @@ func equalStrings(left, right []string) bool {
 		}
 	}
 	return true
+}
+
+type semanticLifecycleAuthorizer struct{}
+
+func (semanticLifecycleAuthorizer) Check(context.Context, authz.CheckRequest) (bool, error) {
+	return false, nil
+}
+func (semanticLifecycleAuthorizer) BatchCheck(context.Context, authz.BatchCheckRequest) ([]authz.BatchCheckDecision, error) {
+	return nil, nil
+}
+
+func TestSemanticDeleteTeamSkipsOnlyLegacyAdminGuard(t *testing.T) {
+	database := setupDB(t)
+	ctx := context.Background()
+	legacy := tenancy.NewService(database, newFakeIdP(), tenancy.NewStore(), audit.NewStore())
+	org, _, err := legacy.CreateTenant(ctx, "user-1", "acme", "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revision int64
+	if err := database.Pool.QueryRow(ctx, `SELECT revision FROM iam_policy_sets WHERE org_id=$1`, org.ID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := iam.NewSQLResourceResolver(database.Pool, iam.DefaultResolverLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iam.NewStore(database).ApplyBundle(ctx, iam.Bundle{RoleBindings: []iam.RoleBinding{{
+		DocumentMeta: iam.DocumentMeta{OrgID: org.ID, Name: "qa-direct-admin"}, RoleRef: "admin", Subjects: []iam.Subject{{Kind: iam.SubjectUser, Name: "user-1"}},
+	}}}, iam.ApplyOptions{ExpectedRevision: revision, Actor: "qa", Source: "semantic-delete-test", Resolver: resolver}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `DELETE FROM team_memberships WHERE org_id=$1 AND user_id='user-1'`, org.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.CreatePureTeam(ctx, "user-1", "acme", "semantic-delete"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.CreatePureTeam(ctx, "user-1", "acme", "legacy-delete"); err != nil {
+		t.Fatal(err)
+	}
+	semantic, err := tenancy.NewSemanticService(legacy, semanticLifecycleAuthorizer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := semantic.DeleteTeam(ctx, "user-1", "acme", "semantic-delete"); err != nil {
+		t.Errorf("pure IAM team deletion rejected by legacy guard: %v", err)
+	}
+	if err := legacy.DeleteTeam(ctx, "user-1", "acme", "legacy-delete"); !errors.Is(err, tenancy.ErrAdminGuardrail) {
+		t.Errorf("V1 team deletion error = %v, want ErrAdminGuardrail", err)
+	}
 }

@@ -106,8 +106,8 @@ func TestSeedPlatformOrgIdempotent(t *testing.T) {
 		Scan(&firstDocuments, &firstRevision); err != nil {
 		t.Fatal(err)
 	}
-	if firstDocuments != 43 || firstRevision != 1 {
-		t.Fatalf("first platform seed documents/revision = %d/%d, want 43/1", firstDocuments, firstRevision)
+	if firstDocuments != 46 || firstRevision != 1 {
+		t.Fatalf("first platform seed documents/revision = %d/%d, want 46/1", firstDocuments, firstRevision)
 	}
 	if err := svc.SeedPlatformOrg(ctx); err != nil {
 		t.Fatalf("second seed: %v", err)
@@ -214,8 +214,8 @@ func TestTenantCreationSeedsConcreteIAMDefaults(t *testing.T) {
 		Scan(&policies, &roles, &bindings, &resourcePolicies, &grants); err != nil {
 		t.Fatal(err)
 	}
-	if policies != 33 || roles != 4 || bindings != 4 || resourcePolicies != 2 || grants != 0 {
-		t.Fatalf("IAM defaults = policies:%d roles:%d bindings:%d resourcePolicies:%d grants:%d, want 33/4/4/2/0", policies, roles, bindings, resourcePolicies, grants)
+	if policies != 36 || roles != 4 || bindings != 4 || resourcePolicies != 2 || grants != 0 {
+		t.Fatalf("IAM defaults = policies:%d roles:%d bindings:%d resourcePolicies:%d grants:%d, want 36/4/4/2/0", policies, roles, bindings, resourcePolicies, grants)
 	}
 	teamIDs := map[string]string{}
 	for _, team := range teams {

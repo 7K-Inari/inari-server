@@ -339,7 +339,7 @@ func teamIDByName(t *testing.T, database *db.DB, orgID, name string) string {
 // projection must converge to exactly the current team role and not leave
 // stale rows for the old role.
 func TestSyncTeamMembersConvergesAfterRoleChange(t *testing.T) {
-	ctx, _, svc, idp, org, _ := setupProjectionTenant(t)
+	ctx, database, svc, idp, org, _ := setupProjectionTenant(t)
 	idp.users["dev-user"] = true
 
 	teams, err := svc.ListTeams(ctx, org.ID)
@@ -378,10 +378,8 @@ func TestSyncTeamMembersConvergesAfterRoleChange(t *testing.T) {
 	}
 
 	// Flip developers to operator.
-	if _, err := svc.SetRBACMappings(ctx, "admin", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: operator.ID},
-	}); err != nil {
-		t.Fatalf("SetRBACMappings operator: %v", err)
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET role_id=$1 WHERE org_id=$2 AND name='developers'`, operator.ID, org.ID); err != nil {
+		t.Fatalf("remap developers to operator: %v", err)
 	}
 	if err := svc.SyncTeamMembers(ctx, authz.TeamGroupRef{
 		TeamID: devTeam.ID, OrgID: org.ID, RoleID: operator.ID, GroupPath: devTeam.KeycloakGroupPath,
@@ -401,10 +399,8 @@ func TestSyncTeamMembersConvergesAfterRoleChange(t *testing.T) {
 	}
 
 	// Flip developers back to editor.
-	if _, err := svc.SetRBACMappings(ctx, "admin", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: editor.ID},
-	}); err != nil {
-		t.Fatalf("SetRBACMappings editor: %v", err)
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET role_id=$1 WHERE org_id=$2 AND name='developers'`, editor.ID, org.ID); err != nil {
+		t.Fatalf("remap developers to editor: %v", err)
 	}
 	if err := svc.SyncTeamMembers(ctx, authz.TeamGroupRef{
 		TeamID: devTeam.ID, OrgID: org.ID, RoleID: editor.ID, GroupPath: devTeam.KeycloakGroupPath,
@@ -427,7 +423,7 @@ func TestSyncTeamMembersConvergesAfterRoleChange(t *testing.T) {
 // TestInviteConvergesWithRemappedTeam proves pure invitation preserves the
 // current V1 role mapping without creating duplicate membership rows.
 func TestInviteConvergesWithRemappedTeam(t *testing.T) {
-	ctx, _, svc, idp, org, _ := setupProjectionTenant(t)
+	ctx, database, svc, idp, org, _ := setupProjectionTenant(t)
 	idp.users["dev-user"] = true
 
 	operator, err := svc.GetRole(ctx, "acme", "operator")
@@ -435,10 +431,8 @@ func TestInviteConvergesWithRemappedTeam(t *testing.T) {
 		t.Fatalf("GetRole operator: %v", err)
 	}
 
-	if _, err := svc.SetRBACMappings(ctx, "admin", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: operator.ID},
-	}); err != nil {
-		t.Fatalf("SetRBACMappings operator: %v", err)
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET role_id=$1 WHERE org_id=$2 AND name='developers'`, operator.ID, org.ID); err != nil {
+		t.Fatalf("remap developers to operator: %v", err)
 	}
 
 	// Pure invitation joins developers without interpreting its V1 role.
@@ -488,7 +482,7 @@ func TestInviteConvergesWithRemappedTeam(t *testing.T) {
 // team role change cleans stale rows for every member of the team, not just
 // one, and that simultaneous leavers are also removed.
 func TestSyncTeamMembersConvergesRoleChangeWithMultipleUsers(t *testing.T) {
-	ctx, _, svc, idp, org, _ := setupProjectionTenant(t)
+	ctx, database, svc, idp, org, _ := setupProjectionTenant(t)
 	idp.users["dev-1"] = true
 	idp.users["dev-2"] = true
 	idp.users["dev-3"] = true
@@ -518,10 +512,8 @@ func TestSyncTeamMembersConvergesRoleChangeWithMultipleUsers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRole operator: %v", err)
 	}
-	if _, err := svc.SetRBACMappings(ctx, "admin", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: operator.ID},
-	}); err != nil {
-		t.Fatalf("SetRBACMappings operator: %v", err)
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET role_id=$1 WHERE org_id=$2 AND name='developers'`, operator.ID, org.ID); err != nil {
+		t.Fatalf("remap developers to operator: %v", err)
 	}
 
 	// dev-3 leaves the group at the same time the role changes.
@@ -563,7 +555,7 @@ func TestSyncTeamMembersConvergesRoleChangeWithMultipleUsers(t *testing.T) {
 // membership row for that team is removed. This exercises the SQL semantic
 // that user_id <> ALL(ARRAY[]::text[]) is true for all rows.
 func TestSyncTeamMembersEmptyGroupAfterRoleChange(t *testing.T) {
-	ctx, _, svc, idp, org, _ := setupProjectionTenant(t)
+	ctx, database, svc, idp, org, _ := setupProjectionTenant(t)
 	idp.users["dev-user"] = true
 
 	teams, err := svc.ListTeams(ctx, org.ID)
@@ -589,10 +581,8 @@ func TestSyncTeamMembersEmptyGroupAfterRoleChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRole operator: %v", err)
 	}
-	if _, err := svc.SetRBACMappings(ctx, "admin", "acme", []types.TeamRoleMapping{
-		{Team: "developers", RoleID: operator.ID},
-	}); err != nil {
-		t.Fatalf("SetRBACMappings operator: %v", err)
+	if _, err := database.Pool.Exec(ctx, `UPDATE teams SET role_id=$1 WHERE org_id=$2 AND name='developers'`, operator.ID, org.ID); err != nil {
+		t.Fatalf("remap developers to operator: %v", err)
 	}
 
 	// Empty Keycloak group after the role flip: the team should have no members.

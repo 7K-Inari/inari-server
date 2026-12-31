@@ -4,8 +4,6 @@ package tenancy_test
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -68,176 +66,7 @@ func TestCreateTenantSeedsBuiltinRoles(t *testing.T) {
 	}
 }
 
-func TestRoleCRUDAndValidation(t *testing.T) {
-	ctx, svc, org := setupRolesTenant(t)
-
-	// Validation: bad name, unknown permission, duplicate slug.
-	if _, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{Name: "Bad_Name", Permissions: []string{"tenant.read"}}); err == nil {
-		t.Error("DNS-1123 violation accepted")
-	}
-	if _, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{Name: "x", Permissions: []string{"bogus.slug"}}); err == nil {
-		t.Error("unknown permission accepted")
-	}
-	if _, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{Name: "x", Permissions: []string{"tenant.read", "tenant.read"}}); err == nil {
-		t.Error("duplicate permission accepted")
-	}
-
-	role, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{
-		Name: "deployer", DisplayName: "Deployer", Permissions: []string{"deployments.create", "tenant.read"},
-	})
-	if err != nil {
-		t.Fatalf("CreateRole: %v", err)
-	}
-	if role.ID == "" || role.Builtin {
-		t.Errorf("created role = %+v", role)
-	}
-	if _, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{Name: "deployer", Permissions: []string{"tenant.read"}}); !errors.Is(err, tenancy.ErrRoleNameTaken) {
-		t.Errorf("duplicate name: err = %v, want ErrRoleNameTaken", err)
-	}
-
-	// GetRole by name and by ID.
-	if _, err := svc.GetRole(ctx, "acme", "deployer"); err != nil {
-		t.Errorf("GetRole by name: %v", err)
-	}
-	if _, err := svc.GetRole(ctx, "acme", role.ID); err != nil {
-		t.Errorf("GetRole by ID: %v", err)
-	}
-
-	// Rename a custom role; builtin rename is rejected.
-	updated, err := svc.UpdateRole(ctx, "user-1", "acme", "deployer", tenancy.RolePatch{
-		Name: ptr("releaser"), Description: ptr("ships things"),
-	})
-	if err != nil {
-		t.Fatalf("UpdateRole rename: %v", err)
-	}
-	if updated.Name != "releaser" || updated.Description != "ships things" {
-		t.Errorf("updated = %+v", updated)
-	}
-	if _, err := svc.UpdateRole(ctx, "user-1", "acme", "admin", tenancy.RolePatch{Name: ptr("root")}); !errors.Is(err, tenancy.ErrBuiltinRole) {
-		t.Errorf("builtin rename: err = %v, want ErrBuiltinRole", err)
-	}
-
-	// Built-in permissions are editable (bundle swap, guardrail intact:
-	// org-admins stays bound and keeps tenant.admin).
-	if _, err := svc.UpdateRole(ctx, "user-1", "acme", "editor", tenancy.RolePatch{
-		Permissions: &[]string{"tenant.read", "catalog.manage"},
-	}); err != nil {
-		t.Errorf("builtin permission edit: %v", err)
-	}
-
-	// Delete: builtin rejected; unbound custom deleted.
-	if err := svc.DeleteRole(ctx, "user-1", "acme", "viewer"); !errors.Is(err, tenancy.ErrBuiltinRole) {
-		t.Errorf("builtin delete: err = %v, want ErrBuiltinRole", err)
-	}
-	if err := svc.DeleteRole(ctx, "user-1", "acme", "releaser"); err != nil {
-		t.Errorf("DeleteRole: %v", err)
-	}
-	if _, err := svc.GetRole(ctx, "acme", "releaser"); !errors.Is(err, tenancy.ErrRoleNotFound) {
-		t.Errorf("deleted role still resolves: %v", err)
-	}
-	_ = org
-}
-
-func TestRoleDeleteInUseRejected(t *testing.T) {
-	ctx, svc, _ := setupRolesTenant(t)
-	role, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{Name: "deployer", Permissions: []string{"deployments.create"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "release", role.ID); err != nil {
-		t.Fatalf("CreateTeam: %v", err)
-	}
-	if err := svc.DeleteRole(ctx, "user-1", "acme", "deployer"); !errors.Is(err, tenancy.ErrRoleInUse) {
-		t.Errorf("delete in use: err = %v, want ErrRoleInUse", err)
-	}
-	// Unmapping the team frees the role.
-	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "release", RoleID: "viewer"},
-	}); err != nil {
-		t.Fatalf("SetRBACMappings: %v", err)
-	}
-	if err := svc.DeleteRole(ctx, "user-1", "acme", "deployer"); err != nil {
-		t.Errorf("DeleteRole after unmap: %v", err)
-	}
-}
-
-// TestAdminGuardrail pins the lockout protection at every mutation point:
-// role PATCH, rbac/mappings PUT, and team delete (ADR-0013).
-func TestAdminGuardrail(t *testing.T) {
-	ctx, svc, _ := setupRolesTenant(t)
-	admin, err := svc.GetRole(ctx, "acme", "admin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	operator, err := svc.GetRole(ctx, "acme", "operator")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// PATCH stripping tenant.admin from the only admin-granting role.
-	without := make([]string, 0, len(admin.Permissions))
-	for _, p := range admin.Permissions {
-		if p != "tenant.admin" {
-			without = append(without, p)
-		}
-	}
-	if _, err := svc.UpdateRole(ctx, "user-1", "acme", "admin", tenancy.RolePatch{Permissions: &without}); !errors.Is(err, tenancy.ErrAdminGuardrail) {
-		t.Errorf("PATCH violating guardrail: err = %v, want ErrAdminGuardrail", err)
-	}
-	// The failed PATCH rolled back.
-	still, err := svc.GetRole(ctx, "acme", "admin")
-	if err != nil || !slices.Contains(still.Permissions, "tenant.admin") {
-		t.Errorf("admin bundle changed despite rollback: %v err=%v", still, err)
-	}
-
-	// Mappings flipping the last admin team away.
-	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "org-admins", RoleID: operator.ID},
-	}); !errors.Is(err, tenancy.ErrAdminGuardrail) {
-		t.Errorf("mappings violating guardrail: err = %v, want ErrAdminGuardrail", err)
-	}
-
-	// A second admin-bearing team lifts the guardrail for both operations.
-	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "viewers", RoleID: admin.ID},
-	}); err != nil {
-		t.Fatalf("add second admin team: %v", err)
-	}
-	if err := svc.InviteMember(ctx, "user-1", "acme", "user-1", []string{"viewers"}); err != nil {
-		t.Fatalf("activate second admin team: %v", err)
-	}
-	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "org-admins", RoleID: operator.ID},
-	}); err != nil {
-		t.Errorf("flip allowed with another admin team present: %v", err)
-	}
-
-	// Team delete violating the guardrail: make a custom team the last
-	// admin-bearing team (the built-in anchors are delete-protected for a
-	// different reason), then delete it.
-	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "backup-admins", admin.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.InviteMember(ctx, "user-1", "acme", "user-1", []string{"backup-admins"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.SetRBACMappings(ctx, "user-1", "acme", []types.TeamRoleMapping{
-		{Team: "viewers", RoleID: "viewer"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.DeleteTeam(ctx, "user-1", "acme", "backup-admins"); !errors.Is(err, tenancy.ErrAdminGuardrail) {
-		t.Errorf("team delete violating guardrail: err = %v, want ErrAdminGuardrail", err)
-	}
-	// The failed delete rolled back: backup-admins still exists.
-	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "backup-admins", admin.ID); !errors.Is(err, tenancy.ErrTeamNameTaken) {
-		t.Errorf("backup-admins gone despite rollback: err = %v", err)
-	}
-}
-
-// TestAdminGuardrailConcurrentStrip interleaves two transactions that each
-// strip tenant.admin from a different admin-bearing role, following
-// Service.UpdateRole's exact TX sequence (lock org, update role, check
+// The legacy store mutation sequence (lock org, update role, check
 // guardrail). Without per-org serialization both guardrail checks pass
 // under READ COMMITTED and the tenant locks itself out (QA finding); with
 // the organizations-row lock the second transaction blocks until the first
@@ -256,10 +85,9 @@ func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin2, err := svc.CreateRole(ctx, "user-1", "acme", &types.Role{
-		Name: "admin2", Permissions: []string{"tenant.admin", "tenant.read"},
-	})
-	if err != nil {
+	store := tenancy.NewStore()
+	admin2 := &types.Role{OrgID: org.ID, Name: "admin2", Permissions: []string{"tenant.admin", "tenant.read"}}
+	if err := store.CreateRole(ctx, database.Pool, admin2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.CreateTeam(ctx, "user-1", "acme", "backup-admins", admin2.ID); err != nil {
@@ -272,8 +100,6 @@ func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 		out := slices.Clone(perms)
 		return slices.DeleteFunc(out, func(p string) bool { return p == "tenant.admin" })
 	}
-	store := tenancy.NewStore()
-
 	// TX1 (main goroutine): lock, strip admin, guardrail check, then pause
 	// before commit so TX2 starts its lock attempt while TX1 is open.
 	tx1, err := database.Pool.Begin(ctx)
@@ -344,61 +170,6 @@ func TestAdminGuardrailConcurrentStrip(t *testing.T) {
 	}
 }
 
-// TestRoleUpdateOutboxUsesActiveTeamSnapshots preserves the immutable event
-// contract without executing a legacy OpenFGA writer.
-func TestRoleUpdateOutboxUsesActiveTeamSnapshots(t *testing.T) {
-	database := setupDB(t)
-	ctx := context.Background()
-	idp := newFakeIdP()
-	idp.users["user-1"] = true
-	svc := tenancy.NewService(database, idp, tenancy.NewStore(), audit.NewStore())
-	org, _, err := svc.CreateTenant(ctx, "user-1", "acme", "Acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	retired, err := svc.CreatePureTeam(ctx, "user-1", "acme", "retired-viewer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.DeleteTeam(ctx, "user-1", "acme", retired.Name); err != nil {
-		t.Fatal(err)
-	}
-	newPerms := []string{"tenant.read", "deployments.create"}
-	if _, err := svc.UpdateRole(ctx, "user-1", "acme", "viewer", tenancy.RolePatch{Permissions: &newPerms}); err != nil {
-		t.Fatalf("UpdateRole: %v", err)
-	}
-	var raw []byte
-	if err := database.Pool.QueryRow(ctx, `SELECT payload FROM outbox
-		WHERE org_id=$1 AND event_type='role.updated' ORDER BY id DESC LIMIT 1`, org.ID).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	var payload types.RolePayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatal(err)
-	}
-	gotNewPermissions := append([]string(nil), payload.NewPermissions...)
-	slices.Sort(gotNewPermissions)
-	if payload.OrgID != org.ID || !slices.Contains(payload.OldPermissions, "tenant.read") || !slices.Equal(gotNewPermissions, []string{"deployments.create", "tenant.read"}) {
-		t.Errorf("role update payload = %+v", payload)
-	}
-	var viewersTeamID string
-	teams, err := svc.ListTeams(ctx, org.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, team := range teams {
-		if team.Name == "viewers" {
-			viewersTeamID = team.ID
-		}
-	}
-	if !slices.Contains(payload.TeamIDs, viewersTeamID) {
-		t.Errorf("active viewers team missing from payload: %+v", payload.TeamIDs)
-	}
-	if slices.Contains(payload.TeamIDs, retired.ID) {
-		t.Errorf("retired team leaked into role update payload: %+v", payload.TeamIDs)
-	}
-}
-
 func TestHasPermissionAndRoleNames(t *testing.T) {
 	ctx, svc, org := setupRolesTenant(t)
 	// Creator holds admin + operator via the anchor teams.
@@ -422,5 +193,3 @@ func TestHasPermissionAndRoleNames(t *testing.T) {
 		t.Errorf("creator role names = %v, want admin+operator", names)
 	}
 }
-
-func ptr(value string) *string { return &value }

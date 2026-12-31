@@ -21,7 +21,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
-	"github.com/7K-Inari/inari-server/internal/tenancy"
 	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/testutil/testdb"
@@ -79,13 +78,15 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 	}
 
 	auditStore := audit.NewStore()
-	tenancySvc := tenancy.NewService(database, nil, tenancy.NewStore(), auditStore)
 	catalogSvc := catalog.NewService(database, catalog.NewStore(), nil, auditStore,
 		&catalog.FixturePuller{Root: "../catalog/testdata/oci"})
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, tenancySvc, catalogSvc)
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	invStore := inventory.NewStore()
 	inventorySvc := inventory.NewService(database, invStore, auditStore, catalogSvc)
 	fake := gitprovider.NewFake()
@@ -110,7 +111,7 @@ func itServerM3Targets(t *testing.T, checker orchestrator.PolicyChecker, targets
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	catalog.NewHandler(catalogSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
-	approvals.NewHandler(approvalsSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}, nil).RegisterRoutes(api)
+	approvals.NewHandler(approvalsSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	inventory.NewHandler(inventorySvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	orchestrator.NewHandler(orchSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	return httptest.NewServer(router), database, fake, queue, approvalsSvc, dispatcher, resumeHandler

@@ -24,6 +24,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/testutil/outboxtest"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -78,13 +79,16 @@ func itServerWithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitprovi
 	}
 
 	auditStore := audit.NewStore()
-	tenancySvc := tenancy.NewService(database, nil, tenancy.NewStore(), auditStore)
+
 	catalogSvc := catalog.NewService(database, catalog.NewStore(), nil, auditStore,
 		&catalog.FixturePuller{Root: "../catalog/testdata/oci"})
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, tenancySvc, catalogSvc)
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc)
 	queue := &itQueue{}
 	resolver := gitprovider.StaticResolver{P: fake}
@@ -94,7 +98,7 @@ func itServerWithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitprovi
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	catalog.NewHandler(catalogSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
-	approvals.NewHandler(approvalsSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}, nil).RegisterRoutes(api)
+	approvals.NewHandler(approvalsSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	inventory.NewHandler(inventorySvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	orchestrator.NewHandler(orchSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	return httptest.NewServer(router), database, fake, queue, baseline.ID, teamRepo.ID
@@ -262,13 +266,16 @@ func itServerM3WithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitpro
 	ctx := context.Background()
 
 	auditStore := audit.NewStore()
-	tenancySvc := tenancy.NewService(database, nil, tenancy.NewStore(), auditStore)
+
 	catalogSvc := catalog.NewService(database, catalog.NewStore(), nil, auditStore,
 		&catalog.FixturePuller{Root: "../catalog/testdata/oci"})
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, tenancySvc, catalogSvc)
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	inventorySvc := inventory.NewService(database, inventory.NewStore(), auditStore, catalogSvc)
 	q := &itQueue{}
 	resolver := gitprovider.StaticResolver{P: fake}
@@ -282,7 +289,7 @@ func itServerM3WithRepoResolver(t *testing.T) (*httptest.Server, *db.DB, *gitpro
 
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	catalog.NewHandler(catalogSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
-	approvals.NewHandler(approvalsSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}, nil).RegisterRoutes(api)
+	approvals.NewHandler(approvalsSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	inventory.NewHandler(inventorySvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	orchestrator.NewHandler(orchSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, itAuthorizer{allow: true}).RegisterRoutes(api)
 	return httptest.NewServer(router), database, fake, q, teamRepoID, dispatcher
@@ -364,18 +371,22 @@ func itServerEnforcement(t *testing.T) (*httptest.Server, *db.DB, *gitprovider.F
 	}
 
 	auditStore := audit.NewStore()
-	tenancySvc := tenancy.NewService(database, nil, tenancy.NewStore(), auditStore)
+
 	catalogSvc := catalog.NewService(database, catalog.NewStore(), nil, auditStore,
 		&catalog.FixturePuller{Root: "../catalog/testdata/oci"})
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, tenancySvc, catalogSvc)
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	queue := &itQueue{}
 	resolver := gitprovider.StaticResolver{P: fake}
 	repoResolver := gitprovider.NewRepoResolver(repoStoreAdapter{invStore, database}, resolver)
 	orchSvc := orchestrator.NewService(database, invStore, catalogSvc, itClusters{},
 		approvalsSvc, queue, resolver, auditStore).WithRepoResolver(repoResolver).WithResourceTargets(&stubTargetResolver{})
+	tenancySvc := tenancy.NewService(database, nil, tenancy.NewStore(), auditStore)
 
 	router, api := httpserver.NewRouter(slog.Default(), enforcementValidator{}, database)
 	orchestrator.NewHandler(orchSvc, itTenants{"acme": {ID: "org:1", Slug: "acme"}}, enforcementAuthorizer{}).

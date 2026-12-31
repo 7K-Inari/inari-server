@@ -818,7 +818,7 @@ func run() error {
 		}
 	}
 
-	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, svc, catalogSvc).
+	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, catalogSvc).
 		WithPlatformChecker(platformAuthorizer).
 		WithLimitEvaluator(limitEvaluator)
 	semanticApprovals, err := approvals.NewSemanticService(approvalsSvc, semanticAuthorizer)

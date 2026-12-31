@@ -53,12 +53,6 @@ func (t itTenants) GetTenant(_ context.Context, slug string) (*types.Organizatio
 	return nil, tenancy.ErrOrgNotFound
 }
 
-type itRoles struct{}
-
-func (itRoles) HasPermission(context.Context, string, string, string) (bool, error) {
-	return true, nil
-}
-
 type itItems struct{}
 
 func (itItems) GetItemByID(context.Context, string) (*types.CatalogItem, error) {
@@ -135,7 +129,10 @@ func newITFixture(t *testing.T, approvalRequired bool) *itFixture {
 		t.Fatal(err)
 	}
 	auditStore := audit.NewStore()
-	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, itRoles{}, itItems{})
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(database, approvals.NewStore(database), auditStore, itItems{}), testutil.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	aws := NewFakeOrganizations()
 	wiring := &itWiring{database: database}
 	clusters := &itClusters{}

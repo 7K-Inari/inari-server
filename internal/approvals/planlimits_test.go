@@ -16,7 +16,7 @@ func deniedEvaluator(gate string) planlimits.Evaluator {
 }
 
 func TestApprovalRequiredGateHonorsPlanLimit(t *testing.T) {
-	svc := NewService(nil, nil, nil, nil, nil).WithLimitEvaluator(deniedEvaluator(planlimits.GateApprovals))
+	svc := NewService(nil, nil, nil, nil).WithLimitEvaluator(deniedEvaluator(planlimits.GateApprovals))
 	_, err := svc.Gate(context.Background(), GateInput{
 		OrgID: "org:1",
 		Item:  &types.CatalogItem{ApprovalPolicy: types.ApprovalPolicyPeer},
@@ -26,7 +26,7 @@ func TestApprovalRequiredGateHonorsPlanLimit(t *testing.T) {
 		t.Fatalf("approval gate error = %T %+v", err, err)
 	}
 
-	auto := NewService(nil, nil, nil, nil, nil).WithLimitEvaluator(deniedEvaluator(planlimits.GateApprovals))
+	auto := NewService(nil, nil, nil, nil).WithLimitEvaluator(deniedEvaluator(planlimits.GateApprovals))
 	result, err := auto.Gate(context.Background(), GateInput{OrgID: "org:1", Item: &types.CatalogItem{ApprovalPolicy: types.ApprovalPolicyAuto}})
 	if err != nil || result == nil || !result.Approved {
 		t.Fatalf("auto action must not require the paid gate: result=%+v err=%v", result, err)
@@ -34,7 +34,7 @@ func TestApprovalRequiredGateHonorsPlanLimit(t *testing.T) {
 }
 
 func TestApprovalConfigUpdateHonorsPlanLimit(t *testing.T) {
-	svc := NewService(nil, nil, nil, nil, nil).WithLimitEvaluator(deniedEvaluator(planlimits.GateApprovals))
+	svc := NewService(nil, nil, nil, nil).WithLimitEvaluator(deniedEvaluator(planlimits.GateApprovals))
 	_, err := svc.UpdateConfig(context.Background(), "user-1", "org:1", DefaultConfig())
 	var denied *planlimits.LimitExceededError
 	if !errors.As(err, &denied) {

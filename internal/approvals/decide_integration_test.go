@@ -20,13 +20,33 @@ import (
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
-// decideRoles resolves org permission sets per subject for the decide
-// harness (ADR-0013: the platform-admin floor is clusters.register, the
-// decide fallback floor is approvals.manage).
+// decideRoles resolves canonical ModelV2 permissions per subject for the
+// decide harness (platform-admin floor clusters.register; decide floor approvals.manage).
 type decideRoles map[string][]string
 
-func (r decideRoles) HasPermission(_ context.Context, _, userID, permission string) (bool, error) {
-	return slices.Contains(r[userID], permission), nil
+func (r decideRoles) Check(_ context.Context, request authz.CheckRequest) (bool, error) {
+	permission := ""
+	switch request.Action {
+	case "approvals.policies.manage", "approvals.requests.decide":
+		permission = authz.PermApprovalsManage
+	case "clusters.register":
+		permission = authz.PermClustersRegister
+	default:
+		return false, nil
+	}
+	return slices.Contains(r[request.Subject.UserID], permission), nil
+}
+
+func (r decideRoles) BatchCheck(ctx context.Context, request authz.BatchCheckRequest) ([]authz.BatchCheckDecision, error) {
+	decisions := make([]authz.BatchCheckDecision, 0, len(request.Candidates))
+	for _, candidate := range request.Candidates {
+		allowed, err := r.Check(ctx, authz.CheckRequest{OrgID: request.OrgID, Subject: request.Subject, Action: request.Action, Resource: candidate})
+		if err != nil {
+			return nil, err
+		}
+		decisions = append(decisions, authz.BatchCheckDecision{Resource: candidate, Allowed: allowed})
+	}
+	return decisions, nil
 }
 
 type decideItems struct{ item *types.CatalogItem }
@@ -35,9 +55,9 @@ func (d decideItems) GetItemByID(context.Context, string) (*types.CatalogItem, e
 	return d.item, nil
 }
 
-// itDecideServer wires the full decide authorization chain: FGA authorizer
-// (also the platform checker), DB-backed role resolver, and item resolver.
-func itDecideServer(t *testing.T, az itAuthorizer, roles PermissionResolver, items ItemResolver) (*httptest.Server, *db.DB) {
+// itDecideServer wires the full decide authorization chain: platform
+// authorizer, ModelV2 authorizer, and item resolver.
+func itDecideServer(t *testing.T, az itAuthorizer, roles decideRoles, items ItemResolver) (*httptest.Server, *db.DB) {
 	t.Helper()
 	database := itDB(t)
 	if _, err := database.Pool.Exec(context.Background(),
@@ -45,11 +65,15 @@ func itDecideServer(t *testing.T, az itAuthorizer, roles PermissionResolver, ite
 		 ('org:1','acme','Acme','kc-1'), ('org:3','other','Other','kc-3')`); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(database, NewStore(database), audit.NewStore(), roles, items).WithPlatformChecker(az)
+	base := NewService(database, NewStore(database), audit.NewStore(), items).WithPlatformChecker(az)
+	svc, err := NewSemanticService(base, roles)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := NewHandler(svc, itTenants{
 		"acme":  {ID: "org:1", Slug: "acme"},
 		"other": {ID: "org:3", Slug: "other"},
-	}, az, roles)
+	}, az)
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	h.RegisterRoutes(api)
 	return httptest.NewServer(router), database

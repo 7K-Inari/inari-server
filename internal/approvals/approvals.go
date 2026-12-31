@@ -179,13 +179,6 @@ func (s *Store) listExpired(ctx context.Context, q db.Querier, now time.Time) ([
 	return out, rows.Err()
 }
 
-// PermissionResolver reports whether a user holds an org permission via any
-// role (tenancy.Service seam, ADR-0013). DB-backed: reads the memberships →
-// roles projection, which survives the tenant-freeze FGA tuple sweep.
-type PermissionResolver interface {
-	HasPermission(ctx context.Context, orgID, userID, permission string) (bool, error)
-}
-
 // ItemResolver loads a catalog item (catalog.Service seam).
 type ItemResolver interface {
 	GetItemByID(ctx context.Context, itemID string) (*types.CatalogItem, error)
@@ -196,7 +189,6 @@ type Service struct {
 	db    *db.DB
 	store *Store
 	audit *audit.Store
-	roles PermissionResolver
 	items ItemResolver
 	ttl   time.Duration
 	now   func() time.Time
@@ -215,8 +207,8 @@ type PlatformChecker interface {
 	Check(ctx context.Context, user, relation, object string) (bool, error)
 }
 
-func NewService(d *db.DB, store *Store, auditStore *audit.Store, roles PermissionResolver, items ItemResolver) *Service {
-	return &Service{db: d, store: store, audit: auditStore, roles: roles, items: items, ttl: DefaultTTL, now: time.Now}
+func NewService(d *db.DB, store *Store, auditStore *audit.Store, items ItemResolver) *Service {
+	return &Service{db: d, store: store, audit: auditStore, items: items, ttl: DefaultTTL, now: time.Now}
 }
 
 func (s *Service) WithLimitEvaluator(evaluator planlimits.Evaluator) *Service {
@@ -452,26 +444,11 @@ func (s *Service) Decide(ctx context.Context, orgID, approvalID, approver string
 	if req.State != types.ApprovalStatePending {
 		return nil, ErrAlreadyDecided
 	}
-	if s.semanticAuthz != nil {
-		if err := s.authorizeSemanticApprover(ctx, req, approver); err != nil {
-			return nil, err
-		}
-	} else if req.Action != "" {
-		if err := s.authorizeLifecycleApprover(ctx, req, approver); err != nil {
-			return nil, err
-		}
-	} else {
-		platformOps, err := s.roles.HasPermission(ctx, req.OrgID, approver, authz.PermClustersRegister)
-		if err != nil {
-			return nil, err
-		}
-		item, err := s.items.GetItemByID(ctx, req.ItemID)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkApprover(item, req, approver, platformOps); err != nil {
-			return nil, err
-		}
+	if s.semanticAuthz == nil {
+		return nil, errors.New("approvals: semantic authorizer is required")
+	}
+	if err := s.authorizeSemanticApprover(ctx, req, approver); err != nil {
+		return nil, err
 	}
 	state := types.ApprovalStateRejected
 	if approve {

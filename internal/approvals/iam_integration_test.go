@@ -29,7 +29,7 @@ func newIAMApprovalService(t *testing.T, enabled bool) (*Service, *semanticAppro
 		t.Fatal(err)
 	}
 	authorizer := &semanticApprovalAuthorizer{allowed: true}
-	svc, err := NewSemanticService(NewService(database, NewStore(database), audit.NewStore(), nil, semanticApprovalItems{}), authorizer)
+	svc, err := NewSemanticService(NewService(database, NewStore(database), audit.NewStore(), semanticApprovalItems{}), authorizer)
 	if err != nil {
 		t.Fatal(err)
 	}

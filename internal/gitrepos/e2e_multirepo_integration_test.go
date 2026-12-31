@@ -22,6 +22,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/orchestrator/gitprovider"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
+	"github.com/7K-Inari/inari-server/internal/testutil"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -83,7 +84,10 @@ func newE2EServer(t *testing.T) *e2eFixture {
 	if _, err := catalogSvc.Sync(ctx); err != nil {
 		t.Fatalf("catalog sync: %v", err)
 	}
-	approvalsSvc := approvals.NewService(f.database, approvals.NewStore(f.database), auditStore, tenancySvc, catalogSvc)
+	approvalsSvc, err := approvals.NewSemanticService(approvals.NewService(f.database, approvals.NewStore(f.database), auditStore, catalogSvc), testutil.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	resolver := gitprovider.StaticResolver{P: f.git}
 	repoResolver := gitprovider.NewRepoResolver(e2eRepoStoreAdapter{invStore, f.database}, resolver)
 	orchSvc := orchestrator.NewService(f.database, invStore, catalogSvc, e2eClusters{},

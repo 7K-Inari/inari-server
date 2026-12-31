@@ -105,12 +105,15 @@ func itServer(t *testing.T, az itAuthorizer) (*httptest.Server, *db.DB) {
 		 ('org:1','acme','Acme','kc-1'), ('org:2','acme2','Acme2','kc-2'), ('org:3','other','Other','kc-3')`); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(database, NewStore(database), audit.NewStore(), nil, nil)
+	svc, err := NewSemanticService(NewService(database, NewStore(database), audit.NewStore(), nil), testutil.StaticSemanticAuthorizer{Allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := NewHandler(svc, itTenants{
 		"acme":  {ID: "org:1", Slug: "acme"},
 		"acme2": {ID: "org:2", Slug: "acme2"},
 		"other": {ID: "org:3", Slug: "other"},
-	}, az, nil)
+	}, az)
 	router, api := httpserver.NewRouter(slog.Default(), itValidator{}, database)
 	h.RegisterRoutes(api)
 	return httptest.NewServer(router), database

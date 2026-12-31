@@ -27,3 +27,18 @@ func (s *Store) RefreshState(ctx context.Context) (RefreshState, error) {
 	}
 	return state, nil
 }
+
+// PublishRefreshSuccess advances freshness only after rolling, feature, and
+// daily rows are all published. It deliberately preserves a repair marker set
+// by a late fact after the consistent Refresh transaction completed.
+func (s *Store) PublishRefreshSuccess(ctx context.Context, asOf time.Time) error {
+	if _, _, err := WindowBounds(asOf, Window24h); err != nil {
+		return err
+	}
+	if _, err := s.database.Pool.Exec(ctx, `UPDATE adoption_refresh_state SET
+		last_attempt_at=now(),last_success_at=now(),source_watermark=$1,rule_version=$2,
+		last_error_code='',updated_at=now() WHERE id=1`, asOf.UTC(), RuleVersion); err != nil {
+		return fmt.Errorf("adoption: publish successful refresh: %w", err)
+	}
+	return nil
+}

@@ -105,6 +105,9 @@ func (s *Store) Refresh(ctx context.Context, asOf time.Time) error {
 		return err
 	}
 	return s.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE adoption_activity_facts IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("adoption: lock facts for consistent refresh: %w", err)
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM adoption_window_members`); err != nil {
 			return fmt.Errorf("adoption: reset rolling membership: %w", err)
 		}
@@ -121,11 +124,9 @@ func (s *Store) Refresh(ctx context.Context, asOf time.Time) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE adoption_refresh_state SET
-			last_attempt_at = now(), last_success_at = now(), source_watermark = $1,
-			rule_version = $2, last_error_code = '', repair_pending = FALSE, updated_at = now()
-			WHERE id = 1`, asOf, RuleVersion); err != nil {
-			return fmt.Errorf("adoption: publish refresh state: %w", err)
+		if _, err := tx.Exec(ctx, `UPDATE adoption_refresh_state SET repair_pending = FALSE, updated_at = now()
+			WHERE id = 1`); err != nil {
+			return fmt.Errorf("adoption: clear repaired projection state: %w", err)
 		}
 		return nil
 	})

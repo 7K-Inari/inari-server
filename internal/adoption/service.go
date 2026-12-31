@@ -111,7 +111,7 @@ func (s *Service) Snapshot(ctx context.Context, scope, orgID string, window Wind
 		return AdoptionView{}, err
 	}
 	if state.SourceWatermark == nil {
-		return AdoptionView{Meta: ViewMeta{Window: window, RefreshStatus: "unknown", StaleReason: "no_refresh", RuleVersion: state.RuleVersion}}, nil
+		return s.unknownSnapshot(ctx, scope, orgID, window, ViewMeta{Window: window, RuleVersion: state.RuleVersion}, "no_refresh")
 	}
 	asOf := state.SourceWatermark.UTC()
 	start, end, err := WindowBounds(asOf, window)
@@ -128,10 +128,7 @@ func (s *Service) Snapshot(ctx context.Context, scope, orgID string, window Wind
 	aggregate, err := s.store.Snapshot(ctx, scope, orgID, window, asOf)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			view.ActiveUsers = unknownCount("no_snapshot")
-			view.Logins = unknownCount("no_snapshot")
-			view.ActiveOrganizations = unknownCount("no_snapshot")
-			return view, nil
+			return s.unknownSnapshot(ctx, scope, orgID, window, view.Meta, "no_snapshot")
 		}
 		return AdoptionView{}, err
 	}
@@ -160,6 +157,11 @@ func (s *Service) Snapshot(ctx context.Context, scope, orgID string, window Wind
 		ActivelyManaged: countMetric(aggregate.ActivelyManagedClusters, previousClusters, fresh, reason, false)}
 	for _, feature := range []string{FeatureDeployments, FeatureApprovals, FeatureFleetRollouts} {
 		featureAggregate, err := s.store.FeatureSnapshot(ctx, scope, orgID, feature, window, asOf)
+		if errors.Is(err, pgx.ErrNoRows) {
+			view.Features = append(view.Features, FeatureMetric{Feature: feature,
+				Rate: RateMetric{Status: "unknown", Reason: "no_snapshot"}})
+			continue
+		}
 		if err != nil {
 			return AdoptionView{}, err
 		}
@@ -219,6 +221,33 @@ func countMetric(value int64, previous *int64, fresh bool, reason string, cohort
 
 func unknownCount(reason string) CountMetric {
 	return CountMetric{Status: "unknown", Reason: reason, Trend: CountTrend{Status: "unknown", Reason: reason}}
+}
+
+func (s *Service) unknownSnapshot(ctx context.Context, scope, orgID string, window Window, meta ViewMeta, reason string) (AdoptionView, error) {
+	meta.RefreshStatus = "unknown"
+	meta.StaleReason = reason
+	view := AdoptionView{Meta: meta, ActiveUsers: unknownCount(reason), Logins: unknownCount(reason),
+		ActiveOrganizations: unknownCount(reason)}
+	view.Clusters.ActivelyManaged = unknownCount(reason)
+	duration, err := window.Duration()
+	if err != nil {
+		return AdoptionView{}, err
+	}
+	now := s.now().UTC()
+	current, err := s.store.CurrentClusters(ctx, scope, orgID, window, now)
+	if err != nil {
+		return AdoptionView{}, err
+	}
+	view.Clusters.Registered = current.Registered
+	view.Clusters.CurrentlyConnected = current.CurrentlyConnected
+	view.Clusters.RecentlyActive = current.RecentlyActive
+	view.Clusters.ObservedAt = current.ObservedAt
+	view.Clusters.RecentWindowStart = now.Add(-duration)
+	for _, feature := range []string{FeatureDeployments, FeatureApprovals, FeatureFleetRollouts} {
+		view.Features = append(view.Features, FeatureMetric{Feature: feature,
+			Rate: RateMetric{Status: "unknown", Reason: reason}})
+	}
+	return view, nil
 }
 
 func (s *Service) EvaluateReach(ctx context.Context, ownerScope, orgID, population string, window Window) (ReachEvaluation, error) {

@@ -44,7 +44,10 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	if err := r.store.PublishFeatureStates(ctx, asOf, states); err != nil {
 		return err
 	}
-	return r.store.PublishDaily(ctx, asOf, states)
+	if err := r.store.PublishDaily(ctx, asOf, states); err != nil {
+		return err
+	}
+	return r.store.PublishRefreshSuccess(ctx, asOf)
 }
 
 // Run executes an immediate pass and then the configured schedule. Leader

@@ -793,13 +793,6 @@ func ensureOrgActive(org *types.Organization) error {
 	return nil
 }
 
-// authorizeOrg retains the legacy V1 role-route PEP. Semantic construction does
-// not register those routes and uses tenancyOrganizationAccess everywhere else.
-func (h *Handler) authorizeOrg(ctx context.Context, slug, relation string) (*types.Organization, error) {
-	org, _, err := authorizeLegacyOrganization(ctx, h.svc, h.authz, slug, relation)
-	return org, err
-}
-
 type legacyTenancyAccess struct {
 	svc   *Service
 	authz authz.Authorizer

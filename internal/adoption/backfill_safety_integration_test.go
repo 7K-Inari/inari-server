@@ -76,3 +76,26 @@ func TestRepeatedBackfillRecoversOutOfOrderCommit(t *testing.T) {
 		t.Errorf("canonical facts after commit = %d, want both out-of-order writers", facts)
 	}
 }
+
+func TestIncrementalBackfillPersistsOutboxCursor(t *testing.T) {
+	store := newAdoptionDatabase(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if _, err := store.database.Pool.Exec(ctx, `INSERT INTO outbox (org_id,event_type,payload,occurred_at)
+		VALUES ('org:a','cluster.registered','{"orgId":"org:a","clusterId":"cluster-a"}',$1)`, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.Backfill(ctx, BackfillRequest{From: now.Add(-2 * time.Hour), To: now,
+		Batch: 10, MaxBatches: 10, UseIncrementalCursor: true})
+	if err != nil || !result.Complete || result.Facts != 1 {
+		t.Fatalf("incremental outbox backfill = %+v err=%v", result, err)
+	}
+	var cursorID string
+	if err := store.database.Pool.QueryRow(ctx, `SELECT cursor_id FROM adoption_ingest_cursors
+		WHERE source_name='outbox'`).Scan(&cursorID); err != nil {
+		t.Fatalf("outbox live cursor was not persisted: %v", err)
+	}
+	if cursorID == "" {
+		t.Fatal("outbox live cursor is empty")
+	}
+}

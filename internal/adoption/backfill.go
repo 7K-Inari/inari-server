@@ -22,6 +22,7 @@ type BackfillRequest struct {
 	OrgID                string
 	Verify               bool
 	UseIncrementalCursor bool
+	Reconcile            bool
 }
 
 type BackfillResult struct {
@@ -54,10 +55,24 @@ func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (Backfill
 	}
 	result.Complete = complete && done
 	if result.Complete && request.OrgID == "" && !request.Verify {
-		if _, err := s.database.Pool.Exec(ctx, `UPDATE adoption_refresh_state SET
-			coverage_start = CASE WHEN coverage_start IS NULL OR coverage_start > $1 THEN $1 ELSE coverage_start END,
-			updated_at = now() WHERE id=1`, request.From); err != nil {
-			return result, fmt.Errorf("adoption: publish backfill coverage: %w", err)
+		err := s.database.WithTx(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `UPDATE adoption_refresh_state SET
+				coverage_start = CASE WHEN coverage_start IS NULL OR coverage_start > $1 THEN $1 ELSE coverage_start END,
+				updated_at = now() WHERE id=1`, request.From); err != nil {
+				return fmt.Errorf("adoption: publish backfill coverage: %w", err)
+			}
+			if request.UseIncrementalCursor && request.Reconcile {
+				// A completed reconciliation cycle starts again at From on the next
+				// pass. Live cursors are deliberately left at their high-water marks.
+				if _, err := tx.Exec(ctx, `DELETE FROM adoption_ingest_cursors
+					WHERE source_name IN ('audit_hot_reconcile','audit_archive_reconcile','outbox_reconcile')`); err != nil {
+					return fmt.Errorf("adoption: restart reconciliation cycle: %w", err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return result, err
 		}
 	}
 	return result, nil
@@ -71,6 +86,9 @@ func normalizeBackfillRequest(request BackfillRequest) (BackfillRequest, error) 
 	}
 	if request.From.Before(request.To.AddDate(0, -13, 0)) {
 		return request, fmt.Errorf("adoption: backfill range exceeds 13 calendar months")
+	}
+	if request.Reconcile && (!request.UseIncrementalCursor || request.OrgID != "" || request.Verify) {
+		return request, fmt.Errorf("adoption: reconciliation requires unfiltered incremental ingestion")
 	}
 	if request.Batch == 0 {
 		request.Batch = 100
@@ -168,7 +186,7 @@ func (s *Store) backfillAuditSource(ctx context.Context, request BackfillRequest
 				if _, err := tx.Exec(ctx, `INSERT INTO adoption_ingest_cursors
 					(source_name,cursor_time,cursor_id,rule_version,updated_at) VALUES ($1,$2,$3,$4,now())
 					ON CONFLICT (source_name) DO UPDATE SET cursor_time=EXCLUDED.cursor_time,cursor_id=EXCLUDED.cursor_id,
-					rule_version=EXCLUDED.rule_version,updated_at=now()`, source, last.event.CreatedAt, last.event.ID, RuleVersion); err != nil {
+					rule_version=EXCLUDED.rule_version,updated_at=now()`, backfillCursorName(request, source), last.event.CreatedAt, last.event.ID, RuleVersion); err != nil {
 					return err
 				}
 			}
@@ -209,13 +227,20 @@ func processBackfillFact(ctx context.Context, tx pgx.Tx, fact Fact, verify bool)
 	return false, !exists, nil
 }
 
+func backfillCursorName(request BackfillRequest, source string) string {
+	if request.Reconcile {
+		return source + "_reconcile"
+	}
+	return source
+}
+
 func (s *Store) auditCursor(ctx context.Context, request BackfillRequest, source string) (bool, time.Time, uuid.UUID, error) {
 	if request.OrgID != "" || request.Verify || !request.UseIncrementalCursor {
 		return false, request.From, uuid.Nil, nil
 	}
 	var cursorTime *time.Time
 	var cursorText string
-	err := s.database.Pool.QueryRow(ctx, `SELECT cursor_time,cursor_id FROM adoption_ingest_cursors WHERE source_name=$1`, source).Scan(&cursorTime, &cursorText)
+	err := s.database.Pool.QueryRow(ctx, `SELECT cursor_time,cursor_id FROM adoption_ingest_cursors WHERE source_name=$1`, backfillCursorName(request, source)).Scan(&cursorTime, &cursorText)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, request.From, uuid.Nil, nil
 	}
@@ -293,9 +318,9 @@ func (s *Store) backfillOutbox(ctx context.Context, request BackfillRequest, res
 			last := batch[len(batch)-1]
 			if request.OrgID == "" && !request.Verify && request.UseIncrementalCursor {
 				if _, err := tx.Exec(ctx, `INSERT INTO adoption_ingest_cursors
-					(source_name,cursor_time,cursor_id,rule_version,updated_at) VALUES ('outbox',$1,$2,$3,now())
+					(source_name,cursor_time,cursor_id,rule_version,updated_at) VALUES ($1,$2,$3,$4,now())
 					ON CONFLICT (source_name) DO UPDATE SET cursor_time=EXCLUDED.cursor_time,cursor_id=EXCLUDED.cursor_id,
-					rule_version=EXCLUDED.rule_version,updated_at=now()`, last.occurredAt, strconv.FormatInt(last.id, 10), RuleVersion); err != nil {
+					rule_version=EXCLUDED.rule_version,updated_at=now()`, backfillCursorName(request, "outbox"), last.occurredAt, strconv.FormatInt(last.id, 10), RuleVersion); err != nil {
 					return err
 				}
 			}
@@ -322,7 +347,7 @@ func (s *Store) outboxCursor(ctx context.Context, request BackfillRequest) (bool
 	}
 	var cursorTime *time.Time
 	var cursorText string
-	err := s.database.Pool.QueryRow(ctx, `SELECT cursor_time,cursor_id FROM adoption_ingest_cursors WHERE source_name='outbox'`).Scan(&cursorTime, &cursorText)
+	err := s.database.Pool.QueryRow(ctx, `SELECT cursor_time,cursor_id FROM adoption_ingest_cursors WHERE source_name=$1`, backfillCursorName(request, "outbox")).Scan(&cursorTime, &cursorText)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, request.From, 0, nil
 	}

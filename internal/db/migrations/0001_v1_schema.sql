@@ -1863,7 +1863,9 @@ CREATE TABLE adoption_feature_daily (
 CREATE INDEX adoption_feature_daily_retention_idx ON adoption_feature_daily (day, org_id);
 
 CREATE TABLE adoption_ingest_cursors (
-    source_name  TEXT PRIMARY KEY CHECK (source_name IN ('audit_hot','audit_archive','outbox','server_activity')),
+    source_name  TEXT PRIMARY KEY CHECK (source_name IN (
+        'audit_hot','audit_archive','outbox','server_activity',
+        'audit_hot_reconcile','audit_archive_reconcile','outbox_reconcile')),
     cursor_time  TIMESTAMPTZ,
     cursor_id    TEXT NOT NULL DEFAULT '',
     rule_version TEXT NOT NULL,

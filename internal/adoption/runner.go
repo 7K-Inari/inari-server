@@ -26,12 +26,20 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("adoption: invalid runner interval or batch")
 	}
 	now := r.now().UTC()
-	result, err := r.store.Backfill(ctx, BackfillRequest{From: now.Add(-35 * 24 * time.Hour), To: now, Batch: r.batch, MaxBatches: 100})
+	from := now.Add(-35 * 24 * time.Hour)
+	result, err := r.store.Backfill(ctx, BackfillRequest{From: from, To: now, Batch: r.batch, MaxBatches: 100, UseIncrementalCursor: true})
 	if err != nil {
 		return fmt.Errorf("adoption: refresh source ingestion: %w", err)
 	}
 	if !result.Complete {
-		return fmt.Errorf("adoption: source ingestion exceeded bounded refresh batches")
+		return fmt.Errorf("adoption: source ingestion exceeded bounded refresh batches; persisted cursors will resume next pass")
+	}
+	// Revisit the retained source window with independent persisted cursors so
+	// commits that become visible behind a live cursor are eventually recovered.
+	// An incomplete reconciliation cycle resumes next pass without blocking the
+	// complete live-cursor refresh above.
+	if _, err := r.store.Backfill(ctx, BackfillRequest{From: from, To: now, Batch: r.batch, MaxBatches: 100, UseIncrementalCursor: true, Reconcile: true}); err != nil {
+		return fmt.Errorf("adoption: reconcile retained sources: %w", err)
 	}
 	asOf := BucketStart(now)
 	generation, err := r.store.RefreshWithGeneration(ctx, asOf)

@@ -26,6 +26,14 @@ func TestMeaningfulReadRegistryIsExact(t *testing.T) {
 	}
 }
 
+func TestRequiredExistingWritesAreRegistered(t *testing.T) {
+	for _, action := range []string{"gitrepo.registered", "addon.adopted", "iam.apply", "user_git.connected", "member.added"} {
+		if !ClassifyAuditEvent(types.AuditEvent{Actor: "subject-a", Action: action}).UserActivity {
+			t.Errorf("existing user write %q is missing from the positive registry", action)
+		}
+	}
+}
+
 func TestAuditClassificationSeparatesUsersAutomationAndManagedOperations(t *testing.T) {
 	tests := []struct {
 		name      string

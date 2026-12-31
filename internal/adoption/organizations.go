@@ -6,14 +6,9 @@ import (
 )
 
 type OrganizationInfo struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	DisplayName string `json:"displayName"`
-}
-
-type OrganizationAdoptionView struct {
-	Organization OrganizationInfo `json:"organization"`
-	Adoption     AdoptionView     `json:"adoption"`
+	ID          string
+	Slug        string
+	DisplayName string
 }
 
 func (s *Store) ListOrganizations(ctx context.Context, after string, limit int) ([]OrganizationInfo, string, error) {
@@ -42,22 +37,6 @@ func (s *Store) ListOrganizations(ctx context.Context, after string, limit int) 
 	if len(items) > limit {
 		items = items[:limit]
 		next = items[len(items)-1].ID
-	}
-	return items, next, nil
-}
-
-func (s *Service) ListOrganizationSnapshots(ctx context.Context, window Window, after string, limit int) ([]OrganizationAdoptionView, string, error) {
-	organizations, next, err := s.store.ListOrganizations(ctx, after, limit)
-	if err != nil {
-		return nil, "", err
-	}
-	items := make([]OrganizationAdoptionView, 0, len(organizations))
-	for _, organization := range organizations {
-		view, err := s.Snapshot(ctx, ScopeOrganization, organization.ID, window)
-		if err != nil {
-			return nil, "", err
-		}
-		items = append(items, OrganizationAdoptionView{Organization: organization, Adoption: view})
 	}
 	return items, next, nil
 }

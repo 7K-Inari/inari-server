@@ -112,7 +112,7 @@ func (s *Store) CurrentClusters(ctx context.Context, scope, orgID string, window
 	)
 	SELECT count(*),
 		count(*) FILTER (WHERE EXISTS(SELECT 1 FROM agent_sessions a WHERE a.cluster_id=registered.id AND a.expires_at > $3)),
-		count(*) FILTER (WHERE last_seen_at >= $4 AND last_seen_at <= $3)
+		count(*) FILTER (WHERE last_seen_at >= $4 AND last_seen_at < $3)
 	FROM registered`, scope, orgID, observedAt, observedAt.Add(-duration)).
 		Scan(&state.Registered, &state.CurrentlyConnected, &state.RecentlyActive)
 	if err != nil {

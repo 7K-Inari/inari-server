@@ -65,7 +65,8 @@ func TestCurrentClusterStatesAreReadOnDemand(t *testing.T) {
 		('live','org:a','live','active',$1,$1),
 		('revoked','org:a','revoked','revoked',$1,$2),
 		('decommissioned','org:a','decommissioned','decommissioned',$1,$1),
-		('live-b','org:b','live-b','active',$1,$1)`, observedAt.Add(-time.Hour), observedAt.Add(-48*time.Hour)); err != nil {
+		('at-end','org:a','at-end','active',$1,$3),
+		('live-b','org:b','live-b','active',$1,$1)`, observedAt.Add(-time.Hour), observedAt.Add(-48*time.Hour), observedAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.database.Pool.Exec(ctx, `INSERT INTO agent_sessions
@@ -77,8 +78,8 @@ func TestCurrentClusterStatesAreReadOnDemand(t *testing.T) {
 		scope, orgID                  string
 		registered, connected, recent int64
 	}{
-		{ScopeOrganization, "org:a", 3, 1, 2},
-		{ScopeInstance, "", 4, 2, 3},
+		{ScopeOrganization, "org:a", 4, 1, 2},
+		{ScopeInstance, "", 5, 2, 3},
 	} {
 		got, err := store.CurrentClusters(ctx, assertion.scope, assertion.orgID, Window24h, observedAt)
 		if err != nil {

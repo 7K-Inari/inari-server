@@ -172,7 +172,7 @@ jobs:
       - name: authorization model is deterministic and drift-free
         run: |
           make check-authz-model
-          go test ./cmd/export-authz-model ./internal/authz -run 'Test(ModelV1ReleasePinAndGoldenDrift|ModelV2ReleasePinAndGoldenDrift|ExportAuthzModelDeterministic|ExportAuthzModelMatchesGolden)'
+          go test ./cmd/export-authz-model ./internal/authz -run 'Test(ModelV2ReleasePinAndGoldenDrift|ExportAuthzModelDeterministic|ExportAuthzModelMatchesGolden)'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: openapi

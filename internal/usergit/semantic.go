@@ -18,7 +18,13 @@ type SemanticHandler struct {
 	legacy     *Handler
 }
 
-func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("usergit: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{legacy: NewHandler(svc, tenants, nil)}, nil
+	}
 	if tenants == nil || authorizer == nil {
 		return nil, errors.New("usergit: semantic handler dependencies are required")
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/db"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
 
@@ -48,6 +49,12 @@ type DeletionApprovalGate interface {
 // TupleStore is the OpenFGA seam for the synchronous tuple cleanup step.
 type TupleStore interface {
 	DeleteTuples(ctx context.Context, tuples []authz.Tuple) error
+}
+
+// ProjectionCleaner retracts the complete current IAM projection while the
+// organization is still present in the deleting state.
+type ProjectionCleaner interface {
+	ReprojectOrganization(ctx context.Context, orgID string) (iam.ProjectionReport, error)
 }
 
 // ClusterRevoker is the clusterregistry.Service seam for the force path.
@@ -405,14 +412,15 @@ var deletionSteps = []string{
 // synchronous step (not fire-and-forget via outbox) so a failure surfaces in
 // tenant_deletions.last_error instead of silently dead-lettering.
 type Deleter struct {
-	db       *db.DB
-	idp      IdentityProvider
-	store    *Store
-	audit    *audit.Store
-	fga      TupleStore
-	clusters ClusterRevoker
-	log      *slog.Logger
-	orgCache *OrgCache
+	db         *db.DB
+	idp        IdentityProvider
+	store      *Store
+	audit      *audit.Store
+	fga        TupleStore
+	projection ProjectionCleaner
+	clusters   ClusterRevoker
+	log        *slog.Logger
+	orgCache   *OrgCache
 }
 
 // WithOrgCache wires the slug→org cache so the teardown can evict the org
@@ -427,6 +435,13 @@ func NewDeleter(d *db.DB, idp IdentityProvider, store *Store, auditStore *audit.
 		log = slog.Default()
 	}
 	return &Deleter{db: d, idp: idp, store: store, audit: auditStore, fga: fga, clusters: clusters, log: log}
+}
+
+// NewSemanticDeleter selects the single IAM projection writer for cleanup.
+func NewSemanticDeleter(d *db.DB, idp IdentityProvider, store *Store, auditStore *audit.Store, projection ProjectionCleaner, clusters ClusterRevoker, log *slog.Logger) *Deleter {
+	deleter := NewDeleter(d, idp, store, auditStore, nil, clusters, log)
+	deleter.projection = projection
+	return deleter
 }
 
 // Run executes the remaining teardown steps for an org. Re-entrant: it
@@ -555,6 +570,12 @@ func (d *Deleter) stepArchiveAudit(ctx context.Context, del *types.TenantDeletio
 // stepFGACleanup synchronously retracts every tuple in the snapshot. FGA
 // deletes are idempotent (absent tuples are ignored), so retries are safe.
 func (d *Deleter) stepFGACleanup(ctx context.Context, del *types.TenantDeletion) error {
+	if d.projection != nil {
+		if _, err := d.projection.ReprojectOrganization(ctx, del.OrgID); err != nil {
+			return err
+		}
+		return d.markDone(ctx, d.db.Pool, del.OrgID, "fga_cleanup")
+	}
 	var p types.TenantDeletingPayload
 	if err := json.Unmarshal(del.Snapshot, &p); err != nil {
 		return fmt.Errorf("snapshot: %w", err)

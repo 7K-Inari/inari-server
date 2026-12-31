@@ -1454,6 +1454,9 @@ func (s *Service) applyWithOwnership(ctx context.Context, actor Actor, reviewed 
 		}
 	}
 	err := s.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := lockGlobalMaintenanceShared(ctx, tx); err != nil {
+			return err
+		}
 		if err := lockActiveLifecycleOrganization(ctx, tx, reviewed.OrgID); err != nil {
 			return err
 		}

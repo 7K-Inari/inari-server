@@ -1,0 +1,60 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestResourceIAMRuntimeComposition(t *testing.T) {
+	files := []string{"main.go", "authorization.go", "maintenance.go", "outbox_handlers.go"}
+	var source string
+	for _, name := range files {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source += "\n" + string(raw)
+	}
+	for _, want := range []string{
+		"authz.NewOpenFGAStoreV2(",
+		"authz.NewOrganizationStoreResolver(fgaStore)",
+		"authz.NewSemanticAuthorizer(",
+		"tenancy.NewPlatformCuratorProvider(idp, cfg.PlatformCatalogCuratorGroup)",
+		"iam.NewService(database, semanticAuthorizer, curator)",
+		"iam.NewScopedProjectionWriter(fgaInvalidating, database)",
+		"iam.NewProjectionOpenFGAReader(",
+		"iam.NewProjector(",
+		"iam.NewRebuilder(",
+		"iam.NewReprojectionHandler(",
+		"iam.NewPostgresGlobalMaintenanceFence(",
+		"rbacmaterialize.NewSemanticHandler(",
+		"extensionhost.NewSemanticProxy(",
+		"Semantic:         semanticAuthorizer",
+		"IAM:              iamSvc",
+		"ClusterAccess:    clusterAccessSvc",
+		"tenancy.NewSemanticDeleter(",
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("resource IAM runtime composition missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"authz.NewOpenFGAStore(ctx",
+		"authz.OpenExistingOpenFGAStore(ctx",
+		"authz.NewCachedAuthorizer(",
+		"authz.NewFreshCheckAuthorizer(",
+		"authz.NewOrgRoleSync(",
+		"authz.NewOrgTeamSync(",
+		"authz.NewTupleWriter(",
+		"authzrebuild.NewRebuilder(",
+		"resourcetargets.NewAuthzSync(",
+		"rbacmaterialize.NewHandler(",
+		"tenancy.NewDeleter(",
+		"extensionhost.NewProxy(",
+	} {
+		if strings.Contains(source, forbidden) {
+			t.Errorf("legacy runtime composition remains %q", forbidden)
+		}
+	}
+}

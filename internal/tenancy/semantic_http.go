@@ -23,7 +23,13 @@ func NewSemanticService(svc *Service, az authz.SemanticAuthorizer) (*Service, er
 
 // NewSemanticHandler constructs the unregistered ModelV2 HTTP adapter. platform
 // is used only for the separate org_creator break-glass/provisioning check.
-func NewSemanticHandler(svc *Service, platform authz.Authorizer, az authz.SemanticAuthorizer) (*Handler, error) {
+func NewSemanticHandler(svc *Service, platform authz.Authorizer, az authz.SemanticAuthorizer, registrationOnly ...bool) (*Handler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("tenancy: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &Handler{}, nil
+	}
 	if platform == nil {
 		return nil, errors.New("tenancy: platform organization creator checker is required")
 	}

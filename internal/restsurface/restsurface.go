@@ -13,6 +13,8 @@
 package restsurface
 
 import (
+	"fmt"
+
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/7K-Inari/inari-server/internal/addons"
@@ -31,6 +33,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/fleetmanager"
 	"github.com/7K-Inari/inari-server/internal/gitrepos"
 	"github.com/7K-Inari/inari-server/internal/gitwebhook"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/notifications"
 	"github.com/7K-Inari/inari-server/internal/orchestrator"
@@ -50,8 +53,16 @@ import (
 // Scalar/config fields (OIDCIssuerURL, IdentityScopes, AllowedAPIBases,
 // RemoteEntries) only affect request-time behavior, never the route set.
 type Deps struct {
-	Tenancy            *tenancy.Service
+	Tenancy *tenancy.Service
+	// Authz is reserved for the fixed platform/org-creator and separately
+	// configured machine exceptions. Tenant decisions use Semantic only.
 	Authz              authz.Authorizer
+	Semantic           authz.SemanticAuthorizer
+	IAM                iam.Application
+	IAMEffective       tenancy.SemanticEffectiveAccess
+	ClusterAccess      clusterregistry.ClusterAccessApplication
+	CatalogSemantic    *catalog.SemanticService
+	ScaffoldSemantic   *scaffold.SemanticService
 	Clusters           *clusterregistry.Service
 	CapabilitiesLister clusterregistry.CapabilitiesLister
 	Catalog            *catalog.Service
@@ -129,40 +140,44 @@ type Deps struct {
 // mirrors the historical wiring in cmd/inari-server; huma registration is
 // order-independent (routes key on method+path).
 func Register(api huma.API, d Deps) {
-	tenancy.NewHandler(d.Tenancy, d.Authz).WithScopesCatalog(d.IdentityScopes).
+	// A zero Semantic dependency means offline registration only. Live wiring
+	// retains every constructor's strict validation and fails composition on an
+	// incomplete dependency set instead of silently selecting a legacy path.
+	registrationOnly := d.Semantic == nil
+	mustSemantic(tenancy.NewSemanticHandler(d.Tenancy, d.Authz, d.Semantic, registrationOnly)).
+		WithScopesCatalog(d.IdentityScopes).
 		WithTenantProvisioningIdentities(d.TenantProvisioningIdentities).RegisterRoutes(api)
-	tenancy.NewMeHandler(d.Authz, d.Tenancy, d.Tenancy).RegisterRoutes(api)
+	mustSemantic(tenancy.NewSemanticMeHandler(d.Authz, d.Tenancy, d.IAMEffective, registrationOnly)).RegisterRoutes(api)
 	tenancy.NewPlatformHandler(d.Tenancy, d.Authz, d.PlatformAdminGroup).RegisterRoutes(api)
-	clusterregistry.NewHandler(d.Clusters, d.Tenancy, d.Authz, d.CapabilitiesLister).
+	mustSemantic(clusterregistry.NewSemanticHandler(d.Clusters, d.Tenancy, d.Semantic, d.ClusterAccess, registrationOnly)).
+		WithCapabilitiesLister(d.CapabilitiesLister).
 		WithAccessInfo(d.OIDCIssuerURL).
 		WithAgentCompat(d.AgentSupportedRange, d.AgentCurrentVersion, d.AgentRecommendedVersion).
 		WithKubectlGateway(d.KubeproxyPublicURL, d.AccessFlags, d.TunnelLiveness).RegisterRoutes(api)
-	catalog.NewHandler(d.Catalog, d.Tenancy, d.Authz).RegisterRoutes(api)
-	approvals.NewHandler(d.Approvals, d.Tenancy, d.Authz, d.Tenancy).RegisterRoutes(api)
-	inventory.NewHandler(d.Inventory, d.Tenancy, d.Authz).RegisterRoutes(api)
-	platformresources.NewHandler(d.PlatformResources, d.Tenancy, d.Authz).RegisterRoutes(api)
-	orchestratorHandler := orchestrator.NewHandler(d.Orchestrator, d.Tenancy, d.Authz).
+	catalog.NewSemanticHandler(d.CatalogSemantic, d.Tenancy).RegisterRoutes(api)
+	mustSemantic(approvals.NewSemanticHandler(d.Approvals, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(inventory.NewSemanticHandler(d.Inventory, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(platformresources.NewSemanticHandler(d.PlatformResources, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	orchestratorHandler := mustSemantic(orchestrator.NewSemanticHandler(d.Orchestrator, d.Tenancy, d.Semantic, d.CatalogSemantic, registrationOnly)).
 		WithAllowedAPIBases(d.AllowedAPIBases).
 		WithRepoWriteEnforcement(d.OrchestratorTeams, d.OrchestratorRepos, d.OrchestratorInstances)
 	orchestratorHandler.RegisterRoutes(api)
-	verification.NewHandler(d.Verification, d.Tenancy, d.Authz).RegisterRoutes(api)
-	gitrepos.NewHandler(d.GitRepos, d.Tenancy, d.Authz).RegisterRoutes(api)
-	resourcetargets.NewHandler(d.ResourceTargets, d.Tenancy, d.Authz).RegisterRoutes(api)
-	deploymentplan.NewHandler(d.DeploymentPlans, d.Tenancy, d.Authz).WithRepoWriteEnforcement(orchestratorHandler).RegisterRoutes(api)
+	mustSemantic(verification.NewSemanticHandler(d.Verification, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(gitrepos.NewSemanticHandler(d.GitRepos, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(resourcetargets.NewSemanticHandler(d.ResourceTargets, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(deploymentplan.NewSemanticHandler(d.DeploymentPlans, d.Tenancy, d.Semantic, d.CatalogSemantic, registrationOnly)).WithRepoWriteEnforcement(orchestratorHandler).RegisterRoutes(api)
 	gitwebhook.NewHandler(d.GitWebhook).RegisterRoutes(api)
-	// Addons reuse the orchestrator's repo-write enforcement seams
-	// (Feature A decision 5b applies to addon writes too).
-	addons.NewHandler(d.Addons, d.Tenancy, d.Authz).
+	mustSemantic(addons.NewSemanticHandler(d.Addons, d.Tenancy, d.Semantic, d.CatalogSemantic, registrationOnly)).
 		WithRepoWriteEnforcement(d.OrchestratorTeams, d.OrchestratorRepos).
 		RegisterRoutes(api)
-	cloudaccounts.NewHandler(d.CloudAccounts, d.Tenancy, d.Clusters, d.Authz).RegisterRoutes(api)
-	notifications.NewHandler(d.Notifications, d.Tenancy, d.Authz).RegisterRoutes(api)
-	policyservice.NewHandler(d.Policies, d.Tenancy, d.Authz).RegisterRoutes(api)
-	scaffold.NewHandler(d.Scaffold, d.Tenancy, d.Authz).RegisterRoutes(api)
-	tenantzonefactory.NewHandler(d.TenantZones, d.Tenancy, d.Authz).RegisterRoutes(api)
-	fleetmanager.NewHandler(d.Fleet, d.Tenancy, d.Authz).RegisterRoutes(api)
-	secretstores.NewHandler(d.SecretStores, d.Tenancy, d.Authz).RegisterRoutes(api)
-	extensionhost.NewHandler(d.Extensions, d.Tenancy, d.Authz).
+	mustSemantic(cloudaccounts.NewSemanticHandler(d.CloudAccounts, d.Tenancy, d.Clusters, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(notifications.NewSemanticHandler(d.Notifications, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(policyservice.NewSemanticHandler(d.Policies, d.Tenancy, d.Semantic, d.ResourceTargets, registrationOnly)).RegisterRoutes(api)
+	scaffold.NewSemanticHandler(d.ScaffoldSemantic, d.Tenancy).RegisterRoutes(api)
+	mustSemantic(tenantzonefactory.NewSemanticHandler(d.TenantZones, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(fleetmanager.NewSemanticHandler(d.Fleet, d.Tenancy, d.Semantic, d.CatalogSemantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(secretstores.NewSemanticHandler(d.SecretStores, d.Tenancy, d.Semantic, d.Authz, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(extensionhost.NewSemanticHandler(d.Extensions, d.Tenancy, d.Semantic, registrationOnly)).
 		WithRemoteEntryFetcher(d.RemoteEntries).
 		WithSessionStore(d.ExtensionSessions).RegisterRoutes(api)
 	contractPolicy, err := extensionhost.NewContractPolicy(d.SupportedPluginContracts, d.SupportedUIHostAPIs)
@@ -170,8 +185,16 @@ func Register(api huma.API, d Deps) {
 		contractPolicy = extensionhost.DefaultContractPolicy()
 	}
 	extensionhost.NewMetaHandler(contractPolicy, d.ServerVersion).RegisterRoutes(api)
-	usergit.NewHandler(d.UserGit, d.Tenancy, d.Authz).RegisterRoutes(api)
-	featureflags.NewHandler(d.FeatureFlags, d.FeatureFlagsResolver, d.Tenancy, d.Clusters, d.Authz, d.FeatureFlagEnvOverrides).RegisterRoutes(api)
-	auditapi.NewHandler(d.DB, d.AuditStore, d.Tenancy, d.Authz).
+	mustSemantic(usergit.NewSemanticHandler(d.UserGit, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(featureflags.NewSemanticHandler(d.FeatureFlags, d.FeatureFlagsResolver, d.Tenancy, d.Clusters, d.Semantic, d.Authz, d.FeatureFlagEnvOverrides, registrationOnly)).RegisterRoutes(api)
+	mustSemantic(auditapi.NewSemanticHandler(d.DB, d.AuditStore, d.Tenancy, d.Semantic, registrationOnly)).
 		WithAuditServiceIdentities(d.AuditServiceIdentities).RegisterRoutes(api)
+	iam.NewHandler(d.IAM, d.Tenancy, tenancy.ErrOrgNotFound).RegisterRoutes(api)
+}
+
+func mustSemantic[T any](handler T, err error) T {
+	if err != nil {
+		panic(fmt.Sprintf("restsurface: semantic handler composition: %v", err))
+	}
+	return handler
 }

@@ -8,7 +8,7 @@ import (
 
 const (
 	EventRecoverySchema          = "inari.event-recovery/v1"
-	EventRecoveryHandler         = "authz-tuple-writer"
+	EventRecoveryHandler         = "iam-reprojection"
 	EventRecoveryBacklogCount    = 64
 	EventRecoveryMaxLagP95Secs   = 10
 	EventRecoveryMaxLagSecs      = 30

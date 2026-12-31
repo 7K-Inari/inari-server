@@ -22,7 +22,13 @@ type SemanticHandler struct {
 	authorizer authz.SemanticAuthorizer
 }
 
-func NewSemanticHandler(svc *Service, tenants TenantTeamResolver, authorizer authz.SemanticAuthorizer) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantTeamResolver, authorizer authz.SemanticAuthorizer, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("gitrepos: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{}, nil
+	}
 	if svc == nil || tenants == nil || authorizer == nil {
 		return nil, errors.New("gitrepos: semantic handler dependencies are required")
 	}

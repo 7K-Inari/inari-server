@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/7K-Inari/inari-server/internal/authz"
+	"github.com/7K-Inari/inari-server/internal/db"
 	openfga "github.com/openfga/go-sdk"
 	"github.com/openfga/go-sdk/client"
 )
@@ -78,22 +79,49 @@ type OrganizationProjectionWriter interface {
 
 // ScopedProjectionWriter adapts the reviewed org-scoped invalidating writer.
 type ScopedProjectionWriter struct {
-	store *authz.InvalidatingStore
+	store    *authz.InvalidatingStore
+	database *db.DB
 }
 
-func NewScopedProjectionWriter(store *authz.InvalidatingStore) (*ScopedProjectionWriter, error) {
+func NewScopedProjectionWriter(store *authz.InvalidatingStore, database ...*db.DB) (*ScopedProjectionWriter, error) {
 	if store == nil {
 		return nil, fmt.Errorf("iam projection invalidating store is required")
 	}
-	return &ScopedProjectionWriter{store: store}, nil
+	if len(database) > 1 {
+		return nil, fmt.Errorf("iam projection accepts at most one maintenance database")
+	}
+	var maintenance *db.DB
+	if len(database) == 1 {
+		maintenance = database[0]
+		if maintenance == nil || maintenance.Pool == nil {
+			return nil, fmt.Errorf("iam projection maintenance database is required")
+		}
+	}
+	return &ScopedProjectionWriter{store: store, database: maintenance}, nil
 }
 
 func (w *ScopedProjectionWriter) WriteTuplesForOrganization(ctx context.Context, orgID authz.OrgID, tuples []authz.Tuple) error {
-	return w.store.WriteTuplesForOrganization(ctx, orgID, tuples)
+	return w.withSharedMaintenance(ctx, func() error {
+		return w.store.WriteTuplesForOrganization(ctx, orgID, tuples)
+	})
 }
 
 func (w *ScopedProjectionWriter) DeleteTuplesForOrganization(ctx context.Context, orgID authz.OrgID, tuples []authz.Tuple) error {
-	return w.store.DeleteTuplesForOrganization(ctx, orgID, tuples)
+	return w.withSharedMaintenance(ctx, func() error {
+		return w.store.DeleteTuplesForOrganization(ctx, orgID, tuples)
+	})
+}
+
+func (w *ScopedProjectionWriter) withSharedMaintenance(ctx context.Context, write func() error) error {
+	if isGlobalMaintenanceWriter(ctx) || w.database == nil {
+		return write()
+	}
+	release, err := acquireGlobalMaintenanceSharedSession(ctx, w.database)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return write()
 }
 
 var _ ProjectionTupleReader = (*ProjectionOpenFGAReader)(nil)

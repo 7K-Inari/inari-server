@@ -99,7 +99,6 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		"/api/v1/tenants/{org}/resource-target-providers",
 		"/api/v1/tenants/{org}/resource-targets",
 		"/api/v1/tenants/{org}/resource-targets/{id}",
-		"/api/v1/tenants/{org}/resource-targets/{id}/grants/{teamId}",
 		"/api/v1/tenants/{org}/clusters/{id}/capabilities",
 		"/api/v1/tenants/{org}/approvals",
 		"/api/v1/tenants/{org}/cloud-accounts",
@@ -112,9 +111,20 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		"/api/v1/admin/templates/sync",
 		"/api/v1/tenants/{org}/catalog/{source}/{name}",
 		"/api/v1/tenants/{org}/catalog/{source}/{name}/pin",
-		"/api/v1/tenants/{org}/catalog-visibility/{source}/{name}",
-		"/api/v1/admin/catalog/{source}/{name}/visibility",
 		"/api/v1/tenants/{org}/clusters/{cluster}/addons/{source}/{name}/adopt",
+		// resource-oriented IAM and independent native Kubernetes grants
+		"/api/v1/tenants/{org}/iam/policies",
+		"/api/v1/tenants/{org}/iam/roles",
+		"/api/v1/tenants/{org}/iam/role-bindings",
+		"/api/v1/tenants/{org}/iam/resource-policies",
+		"/api/v1/tenants/{org}/iam/plan",
+		"/api/v1/tenants/{org}/iam/apply",
+		"/api/v1/tenants/{org}/iam/simulate",
+		"/api/v1/tenants/{org}/iam/effective",
+		"/api/v1/tenants/{org}/iam/reconciliation",
+		"/api/v1/tenants/{org}/clusters/{id}/access-grants",
+		"/api/v1/tenants/{org}/clusters/{id}/access-grants/{grantId}",
+		"/api/v1/tenants/{org}/clusters/{id}/access-grants/{grantId}/confirm",
 		// me
 		"/api/v1/me/permissions",
 		// platform admins (RBAC redesign Phase A)
@@ -140,9 +150,7 @@ func TestExportContainsFullRESTSurface(t *testing.T) {
 		"/api/v1/tenants/{org}/secret-stores",
 		"/api/v1/tenants/{org}/secret-stores/{name}",
 		"/api/v1/tenants/{org}/secret-stores/{name}/status",
-		// tenancy: rbac + identity brokering + deletion
-		"/api/v1/tenants/{org}/rbac",
-		"/api/v1/tenants/{org}/rbac/mappings",
+		// tenancy: identity brokering + deletion
 		"/api/v1/tenants/{org}/identity/providers",
 		"/api/v1/tenants/{org}/identity/providers/{alias}",
 		"/api/v1/tenants/{org}/identity/scopes",
@@ -213,8 +221,7 @@ func TestExportMalformedInputResponses(t *testing.T) {
 		{method: "DELETE", path: "/api/v1/platform/admins/{subject}", statuses: []string{"400", "404"}},
 		{method: "POST", path: "/api/v1/tenants/{org}/identity/providers", statuses: []string{"400"}},
 		{method: "PATCH", path: "/api/v1/tenants/{org}/identity/providers/{alias}", statuses: []string{"400"}},
-		{method: "PUT", path: "/api/v1/admin/catalog/{item}/visibility", statuses: []string{"404"}},
-		{method: "PUT", path: "/api/v1/admin/catalog/{source}/{name}/visibility", statuses: []string{"404"}},
+		{method: "POST", path: "/api/v1/tenants/{org}/iam/apply", statuses: []string{"400", "401", "403", "404", "409", "422"}},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			item := api.OpenAPI().Paths[tc.path]
@@ -300,7 +307,7 @@ func TestExportCanonicalAuditContract(t *testing.T) {
 	}
 }
 
-func TestExportCanonicalApprovalAndVisibilityContracts(t *testing.T) {
+func TestExportCanonicalApprovalContract(t *testing.T) {
 	api := buildAPI()
 	schemas := api.OpenAPI().Components.Schemas.Map()
 
@@ -376,17 +383,6 @@ func TestExportCanonicalApprovalAndVisibilityContracts(t *testing.T) {
 	if input.Properties["config"].Ref != "#/components/schemas/ApprovalConfig" {
 		t.Errorf("approval PUT config = %+v, want nested ApprovalConfig", input.Properties["config"])
 	}
-
-	const visibilityPath = "/api/v1/tenants/{org}/catalog-visibility"
-	visibility := responseBodySchema(t, api, http.MethodGet, visibilityPath)
-	assertContract(t, "ListOrgVisibilityOutputBody", []string{"items"}, []string{"items"}, []string{"rules"})
-	if visibility.Properties["items"].Items.Ref != "#/components/schemas/OrgVisibilityEntry" {
-		t.Errorf("visibility items = %+v, want OrgVisibilityEntry array", visibility.Properties["items"].Items)
-	}
-	assertContract(t, "OrgVisibilityEntry",
-		[]string{"itemId", "name", "displayName", "visible", "orgHidden", "platformHidden"},
-		[]string{"itemId", "name", "displayName", "visible", "orgHidden", "platformHidden"},
-		[]string{"itemName", "updatedBy", "updatedAt"})
 }
 
 func requestBodySchema(t *testing.T, api huma.API, method, path string) *huma.Schema {

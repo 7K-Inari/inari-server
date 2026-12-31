@@ -28,7 +28,6 @@ import (
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
-	"github.com/7K-Inari/inari-server/internal/authzrebuild"
 	"github.com/7K-Inari/inari-server/internal/cache"
 	"github.com/7K-Inari/inari-server/internal/capabilities"
 	"github.com/7K-Inari/inari-server/internal/catalog"
@@ -45,6 +44,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/gitrepos"
 	"github.com/7K-Inari/inari-server/internal/gitwebhook"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
+	"github.com/7K-Inari/inari-server/internal/iam"
 	"github.com/7K-Inari/inari-server/internal/inventory"
 	"github.com/7K-Inari/inari-server/internal/kubeproxy"
 	"github.com/7K-Inari/inari-server/internal/leaderlease"
@@ -58,6 +58,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/planlimits"
 	"github.com/7K-Inari/inari-server/internal/platformresources"
 	"github.com/7K-Inari/inari-server/internal/policyservice"
+	"github.com/7K-Inari/inari-server/internal/rbacmaterialize"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
 	"github.com/7K-Inari/inari-server/internal/restsurface"
 	"github.com/7K-Inari/inari-server/internal/retention"
@@ -493,21 +494,25 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("acquire fga bootstrap lease: %w", err)
 	}
-	fgaStore, err := authz.NewOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	fgaStore, err := authz.NewOpenFGAStoreV2(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
 	if relErr := bootstrapLease.Release(ctx); relErr != nil {
 		slog.Warn("fga bootstrap lease release failed (expires via TTL)", "error", relErr)
 	}
 	if err != nil {
 		return err
 	}
-	// PEP cache: Check results cached (INARI_CACHE_PEP_TTL); every tuple
-	// write/delete through fgaInvalidating bumps the generation so stale
-	// grants/revocations are never served (fail-open to FGA on cache error).
-	authorizer := authz.NewCachedAuthorizer(authz.NewAuthorizer(fgaStore), cacheBackend, cfg.CacheBackend, cfg.CachePEPTTL)
-	freshAuthorizer := authz.NewFreshCheckAuthorizer(authorizer, authz.NewAuthorizer(fgaStore),
-		authz.RelationTenantAdmin, authz.RelationOrgCreator,
-		authz.RelationTenantIdentityManage, authz.RelationExtensionsManage)
 	fgaInvalidating := authz.NewInvalidatingStore(fgaStore, cacheBackend, cfg.CacheBackend)
+	// Tenant decisions use only typed ModelV2 semantics. The direct platform
+	// checker is reserved for the fixed platform/org-creator exception.
+	platformAuthorizer := authz.NewAuthorizer(fgaStore)
+	organizationStores, err := authz.NewOrganizationStoreResolver(fgaStore)
+	if err != nil {
+		return err
+	}
+	semanticAuthorizer, err := authz.NewSemanticAuthorizer(organizationStores, cacheBackend, cfg.CacheBackend, cfg.CachePEPTTL)
+	if err != nil {
+		return err
+	}
 
 	// Runtime feature flags (kill-switch v2): DB-backed OpenFeature provider
 	// is the built-in default; an explicitly SET INARI_KUBECTL_ACCESS_ENABLED
@@ -544,9 +549,47 @@ func run() error {
 	}
 
 	idp := tenancy.NewKeycloakAdmin(cfg.KeycloakBaseURL, cfg.KeycloakRealm, cfg.KeycloakClientID, cfg.KeycloakClientSecret)
-	projectionSource := authzrebuild.NewPostgresSourceFromDB(database)
-	authzSource := authzrebuild.NewSource(projectionSource, idp, cfg.PlatformAdminGroup)
-	authzRebuilder := authzrebuild.NewRebuilder(authzSource, fgaInvalidating)
+	curator, err := tenancy.NewPlatformCuratorProvider(idp, cfg.PlatformCatalogCuratorGroup)
+	if err != nil {
+		return err
+	}
+	iamSvc, err := iam.NewService(database, semanticAuthorizer, curator)
+	if err != nil {
+		return err
+	}
+	clusterAccessSvc, err := iam.NewClusterAccessApplication(database, auditStore)
+	if err != nil {
+		return err
+	}
+	projectionWriter, err := iam.NewScopedProjectionWriter(fgaInvalidating, database)
+	if err != nil {
+		return err
+	}
+	projectionReader, err := iam.NewProjectionOpenFGAReader(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	if err != nil {
+		return err
+	}
+	iamCompiler, err := iam.NewCompiler(iam.DefaultCompilerLimits())
+	if err != nil {
+		return err
+	}
+	iamProjector, err := iam.NewProjector(database, iamCompiler, projectionWriter, projectionReader, iam.ProjectionOptions{Owner: "iam-projection-" + instanceID})
+	if err != nil {
+		return err
+	}
+	iamReprojection, err := iam.NewReprojectionHandler(iamProjector, iam.ReprojectionOptions{DocumentEventTypes: iam.ApplicationEventTypes()})
+	if err != nil {
+		return err
+	}
+	iamRebuilder, err := iam.NewRebuilder(iamProjector, iam.RebuildOptions{})
+	if err != nil {
+		return err
+	}
+	maintenanceFence, err := iam.NewPostgresGlobalMaintenanceFence(database)
+	if err != nil {
+		return err
+	}
+	authzRebuilder := &iamAuthorizationRecovery{rebuilder: iamRebuilder, fence: maintenanceFence}
 	initialGate := httpserver.NewInitialReconciliationGate()
 	keycloakSecurityGate := &realmSecurityGate{
 		validator: idp,
@@ -607,22 +650,20 @@ func run() error {
 	platformSync := authz.NewPlatformGroupSync(fgaInvalidating, idp, cfg.PlatformAdminGroup).
 		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
-	// Org team group sync (M6.W7 + M1.W1, ADR-0004): every tenant's team
-	// groups (tenant-<slug>/<team>) → team:<id>#member tuples AND the DB
-	// users/memberships projection, both directions. This is the
-	// convergence mechanism for IdP-brokered managed members, who never
-	// pass through the inline invite path: reflected members appear in the
-	// console member list within one sync interval.
-	// teamRoleRefs lists every active tenant's teams with their role's
-	// permission bundle — shared by OrgTeamSync (membership convergence)
-	// and OrgRoleSync (per-permission org tuple convergence, ADR-0013).
-	teamRoleRefs := projectionSource
-	teamSync := authz.NewOrgTeamSync(fgaInvalidating, idp, teamRoleRefs, svc).
-		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
-
-	// The complete projection includes every active organization, including
-	// organizations without teams. Its verified initial rebuild gates readiness.
-	roleSync := authz.NewOrgRoleSync(fgaInvalidating, projectionSource).
+	// Pure membership sync updates only Keycloak/PostgreSQL current state. The
+	// IAM projector is the sole writer of team membership relationships.
+	teamRefs := authz.TeamGroupListerFunc(func(ctx context.Context) ([]authz.TeamGroupRef, error) {
+		teams, err := svc.ListActiveTeams(ctx)
+		if err != nil {
+			return nil, err
+		}
+		refs := make([]authz.TeamGroupRef, 0, len(teams))
+		for _, team := range teams {
+			refs = append(refs, authz.TeamGroupRef{TeamID: team.ID, OrgID: team.OrgID, GroupPath: team.KeycloakGroupPath})
+		}
+		return refs, nil
+	})
+	teamSync := authz.NewPureOrgTeamSync(idp, teamRefs, svc).
 		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
 
 	registry := clusterregistry.NewService(database, idp, clusterregistry.NewStore(), auditStore,
@@ -735,6 +776,14 @@ func run() error {
 	templateSyncs, templateSource := buildTrustedTemplateSyncs(cfg, admissionVerifier)
 	sources = append(sources, templateSyncs...)
 	catalogSvc := catalog.NewServiceWithSources(database, catalog.NewStore(), capabilities.NewStore(), auditStore, sources).WithAdmissionVerifier(admissionVerifier)
+	publicationChecker, err := catalog.NewOpenFGAPublicationChecker(fgaStore)
+	if err != nil {
+		return err
+	}
+	semanticCatalog, err := catalog.NewSemanticService(catalogSvc, capsStore, semanticAuthorizer, publicationChecker)
+	if err != nil {
+		return err
+	}
 	if err := catalogSvc.ReconcileSourcePolicies(ctx, "catalog", trustedSourceFingerprints(sources, "catalog")); err != nil {
 		return fmt.Errorf("reconcile catalog source policies: %w", err)
 	}
@@ -770,7 +819,7 @@ func run() error {
 	}
 
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, svc, catalogSvc).
-		WithPlatformChecker(authorizer).
+		WithPlatformChecker(platformAuthorizer).
 		WithLimitEvaluator(limitEvaluator)
 	runLeased("approvals-expiry", func(lctx context.Context) {
 		approvalsSvc.RunExpiryLoop(lctx, time.Minute)
@@ -779,7 +828,7 @@ func run() error {
 	// Tenant deletion (ADR-0006): approval-gated, resumable teardown state
 	// machine. FGA tuple cleanup is a synchronous Deleter step; the
 	// clusterregistry provides the force-revoke seam.
-	tenantDeleter := tenancy.NewDeleter(database, idp, tenancy.NewStore(), auditStore, fgaInvalidating, registry, log)
+	tenantDeleter := tenancy.NewSemanticDeleter(database, idp, tenancy.NewStore(), auditStore, iamReprojection, registry, log)
 	svc.WithDeletionApprovalGate(deletionApprovalGate{approvalsSvc}).WithDeleter(tenantDeleter.WithOrgCache(orgCache))
 	// Lease-gated: the resume scan runs once per lease acquisition (so a
 	// failover re-scans and picks up crashed teardowns), then the leader
@@ -823,17 +872,12 @@ func run() error {
 		platformResourcesSvc.WithGitOps(cfg.PlatformGitOpsRepo, gitPerRepo)
 	}
 	resourceTargetStore := resourcetargets.NewStore()
-	resourceTargetsSvc := resourcetargets.NewService(database, resourceTargetStore, resourcetargets.DefaultRegistry(), authorizer, auditStore,
+	resourceTargetsSvc := resourcetargets.NewService(database, resourceTargetStore, resourcetargets.DefaultRegistry(), nil, auditStore,
 		resourcetargets.Sources{Clusters: registry, Inventory: invStore, Capabilities: capsStore, Teams: svc})
-	resourceTargetAuthz := resourcetargets.NewAuthzSync(database, resourceTargetStore, fgaInvalidating).
-		WithReconciliationMetrics(metrics.AuthorizationMetrics{})
-	// The initial full projection includes target grants. Periodic convergence
-	// starts only after that rebuild has verified successfully.
 
 	orchestratorSvc := orchestrator.NewService(database, invStore, catalogSvc, registry,
 		approvalsSvc, gateway.Queue(), git, auditStore).
-		WithResourceTargets(resourceTargetsSvc).
-		WithOrgPermissions(authorizer)
+		WithResourceTargets(resourceTargetsSvc)
 
 	// Multi-repo GitOps registry (Feature A): team-filtered repo CRUD with
 	// guarded unregister, over the same inventory store + a repo-aware git
@@ -947,6 +991,10 @@ func run() error {
 			scaffoldSvc.RunReconcileLoop(ctx, cfg.ScaffoldReconcileInterval)
 		})
 	}
+	semanticScaffold, err := scaffold.NewSemanticService(scaffoldSvc, semanticCatalog, semanticAuthorizer)
+	if err != nil {
+		return err
+	}
 
 	// DeploymentPlan normalization and readiness are available independently
 	// of the external companion renderer. The default gate remains closed and
@@ -1006,7 +1054,10 @@ func run() error {
 			CertOidcIssuerRegexp: cfg.UiExtensionCosignIssuer,
 		}
 	}
-	extProxy := extensionhost.NewProxy(extSvc, validator, authorizer)
+	extProxy, err := extensionhost.NewSemanticProxy(extSvc, validator, semanticAuthorizer)
+	if err != nil {
+		return err
+	}
 	// W2 extension auth model (plan §5.8): per-request RFC 8693 exchange of
 	// the caller's token into the extension's declared downstream audience,
 	// authenticating as the ext-<name> client (secret read via the admin API
@@ -1070,18 +1121,24 @@ func run() error {
 		tzfSvc.RunReconcileLoop(lctx, cfg.TZFReconcileInterval)
 	}, log)
 
+	nativeRBAC, err := rbacmaterialize.NewSemanticHandler(svc, registry, clusterAccessSvc, gitprovider.PerRepo{R: git}, log)
+	if err != nil {
+		return err
+	}
+	nativeRBAC = nativeRBAC.WithStateRepoOrg(cfg.GitStateRepoOrg).
+		WithClusterGitRepos(rbacmaterialize.NewInventoryClusterGitRepos(database, inventory.NewStore()))
+
 	// PostgreSQL outbox workers (ADR-0020): each registered handler has durable
 	// per-handler delivery state. Constructed after every handler exists so the
 	// worker set is never mutated while Run loops.
 	worker, err := audit.NewWorker(ctx, database, cfg.OutboxPollInterval,
 		buildOutboxHandlers(outboxHandlerDeps{
-			fga: fgaInvalidating, resourceTargets: resourceTargetAuthz,
+			reprojection: iamReprojection, nativeRBAC: nativeRBAC,
 			notifications: notificationsSvc, orchestrator: orchestratorSvc,
 			approvals: approvalsSvc, policy: policySvc, tzf: tzfSvc,
 			tenants: svc, tenantDeleter: tenantDeleter, fleet: fleetSvc,
 			scaffold: scaffoldSvc, addons: addonsSvc, clusterDex: clusterDexSvc,
-			flags: flagResolver, git: git, database: database,
-			gitStateRepoOrg: cfg.GitStateRepoOrg, rbacTeamRepoWrite: cfg.RBACTeamRepoWrites, log: log,
+			flags: flagResolver, git: git, database: database, log: log,
 		}),
 		audit.WithWorkerBatch(cfg.OutboxWorkerBatch),
 		audit.WithWorkerLease(cfg.OutboxClaimLease),
@@ -1133,12 +1190,6 @@ func run() error {
 			runLeased("authz-org-team-sync", func(lctx context.Context) {
 				teamSync.Run(lctx, cfg.OrgGroupSyncInterval)
 			}, log)
-			runLeased("authz-org-role-sync", func(lctx context.Context) {
-				roleSync.Run(lctx, cfg.OrgGroupSyncInterval)
-			}, log)
-			runLeased("resource-target-authz-sync", func(lctx context.Context) {
-				resourceTargetAuthz.Run(lctx, cfg.OrgGroupSyncInterval)
-			}, log)
 			runtime.Go(func(ctx context.Context) {
 				worker.Run(ctx)
 			})
@@ -1166,9 +1217,15 @@ func run() error {
 	// restsurface.Register so the published OpenAPI spec can never drift
 	// from the served surface. Handlers are constructed inside Register.
 	restsurface.Register(api, restsurface.Deps{
-		Tenancy:  svc,
-		Authz:    freshAuthorizer,
-		Clusters: registry,
+		Tenancy:          svc,
+		Authz:            platformAuthorizer,
+		Semantic:         semanticAuthorizer,
+		IAM:              iamSvc,
+		IAMEffective:     iamSvc,
+		ClusterAccess:    clusterAccessSvc,
+		CatalogSemantic:  semanticCatalog,
+		ScaffoldSemantic: semanticScaffold,
+		Clusters:         registry,
 		CapabilitiesLister: clusterregistry.CapabilitiesListerFunc(func(ctx context.Context, clusterID string) ([]types.Capability, error) {
 			return capsStore.List(ctx, database.Pool, clusterID)
 		}),

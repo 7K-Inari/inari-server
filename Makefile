@@ -10,14 +10,20 @@ export-openapi:
 
 export-authz-model:
 	mkdir -p dist
-	go run ./cmd/export-authz-model dist/authz-model.json
+	go run ./cmd/export-authz-model -release v2 dist/authz-model.json
 
 check-authz-model:
-	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+	@tmp=$$(mktemp); tmpv2=$$(mktemp); trap 'rm -f "$$tmp" "$$tmpv2"' EXIT; \
 	go run ./cmd/export-authz-model "$$tmp"; \
 	cmp -s "$$tmp" internal/authz/testdata/model-v1.json || { \
 		echo "authorization model drift; regenerate internal/authz/testdata/model-v1.json after review"; \
 		diff -u internal/authz/testdata/model-v1.json "$$tmp"; \
+		exit 1; \
+	}; \
+	go run ./cmd/export-authz-model -release v2 "$$tmpv2"; \
+	cmp -s "$$tmpv2" internal/authz/testdata/model-v2.json || { \
+		echo "authorization model V2 drift; regenerate internal/authz/testdata/model-v2.json after review"; \
+		diff -u internal/authz/testdata/model-v2.json "$$tmpv2"; \
 		exit 1; \
 	}
 

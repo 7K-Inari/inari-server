@@ -21,7 +21,13 @@ type SemanticHandler struct {
 	authorizer authz.SemanticAuthorizer
 }
 
-func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, catalog SemanticCatalog) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, catalog SemanticCatalog, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("fleetmanager: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{}, nil
+	}
 	semantic, err := NewSemanticService(svc, authorizer, catalog)
 	if err != nil {
 		return nil, err
@@ -42,7 +48,9 @@ func fleetOperation(id, method, path, summary string) huma.Operation {
 }
 
 func (h *SemanticHandler) RegisterRoutes(api huma.API) {
-	huma.Register(api, fleetOperation("createClusterSet", http.MethodPost, "/api/v1/tenants/{org}/cluster-sets", "Create a cluster set"), h.createClusterSet)
+	createClusterSet := fleetOperation("createClusterSet", http.MethodPost, "/api/v1/tenants/{org}/cluster-sets", "Create a cluster set")
+	createClusterSet.Errors = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
+	huma.Register(api, createClusterSet, h.createClusterSet)
 	huma.Register(api, fleetOperation("listClusterSets", http.MethodGet, "/api/v1/tenants/{org}/cluster-sets", "List cluster sets"), h.listClusterSets)
 	huma.Register(api, fleetOperation("getClusterSet", http.MethodGet, "/api/v1/tenants/{org}/cluster-sets/{id}", "Get a cluster set"), h.getClusterSet)
 	huma.Register(api, fleetOperation("deleteClusterSet", http.MethodDelete, "/api/v1/tenants/{org}/cluster-sets/{id}", "Delete a cluster set"), h.deleteClusterSet)

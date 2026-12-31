@@ -42,6 +42,9 @@ func (a *ClusterAccessApplication) ProposeClusterRegistrationDefaults(ctx contex
 	if a == nil || a.store == nil || tx == nil {
 		return errors.New("iam: cluster registration transaction is required")
 	}
+	if err := lockGlobalMaintenanceShared(ctx, tx); err != nil {
+		return err
+	}
 	library, err := DefaultDefinitions(orgID)
 	if err != nil {
 		return err
@@ -84,6 +87,9 @@ func (a *ClusterAccessApplication) ListClusterAccessGrants(ctx context.Context, 
 func (a *ClusterAccessApplication) AdjustClusterAccessGrant(ctx context.Context, orgID, id string, profile ClusterAccessProfile, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
 	var result ClusterAccessGrant
 	err := a.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := lockGlobalMaintenanceShared(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		result, err = adjustClusterAccessGrant(ctx, tx, orgID, id, profile, expectedRevision, actor)
 		if err != nil {
@@ -97,6 +103,9 @@ func (a *ClusterAccessApplication) AdjustClusterAccessGrant(ctx context.Context,
 func (a *ClusterAccessApplication) ConfirmClusterAccessGrant(ctx context.Context, orgID, id string, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
 	var result ClusterAccessGrant
 	err := a.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := lockGlobalMaintenanceShared(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		result, err = confirmClusterAccessGrant(ctx, tx, orgID, id, expectedRevision, actor)
 		if err != nil {
@@ -110,6 +119,9 @@ func (a *ClusterAccessApplication) ConfirmClusterAccessGrant(ctx context.Context
 func (a *ClusterAccessApplication) DeactivateClusterAccessGrant(ctx context.Context, orgID, id string, expectedRevision int64, actor string) (ClusterAccessGrant, error) {
 	var result ClusterAccessGrant
 	err := a.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := lockGlobalMaintenanceShared(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		result, err = deactivateClusterAccessGrant(ctx, tx, orgID, id, expectedRevision)
 		if err != nil {

@@ -24,7 +24,13 @@ type SemanticHandler struct {
 	repoWrite  RepoWriteEnforcer
 }
 
-func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, semanticCatalog SemanticCatalog) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, semanticCatalog SemanticCatalog, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("deploymentplan: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{}, nil
+	}
 	semantic, err := NewSemanticService(svc, authorizer, semanticCatalog)
 	if err != nil {
 		return nil, err

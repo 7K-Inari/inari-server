@@ -24,6 +24,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/buildinfo"
 	"github.com/7K-Inari/inari-server/internal/cache"
+	"github.com/7K-Inari/inari-server/internal/clusterregistry"
 	"github.com/7K-Inari/inari-server/internal/config"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/featureflags"
@@ -69,7 +70,15 @@ func run() error {
 		return err
 	}
 
-	fgaStore, err := authz.NewOpenFGAStore(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	fgaStore, err := authz.NewOpenFGAStoreV2(ctx, cfg.OpenFGAAPIURL, cfg.OpenFGAStoreName)
+	if err != nil {
+		return err
+	}
+	organizationStores, err := authz.NewOrganizationStoreResolver(fgaStore)
+	if err != nil {
+		return err
+	}
+	semanticAuthorizer, err := authz.NewDirectSemanticAuthorizer(organizationStores)
 	if err != nil {
 		return err
 	}
@@ -139,17 +148,25 @@ func run() error {
 		flags = featureflags.NewResolver(openfeature.NewClient(featureflags.ProviderDomain), nil)
 	}
 
-	proxy := kubeproxy.NewProxyHandler(kubeproxy.ProxyConfig{
+	tenantResolver := tenancy.NewService(database, nil, tenancy.NewStore(), nil)
+	clusterResolver := clusterregistry.NewService(database, nil, clusterregistry.NewStore(), nil, time.Hour, false)
+	semanticChecker, err := kubeproxy.NewSemanticChecker(tenantResolver, clusterResolver, semanticAuthorizer)
+	if err != nil {
+		return err
+	}
+	proxy, err := kubeproxy.NewSemanticProxyHandler(kubeproxy.ProxyConfig{
 		Flags:       flags,
 		Validator:   userValidator,
-		Authz:       authz.NewAuthorizer(fgaStore),
 		Sessions:    sessions,
 		DB:          database,
 		Audit:       audit.NewStore(),
 		MaxLifetime: cfg.MaxTunnelLifetime,
 		OpenTimeout: cfg.OpenResultTimeout,
 		Metrics:     proxyMetrics,
-	})
+	}, semanticChecker)
+	if err != nil {
+		return err
+	}
 
 	router, err := kubeproxy.NewServer(kubeproxy.ServerConfig{
 		Proxy:     proxy,

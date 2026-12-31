@@ -23,7 +23,13 @@ type SemanticHandler struct {
 	platform authz.Authorizer
 }
 
-func NewSemanticHandler(svc *Service, resolver *Resolver, tenants TenantResolver, clusters ClusterGetter, semantic authz.SemanticAuthorizer, platform authz.Authorizer, envOverrides map[string]bool) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, resolver *Resolver, tenants TenantResolver, clusters ClusterGetter, semantic authz.SemanticAuthorizer, platform authz.Authorizer, envOverrides map[string]bool, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("featureflags: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{legacy: NewHandler(svc, resolver, tenants, clusters, platform, envOverrides)}, nil
+	}
 	if tenants == nil || clusters == nil || semantic == nil || platform == nil {
 		return nil, errors.New("featureflags: semantic handler dependencies are required")
 	}

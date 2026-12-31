@@ -69,6 +69,9 @@ func (s *Store) apply(ctx context.Context, bundle Bundle, options ApplyOptions, 
 }
 
 func (s *Store) applyBundle(ctx context.Context, q db.Querier, bundle Bundle, options ApplyOptions, origin Origin, ownership ResourceOwnership) (ApplyResult, error) {
+	if err := lockGlobalMaintenanceShared(ctx, q); err != nil {
+		return ApplyResult{}, err
+	}
 	orgID, err := prepareBundle(&bundle)
 	if err != nil {
 		return ApplyResult{}, err

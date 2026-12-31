@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -42,7 +43,9 @@ func NewRouter(log *slog.Logger, v authn.Validator, ready ReadinessChecker) (chi
 		_, _ = w.Write([]byte(`{"status":"ready"}`))
 	})
 
-	api := humachi.New(r, huma.DefaultConfig("inari-server", "0.1.0"))
+	config := huma.DefaultConfig("inari-server", "0.1.0")
+	config.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", schemaName)
+	api := humachi.New(r, config)
 	if api.OpenAPI().Components.SecuritySchemes == nil {
 		api.OpenAPI().Components.SecuritySchemes = map[string]*huma.SecurityScheme{}
 	}
@@ -51,6 +54,22 @@ func NewRouter(log *slog.Logger, v authn.Validator, ready ReadinessChecker) (chi
 	}
 	api.UseMiddleware(authMiddleware(v))
 	return r, api
+}
+
+func schemaName(t reflect.Type, hint string) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	name := huma.DefaultSchemaNamer(t, hint)
+	if t.Name() != "" {
+		switch t.PkgPath() {
+		case "github.com/7K-Inari/inari-server/internal/iam":
+			return "IAM" + name
+		case "github.com/7K-Inari/inari-server/internal/authz":
+			return "Authz" + name
+		}
+	}
+	return name
 }
 
 // authMiddleware validates the bearer token for every huma operation and

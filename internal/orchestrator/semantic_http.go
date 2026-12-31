@@ -29,7 +29,13 @@ type SemanticHandler struct {
 	legacyHelper *Handler
 }
 
-func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, semanticCatalog SemanticCatalog) (*SemanticHandler, error) {
+func NewSemanticHandler(svc *Service, tenants TenantResolver, authorizer authz.SemanticAuthorizer, semanticCatalog SemanticCatalog, registrationOnly ...bool) (*SemanticHandler, error) {
+	if len(registrationOnly) > 1 {
+		return nil, errors.New("orchestrator: invalid registration mode")
+	}
+	if len(registrationOnly) == 1 && registrationOnly[0] {
+		return &SemanticHandler{legacyHelper: NewHandler(nil, tenants, nil)}, nil
+	}
 	semantic, err := NewSemanticService(svc, authorizer, semanticCatalog)
 	if err != nil {
 		return nil, err

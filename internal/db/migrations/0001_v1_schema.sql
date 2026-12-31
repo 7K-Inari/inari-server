@@ -1879,6 +1879,7 @@ CREATE TABLE adoption_refresh_state (
     rule_version          TEXT NOT NULL DEFAULT 'adoption-rules-v1',
     last_error_code       TEXT NOT NULL DEFAULT '',
     repair_pending        BOOLEAN NOT NULL DEFAULT FALSE,
+    fact_generation       BIGINT NOT NULL DEFAULT 0,
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

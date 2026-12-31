@@ -26,7 +26,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("adoption: invalid runner interval or batch")
 	}
 	now := r.now().UTC()
-	result, err := r.store.Backfill(ctx, BackfillRequest{From: now.Add(-35 * 24 * time.Hour), To: now, Batch: r.batch, MaxBatches: 100, UseIncrementalCursor: true})
+	result, err := r.store.Backfill(ctx, BackfillRequest{From: now.Add(-35 * 24 * time.Hour), To: now, Batch: r.batch, MaxBatches: 100})
 	if err != nil {
 		return fmt.Errorf("adoption: refresh source ingestion: %w", err)
 	}
@@ -34,7 +34,8 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("adoption: source ingestion exceeded bounded refresh batches")
 	}
 	asOf := BucketStart(now)
-	if err := r.store.Refresh(ctx, asOf); err != nil {
+	generation, err := r.store.RefreshWithGeneration(ctx, asOf)
+	if err != nil {
 		return err
 	}
 	states, err := r.service.FeatureStates(ctx)
@@ -47,7 +48,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	if err := r.store.PublishDaily(ctx, asOf, states); err != nil {
 		return err
 	}
-	return r.store.PublishRefreshSuccess(ctx, asOf)
+	return r.store.PublishRefreshSuccess(ctx, asOf, generation)
 }
 
 // Run executes an immediate pass and then the configured schedule. Leader

@@ -37,13 +37,6 @@ func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (Backfill
 		return BackfillResult{}, err
 	}
 	result := BackfillResult{}
-	quiesced, err := s.backfillWritersQuiesced(ctx, request.To)
-	if err != nil {
-		return result, err
-	}
-	if !quiesced {
-		return result, nil
-	}
 	complete := true
 	for _, source := range []string{"audit_hot", "audit_archive"} {
 		done, err := s.backfillAuditSource(ctx, request, source, &result)
@@ -92,20 +85,6 @@ func normalizeBackfillRequest(request BackfillRequest) (BackfillRequest, error) 
 		return request, fmt.Errorf("adoption: backfill max-batches must be positive")
 	}
 	return request, nil
-}
-
-// backfillWritersQuiesced prevents an event-time cursor from passing an older
-// uncommitted transaction. A writer starting after this check has a timestamp
-// beyond the requested upper bound and is therefore excluded from the scans.
-func (s *Store) backfillWritersQuiesced(ctx context.Context, to time.Time) (bool, error) {
-	var quiesced bool
-	if err := s.database.Pool.QueryRow(ctx, `SELECT NOT EXISTS(
-		SELECT 1 FROM pg_stat_activity
-		WHERE datname=current_database() AND pid<>pg_backend_pid()
-		  AND xact_start IS NOT NULL AND xact_start < $1)`, to).Scan(&quiesced); err != nil {
-		return false, fmt.Errorf("adoption: inspect active source writers: %w", err)
-	}
-	return quiesced, nil
 }
 
 type auditSourceRow struct {

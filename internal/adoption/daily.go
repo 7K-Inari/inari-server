@@ -16,10 +16,10 @@ func (s *Store) PublishDaily(ctx context.Context, asOf time.Time, states []Featu
 		return err
 	}
 	day := time.Date(asOf.Year(), asOf.Month(), asOf.Day(), 0, 0, 0, 0, time.UTC)
-	return s.publishDailyWindow(ctx, day, asOf, states)
+	return s.publishDailyWindow(ctx, day, asOf, states, true)
 }
 
-func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, states []FeatureState) error {
+func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, states []FeatureState, includeInstance bool) error {
 	day = day.UTC()
 	asOf = asOf.UTC()
 	if day.IsZero() || !asOf.After(day) || asOf.After(day.AddDate(0, 0, 1)) || !asOf.Truncate(5*time.Minute).Equal(asOf) {
@@ -73,8 +73,9 @@ func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, sta
 				return fmt.Errorf("adoption: publish daily organization feature: %w", err)
 			}
 		}
-		for feature := range features {
-			if _, err := tx.Exec(ctx, `INSERT INTO adoption_feature_daily
+		if includeInstance {
+			for feature := range features {
+				if _, err := tx.Exec(ctx, `INSERT INTO adoption_feature_daily
 				(day,scope,org_id,feature,rule_version,eligible_organizations,configured_organizations,using_organizations)
 				SELECT $1::date,'instance','',$2,$3,COALESCE(sum(eligible_organizations),0),
 					COALESCE(sum(configured_organizations),0),COALESCE(sum(using_organizations),0)
@@ -82,7 +83,8 @@ func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, sta
 				ON CONFLICT (scope,org_id,feature,day,rule_version) DO UPDATE SET
 					eligible_organizations=EXCLUDED.eligible_organizations,configured_organizations=EXCLUDED.configured_organizations,
 					using_organizations=EXCLUDED.using_organizations`, day, feature, RuleVersion); err != nil {
-				return fmt.Errorf("adoption: publish daily instance feature: %w", err)
+					return fmt.Errorf("adoption: publish daily instance feature: %w", err)
+				}
 			}
 		}
 		return nil
@@ -90,6 +92,23 @@ func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, sta
 }
 
 func (s *Store) PublishDailyRange(ctx context.Context, from, to time.Time, states []FeatureState) error {
+	return s.publishDailyRange(ctx, from, to, states, true)
+}
+
+func (s *Store) PublishOrganizationDailyRange(ctx context.Context, from, to time.Time, orgID string, states []FeatureState) error {
+	filtered := []FeatureState{}
+	for _, state := range states {
+		if state.OrgID == orgID {
+			filtered = append(filtered, state)
+		}
+	}
+	if orgID == "" || len(filtered) == 0 {
+		return fmt.Errorf("adoption: organization daily range requires matching feature states")
+	}
+	return s.publishDailyRange(ctx, from, to, filtered, false)
+}
+
+func (s *Store) publishDailyRange(ctx context.Context, from, to time.Time, states []FeatureState, includeInstance bool) error {
 	from, to = from.UTC(), to.UTC()
 	if from.IsZero() || to.IsZero() || !from.Before(to) || from.Before(to.AddDate(0, -13, 0)) {
 		return fmt.Errorf("adoption: daily range must be bounded and no wider than 13 calendar months")
@@ -103,7 +122,7 @@ func (s *Store) PublishDailyRange(ctx context.Context, from, to time.Time, state
 			asOf = BucketStart(to)
 		}
 		if asOf.After(day) {
-			if err := s.publishDailyWindow(ctx, day, asOf, states); err != nil {
+			if err := s.publishDailyWindow(ctx, day, asOf, states, includeInstance); err != nil {
 				return err
 			}
 		}

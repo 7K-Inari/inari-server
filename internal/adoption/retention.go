@@ -28,6 +28,9 @@ func (s *Store) PruneRetentionPolicy(ctx context.Context, now time.Time, batch i
 	monthCutoff := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -12, 0)
 	result := RetentionResult{}
 	err := s.database.WithTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE adoption_activity_facts IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("adoption: lock facts for retention: %w", err)
+		}
 		statements := []struct {
 			sql  string
 			args []any

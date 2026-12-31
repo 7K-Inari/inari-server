@@ -103,7 +103,11 @@ func runMaintenance(ctx context.Context, args []string, stdout io.Writer) (bool,
 			if err != nil {
 				return true, err
 			}
-			if err := store.PublishDailyRange(ctx, request.adoption.From, request.adoption.To, states); err != nil {
+			if request.adoption.OrgID == "" {
+				if err := store.PublishDailyRange(ctx, request.adoption.From, request.adoption.To, states); err != nil {
+					return true, err
+				}
+			} else if err := store.PublishOrganizationDailyRange(ctx, request.adoption.From, request.adoption.To, request.adoption.OrgID, states); err != nil {
 				return true, err
 			}
 		}

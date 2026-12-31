@@ -70,6 +70,10 @@ func recordFactTx(ctx context.Context, tx pgx.Tx, fact Fact) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("adoption: insert fact: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `UPDATE adoption_refresh_state SET
+		fact_generation=fact_generation+1,updated_at=now() WHERE id=1`); err != nil {
+		return false, fmt.Errorf("adoption: advance fact generation: %w", err)
+	}
 	bucketKey := activityBucketKey(bucketStart, fact)
 	if _, err := tx.Exec(ctx, `INSERT INTO adoption_activity_buckets
 		(bucket_key,bucket_start,org_id,kind,actor_subject,feature,cluster_id,fact_count)
@@ -93,20 +97,29 @@ func activityBucketKey(bucketStart time.Time, fact Fact) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// Refresh rebuilds current rolling membership from canonical buckets and
-// publishes all organization and instance snapshots atomically. Rebuilding the
-// membership projection also makes late and out-of-order facts deterministic.
+// Refresh rebuilds rolling rows without advancing the published watermark.
 func (s *Store) Refresh(ctx context.Context, asOf time.Time) error {
+	_, err := s.RefreshWithGeneration(ctx, asOf)
+	return err
+}
+
+// RefreshWithGeneration returns the canonical-fact generation included in the
+// rows. Publication succeeds only if that generation is still current.
+func (s *Store) RefreshWithGeneration(ctx context.Context, asOf time.Time) (uint64, error) {
 	if s == nil || s.database == nil {
-		return fmt.Errorf("adoption: database is required")
+		return 0, fmt.Errorf("adoption: database is required")
 	}
 	asOf = asOf.UTC()
 	if _, _, err := WindowBounds(asOf, Window24h); err != nil {
-		return err
+		return 0, err
 	}
-	return s.database.WithTx(ctx, func(tx pgx.Tx) error {
+	var generation uint64
+	err := s.database.WithTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `LOCK TABLE adoption_activity_facts IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("adoption: lock facts for consistent refresh: %w", err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT fact_generation FROM adoption_refresh_state WHERE id=1`).Scan(&generation); err != nil {
+			return fmt.Errorf("adoption: read fact generation: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM adoption_window_members`); err != nil {
 			return fmt.Errorf("adoption: reset rolling membership: %w", err)
@@ -124,12 +137,9 @@ func (s *Store) Refresh(ctx context.Context, asOf time.Time) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE adoption_refresh_state SET repair_pending = FALSE, updated_at = now()
-			WHERE id = 1`); err != nil {
-			return fmt.Errorf("adoption: clear repaired projection state: %w", err)
-		}
 		return nil
 	})
+	return generation, err
 }
 
 func refreshWindowMembership(ctx context.Context, tx pgx.Tx, window Window, start, asOf time.Time) error {

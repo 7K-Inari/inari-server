@@ -54,6 +54,35 @@ func TestRunnerFailureDoesNotPublishFreshPartialState(t *testing.T) {
 	}
 }
 
+func TestRepairPendingSurvivesFailedPublication(t *testing.T) {
+	store := newAdoptionDatabase(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	oldWatermark := BucketStart(now).Add(-5 * time.Minute)
+	if _, err := store.database.Pool.Exec(ctx, `UPDATE adoption_refresh_state SET
+		coverage_start=$1,last_success_at=$2,source_watermark=$2,repair_pending=TRUE WHERE id=1`,
+		oldWatermark.Add(-31*24*time.Hour), oldWatermark); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, failingPlanLimits{})
+	service.now = func() time.Time { return now }
+	runner := NewRunner(store, service, time.Minute, 100)
+	runner.now = func() time.Time { return now }
+	if err := runner.RunOnce(ctx); err == nil {
+		t.Fatal("runner succeeded with failing plan limits")
+	}
+	state, err := store.RefreshState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.RepairPending {
+		t.Fatal("failed publication cleared repair_pending while old watermark remained visible")
+	}
+	if state.SourceWatermark == nil || !state.SourceWatermark.Equal(oldWatermark) {
+		t.Errorf("watermark advanced during failed publication: %+v", state.SourceWatermark)
+	}
+}
+
 func TestMissingFeatureSnapshotIsUnknownNotHandlerError(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	ctx := context.Background()

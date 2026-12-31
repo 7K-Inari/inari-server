@@ -32,7 +32,7 @@ func TestExplicitBackfillDoesNotResumeLiveCursor(t *testing.T) {
 	}
 }
 
-func TestIncrementalBackfillDefersForOlderUncommittedWriter(t *testing.T) {
+func TestRepeatedBackfillRecoversOutOfOrderCommit(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	ctx := context.Background()
 	before := time.Now().UTC().Add(-time.Hour)
@@ -52,13 +52,13 @@ func TestIncrementalBackfillDefersForOlderUncommittedWriter(t *testing.T) {
 		('20000000-0000-0000-0000-000000000002','org:a','second','deploy.requested','resource_instance','second')`); err != nil {
 		t.Fatal(err)
 	}
-	request := BackfillRequest{From: before, To: time.Now().UTC().Add(time.Hour), Batch: 10, MaxBatches: 10, UseIncrementalCursor: true}
+	request := BackfillRequest{From: before, To: time.Now().UTC().Add(time.Hour), Batch: 10, MaxBatches: 10}
 	result, err := store.Backfill(ctx, request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Complete {
-		t.Fatalf("backfill advanced while an older writer was uncommitted: %+v", result)
+	if !result.Complete || result.Facts != 1 {
+		t.Fatalf("initial bounded reconciliation = %+v, want the committed row", result)
 	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)

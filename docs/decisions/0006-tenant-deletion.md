@@ -47,15 +47,14 @@ state machine** rather than a synchronous delete:
   amended (0020) to permit deletes only under that transaction-scoped GUC.
   The terminal `tenant.deleted` audit row stays in the live stream under
   the org id string (no FK).
-- **Synchronous FGA cleanup.** The tuple snapshot (org role tuples, team
-  member tuples, org parent tuples per child object) is enumerated from the
-  DB at request time, stored on the deletion row, and retracted by the
-  Deleter calling `DeleteTuples` directly (`authz.TuplesForTenantDeletion`)
-  — not fire-and-forget via the outbox, because a dead-lettered outbox
-  event would leak tuples silently after the org row is gone. The
-  `tenant.deleting` outbox event is still emitted so the TupleWriter can do
-  a defensive second sweep. `KeycloakAdmin.DeleteOrganization` is already
-  404-tolerant, so a manually deleted Keycloak org is treated as done.
+- **Synchronous IAM cleanup.** While the organization still exists in the
+  `deleting` state, the Deleter calls the single ModelV2 reprojection handler
+  for that exact organization. PostgreSQL remains desired-state truth; there
+  is no raw-tuple or snapshot-evaluator fallback. This is synchronous rather
+  than fire-and-forget so a failed cleanup blocks `delete_org_row` and remains
+  retryable. The `tenant.deleting` outbox event drives the same reprojection
+  path. `KeycloakAdmin.DeleteOrganization` is already 404-tolerant, so a
+  manually deleted Keycloak org is treated as done.
 - **Final delete.** `DELETE FROM organizations` relies on `ON DELETE
   CASCADE` for most children; tables without an organizations FK
   (`secret_stores`, `scaffold_runs`, `tenant_zones`, `approval_config`) are

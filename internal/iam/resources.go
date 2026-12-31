@@ -69,8 +69,9 @@ func DefaultResolverLimits() ResolverLimits {
 
 // SQLResourceResolver resolves resources through read-only domain queries.
 type SQLResourceResolver struct {
-	querier db.Querier
-	limits  ResolverLimits
+	querier                 db.Querier
+	limits                  ResolverLimits
+	excludeApprovalPlanHash string
 }
 
 // NewSQLResourceResolver constructs a bounded resolver.
@@ -84,6 +85,15 @@ func NewSQLResourceResolver(querier db.Querier, limits ResolverLimits) (*SQLReso
 		return nil, fmt.Errorf("iam resource resolver limits must be positive and within platform caps: %+v", limits)
 	}
 	return &SQLResourceResolver{querier: querier, limits: limits}, nil
+}
+
+// ExcludeApprovalPlanHash ignores only the approval request carrying this
+// exact reviewed plan. Pending retries and approved resume must not invalidate
+// themselves; unrelated approvals and all other resource drift remain visible.
+func (r *SQLResourceResolver) ExcludeApprovalPlanHash(hash string) *SQLResourceResolver {
+	clone := *r
+	clone.excludeApprovalPlanHash = hash
+	return &clone
 }
 
 // ResolveIdentityStatement implements the W2 ResourceResolver contract.
@@ -325,6 +335,10 @@ func (r *SQLResourceResolver) queryStructuralOrganizationResources(ctx context.C
 	}
 	if exactID != "" {
 		where, args = addCanonicalIDFilter(where, args, spec.idColumn, structuralStoredIDPrefix(kind), exactID)
+	}
+	if kind == "approval_request" && r.excludeApprovalPlanHash != "" {
+		where = append(where, fmt.Sprintf("COALESCE(spec->'plan'->>'planHash','') <> $%d", len(args)+1))
+		args = append(args, r.excludeApprovalPlanHash)
 	}
 	args = append(args, limit)
 	query := `SELECT ` + spec.idColumn + ` FROM ` + spec.table + ` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + spec.idColumn + ` LIMIT $` + fmt.Sprint(len(args))

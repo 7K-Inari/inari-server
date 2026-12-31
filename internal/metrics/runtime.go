@@ -187,7 +187,7 @@ var (
 
 var registeredOutboxHandlers = map[string]struct{}{
 	// Legacy names remain only so immutable delivery history stays observable.
-	"authz-tuple-writer": {}, "resource-target-authz": {}, "iam-reprojection": {}, "notifications": {},
+	"authz-tuple-writer": {}, "resource-target-authz": {}, "iam-reprojection": {}, "iam-approval-resume": {}, "notifications": {},
 	"orchestrator-resume": {}, "policy-distribute": {}, "tzf-resume": {},
 	"tenant-deletion-resume": {}, "fleet-resume": {}, "scaffold-resume": {},
 	"addons-fleet-reconcile": {}, "clusterdex-reconcile": {},

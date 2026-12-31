@@ -22,31 +22,33 @@ import (
 	"github.com/7K-Inari/inari-server/internal/tenantzonefactory"
 )
 
-// outboxHandlerDeps is the composition-only dependency set for the 13 durable handlers.
+// outboxHandlerDeps is the composition-only dependency set for the 14 durable handlers.
 type outboxHandlerDeps struct {
-	reprojection  *iam.ReprojectionHandler
-	nativeRBAC    *rbacmaterialize.SemanticHandler
-	notifications *notifications.Service
-	orchestrator  *orchestrator.Service
-	approvals     *approvals.Service
-	policy        *policyservice.Service
-	tzf           *tenantzonefactory.Service
-	tenants       *tenancy.Service
-	tenantDeleter *tenancy.Deleter
-	fleet         *fleetmanager.Service
-	scaffold      *scaffold.Service
-	addons        *addons.Service
-	clusterDex    *clusterdex.Service
-	flags         *featureflags.Resolver
-	git           gitprovider.Resolver
-	database      *db.DB
-	log           *slog.Logger
+	reprojection      *iam.ReprojectionHandler
+	iamApprovalResume *iam.ApprovalResumeHandler
+	nativeRBAC        *rbacmaterialize.SemanticHandler
+	notifications     *notifications.Service
+	orchestrator      *orchestrator.Service
+	approvals         *approvals.Service
+	policy            *policyservice.Service
+	tzf               *tenantzonefactory.Service
+	tenants           *tenancy.Service
+	tenantDeleter     *tenancy.Deleter
+	fleet             *fleetmanager.Service
+	scaffold          *scaffold.Service
+	addons            *addons.Service
+	clusterDex        *clusterdex.Service
+	flags             *featureflags.Resolver
+	git               gitprovider.Resolver
+	database          *db.DB
+	log               *slog.Logger
 }
 
 // buildOutboxHandlers is the single registration set used by delivery and maintenance.
 func buildOutboxHandlers(d outboxHandlerDeps) []audit.NamedHandler {
 	return []audit.NamedHandler{
 		audit.Named("iam-reprojection", d.reprojection),
+		audit.Named("iam-approval-resume", d.iamApprovalResume),
 		audit.Named("notifications", d.notifications),
 		audit.Named("orchestrator-resume", orchestrator.NewResumeHandler(d.orchestrator, d.approvals, d.log)),
 		audit.Named("policy-distribute", policyservice.NewDistributeHandler(d.policy, d.log)),

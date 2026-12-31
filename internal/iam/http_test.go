@@ -242,6 +242,9 @@ func TestIAMHTTPErrorMapping(t *testing.T) {
 		{ErrSourceGenerationChanged, http.StatusConflict},
 		{ErrPublicationChanged, http.StatusConflict},
 		{ErrLastEffectiveAdmin, http.StatusConflict},
+		{ErrApprovalExpired, http.StatusConflict},
+		{ErrApprovalClosed, http.StatusConflict},
+		{ErrApprovalRevoked, http.StatusForbidden},
 		{&ValidationError{Field: "name", Code: "invalid_name"}, http.StatusUnprocessableEntity},
 		{ErrInvalidReference, http.StatusUnprocessableEntity},
 	} {

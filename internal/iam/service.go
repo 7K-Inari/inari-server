@@ -55,6 +55,7 @@ type ApplyOutcome struct {
 	Revision        int64           `json:"revision"`
 	PlanHash        string          `json:"planHash"`
 	ProjectionState ProjectionState `json:"projectionState"`
+	ApprovalID      string          `json:"approvalId,omitempty"`
 }
 
 // PageOptions bounds stable name/version pagination.
@@ -194,9 +195,17 @@ type Service struct {
 	curator      PlatformCuratorChecker
 	audit        AuditRecorder
 	appendOutbox func(context.Context, db.Querier, string, string, any) error
+	approvalGate ApplyApprovalGate
 }
 
 // NewService constructs the IAM application service without starting workers.
+// WithApplyApprovalGate enables the optional per-organization four-eyes gate.
+// A nil gate preserves the default disabled behavior.
+func (s *Service) WithApplyApprovalGate(gate ApplyApprovalGate) *Service {
+	s.approvalGate = gate
+	return s
+}
+
 func NewService(database *db.DB, actions ActionChecker, curator PlatformCuratorChecker) (*Service, error) {
 	if database == nil {
 		return nil, errors.New("iam service database is required")
@@ -1256,6 +1265,10 @@ func (s *Service) buildPlan(ctx context.Context, tx pgx.Tx, actor Actor, request
 }
 
 func (s *Service) buildPlanMode(ctx context.Context, tx pgx.Tx, actor Actor, request PlanRequest, ownership ResourceOwnership, platform, authorize bool) (Plan, error) {
+	return s.buildPlanModeWithExclusion(ctx, tx, actor, request, ownership, platform, authorize, "")
+}
+
+func (s *Service) buildPlanModeWithExclusion(ctx context.Context, tx pgx.Tx, actor Actor, request PlanRequest, ownership ResourceOwnership, platform, authorize bool, excludeApprovalPlanHash string) (Plan, error) {
 	canonical, err := canonicalPlanRequest(request, request.OrgID)
 	if err != nil {
 		return Plan{}, err
@@ -1276,6 +1289,7 @@ func (s *Service) buildPlanMode(ctx context.Context, tx pgx.Tx, actor Actor, req
 	if err != nil {
 		return Plan{}, err
 	}
+	resolver = resolver.ExcludeApprovalPlanHash(excludeApprovalPlanHash)
 	beforeCompilation, err := s.compiler.Compile(ctx, beforeSnapshot, resolver)
 	if err != nil {
 		return Plan{}, fmt.Errorf("iam plan compile current state: %w", err)
@@ -1473,16 +1487,17 @@ func (s *Service) applyWithOwnership(ctx context.Context, actor Actor, reviewed 
 				return ErrIdempotencyConflict
 			}
 			outcome = applyOutcomeForPlan(reviewed, committed.Revision)
+			outcome.ApprovalID = committed.ApprovalID
 			return nil
 		}
 		if current != reviewed.ExpectedPolicySetRevision {
 			return fmt.Errorf("%w: expected %d, current %d", ErrStalePlan, reviewed.ExpectedPolicySetRevision, current)
 		}
 		expectedRevision := reviewed.ExpectedPolicySetRevision
-		expected, err := s.buildPlan(ctx, tx, actor, PlanRequest{
+		expected, err := s.buildPlanModeWithExclusion(ctx, tx, actor, PlanRequest{
 			OrgID: reviewed.OrgID, ExpectedRevision: &expectedRevision,
 			Bundle: reviewed.Bundle, Deletes: reviewed.Deletes,
-		}, ownership, platform)
+		}, ownership, platform, true, reviewed.PlanHash)
 		if err != nil {
 			return err
 		}
@@ -1491,6 +1506,23 @@ func (s *Service) applyWithOwnership(ctx context.Context, actor Actor, reviewed 
 		}
 		if !expected.Guardrail.Allowed {
 			return ErrLastEffectiveAdmin
+		}
+		approvalID := ""
+		if expected.ApprovalRequired && s.approvalGate != nil {
+			decision, err := s.approvalGate.GateIAMApply(ctx, tx, ApplyApprovalInput{
+				OrgID: reviewed.OrgID, Actor: actor, Plan: expected, IdempotencyKey: idempotencyKey,
+			})
+			if err != nil {
+				return err
+			}
+			if !decision.Approved {
+				outcome = ApplyOutcome{
+					Revision: current, PlanHash: expected.PlanHash,
+					ProjectionState: ProjectionApprovalPending, ApprovalID: decision.ApprovalID,
+				}
+				return nil
+			}
+			approvalID = decision.ApprovalID
 		}
 		resolver, err := NewSQLResourceResolver(tx, DefaultResolverLimits())
 		if err != nil {
@@ -1548,12 +1580,14 @@ func (s *Service) applyWithOwnership(ctx context.Context, actor Actor, reviewed 
 			return err
 		}
 		outcome = applyOutcomeForPlan(expected, result.Revision)
+		outcome.ApprovalID = approvalID
 		return s.recordAppliedEvents(ctx, tx, actor, expected, outcome, idempotencyKey)
 	})
 	return outcome, err
 }
 
 func (s *Service) revalidateAppliedPlan(ctx context.Context, tx pgx.Tx, expected Plan, resolver *SQLResourceResolver) error {
+	resolver = resolver.ExcludeApprovalPlanHash(expected.PlanHash)
 	snapshot, err := s.store.readOrganizationSnapshot(ctx, tx, expected.OrgID, nil)
 	if err != nil {
 		return err
@@ -1763,6 +1797,7 @@ type applyEventPayload struct {
 	DependencyImpact     []DependencyImpact  `json:"dependencyImpact,omitempty"`
 	PublicationChanges   []PublicationChange `json:"publicationChanges,omitempty"`
 	SourceGenerations    map[string]string   `json:"sourceGenerations,omitempty"`
+	ApprovalID           string              `json:"approvalId,omitempty"`
 }
 
 func externalSourceGenerations(input map[string]string) map[string]string {
@@ -1785,6 +1820,7 @@ func (s *Service) recordAppliedEvents(ctx context.Context, tx pgx.Tx, actor Acto
 		SourceGenerationHash: plan.SourceGenerationHash, PublicationHash: plan.PublicationHash,
 		DocumentChanges: plan.DocumentChanges, DependencyImpact: plan.DependencyImpact,
 		PublicationChanges: plan.PublicationChanges, SourceGenerations: externalSourceGenerations(plan.SourceGenerations),
+		ApprovalID: outcome.ApprovalID,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

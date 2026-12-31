@@ -821,6 +821,11 @@ func run() error {
 	approvalsSvc := approvals.NewService(database, approvals.NewStore(database), auditStore, svc, catalogSvc).
 		WithPlatformChecker(platformAuthorizer).
 		WithLimitEvaluator(limitEvaluator)
+	semanticApprovals, err := approvals.NewSemanticService(approvalsSvc, semanticAuthorizer)
+	if err != nil {
+		return err
+	}
+	iamSvc.WithApplyApprovalGate(semanticApprovals)
 	runLeased("approvals-expiry", func(lctx context.Context) {
 		approvalsSvc.RunExpiryLoop(lctx, time.Minute)
 	}, log)
@@ -1144,7 +1149,8 @@ func run() error {
 	worker, err := audit.NewWorker(ctx, database, cfg.OutboxPollInterval,
 		buildOutboxHandlers(outboxHandlerDeps{
 			reprojection: iamReprojection, nativeRBAC: nativeRBAC,
-			notifications: notificationsSvc, orchestrator: orchestratorSvc,
+			iamApprovalResume: iam.NewApprovalResumeHandler(iamSvc, approvalsSvc),
+			notifications:     notificationsSvc, orchestrator: orchestratorSvc,
 			approvals: approvalsSvc, policy: policySvc, tzf: tzfSvc,
 			tenants: svc, tenantDeleter: tenantDeleter, fleet: fleetSvc,
 			scaffold: scaffoldSvc, addons: addonsSvc, clusterDex: clusterDexSvc,
@@ -1240,7 +1246,7 @@ func run() error {
 			return capsStore.List(ctx, database.Pool, clusterID)
 		}),
 		Catalog:           catalogSvc,
-		Approvals:         approvalsSvc,
+		Approvals:         semanticApprovals,
 		Inventory:         inventorySvc,
 		PlatformResources: platformResourcesSvc,
 		Orchestrator:      orchestratorSvc,

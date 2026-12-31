@@ -464,6 +464,10 @@ func mapIAMError(err error) error {
 		return huma.Error409Conflict("idempotency_conflict")
 	case errors.Is(err, ErrLastEffectiveAdmin):
 		return huma.Error409Conflict("last_effective_admin")
+	case errors.Is(err, ErrApprovalExpired), errors.Is(err, ErrApprovalClosed):
+		return huma.Error409Conflict("approval_unavailable")
+	case errors.Is(err, ErrApprovalRevoked):
+		return huma.Error403Forbidden("approval_revoked")
 	case errors.Is(err, ErrPlanHash):
 		return huma.Error409Conflict("plan_hash_mismatch")
 	case errors.Is(err, ErrDefaultReadOnly):

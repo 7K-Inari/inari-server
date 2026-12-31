@@ -90,6 +90,15 @@ func (s *Service) platformAllows(ctx context.Context, approver string) (bool, er
 }
 
 func (s *Service) authorizeSemanticApprover(ctx context.Context, request *types.ApprovalRequest, approver string) error {
+	if request.Action == types.ApprovalActionIAMApply {
+		if sameActor(request.Requester, approver) {
+			return ErrSelfApproval
+		}
+		if err := s.checkSemanticApproval(ctx, request.OrgID, request.ID, approver, "approvals.requests.decide"); err != nil {
+			return err
+		}
+		return s.checkSemanticOrganization(ctx, request.OrgID, approver, "iam.apply")
+	}
 	if request.Action != "" {
 		if sameActor(request.Requester, approver) {
 			return ErrSelfApproval

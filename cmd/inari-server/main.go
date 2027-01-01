@@ -63,6 +63,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
 	"github.com/7K-Inari/inari-server/internal/restsurface"
 	"github.com/7K-Inari/inari-server/internal/retention"
+	"github.com/7K-Inari/inari-server/internal/rice"
 	"github.com/7K-Inari/inari-server/internal/scaffold"
 	"github.com/7K-Inari/inari-server/internal/secrets"
 	"github.com/7K-Inari/inari-server/internal/secretstores"
@@ -605,6 +606,8 @@ func run() error {
 	limitEvaluator := planlimits.NewEvaluator(limitsProvider, cfg.PlanLimitsUpgradeURL)
 	adoptionStore := adoption.NewStore(database)
 	adoptionService := adoption.NewService(adoptionStore, limitEvaluator)
+	activityRecorder := adoption.NewActivityRecorder(adoptionStore)
+	riceStore := rice.NewStore(database, auditStore).WithReachEvaluator(rice.AdoptionReachEvaluator{Service: adoptionService})
 	adoptionRunner := adoption.NewRunner(adoptionStore, adoptionService, cfg.AdoptionRefreshInterval, cfg.AdoptionBatch)
 	var meteringEmitter planlimits.MeteringEventEmitter = planlimits.NoopMeteringEmitter{}
 	if cfg.MeteringEmitter == "outbox" {
@@ -1279,6 +1282,9 @@ func run() error {
 		UserGit:           userGitSvc,
 		DB:                database,
 		AuditStore:        auditStore,
+		Adoption:          adoptionService,
+		Activity:          activityRecorder,
+		Rice:              riceStore,
 		IdentityScopes:    cfg.IdentityScopes,
 		OIDCIssuerURL:     cfg.OIDCIssuerURL,
 		AllowedAPIBases:   cfg.GitHubAllowedAPIBases,

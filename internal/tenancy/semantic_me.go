@@ -114,6 +114,12 @@ func (h *MeHandler) effectiveAccessSemantic(ctx context.Context, subject, slug s
 				capabilities.CanManageTeams = true
 			case "iam.apply":
 				capabilities.CanManageRbac = true
+			case "analytics.read":
+				capabilities.CanViewAdoption = true
+			case "analytics.rice.draft":
+				capabilities.CanDraftRice = true
+			case "analytics.rice.finalize":
+				capabilities.CanManageRice = true
 			}
 		}
 		if page.NextCursor == "" {

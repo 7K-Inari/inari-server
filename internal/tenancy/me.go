@@ -73,6 +73,9 @@ type TenantCapabilities struct {
 	CanManageMembers bool `json:"canManageMembers"`
 	CanManageTeams   bool `json:"canManageTeams"`
 	CanManageRbac    bool `json:"canManageRbac"`
+	CanViewAdoption  bool `json:"canViewAdoption"`
+	CanDraftRice     bool `json:"canDraftRice"`
+	CanManageRice    bool `json:"canManageRice"`
 }
 
 func (h *MeHandler) getMyPermissions(ctx context.Context, _ *struct{}) (*myPermissionsOutput, error) {
@@ -140,6 +143,9 @@ func (h *MeHandler) effectiveAccess(ctx context.Context, subject, slug string) (
 		{authz.RelationTenantMembersManage, func() { caps.CanManageMembers = true }},
 		{authz.RelationTenantTeamsManage, func() { caps.CanManageTeams = true }},
 		{authz.RelationTenantRBACManage, func() { caps.CanManageRbac = true }},
+		{authz.RelationAnalyticsRead, func() { caps.CanViewAdoption = true }},
+		{authz.RelationAnalyticsRiceDraft, func() { caps.CanDraftRice = true }},
+		{authz.RelationAnalyticsRiceFinalize, func() { caps.CanManageRice = true }},
 	} {
 		ok, err := h.authz.Check(ctx, user, step.relation, obj)
 		if err != nil {

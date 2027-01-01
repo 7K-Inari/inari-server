@@ -53,6 +53,9 @@ func TestSemanticEffectiveAccessUsesRoleProvenanceAndCanonicalCapabilities(t *te
 			allowedEffectiveEntry("organization.members.manage", "admin"),
 			allowedEffectiveEntry("organization.teams.manage", "operator"),
 			allowedEffectiveEntry("iam.apply", "admin"),
+			allowedEffectiveEntry("analytics.read", "operator"),
+			allowedEffectiveEntry("analytics.rice.draft", "operator"),
+			allowedEffectiveEntry("analytics.rice.finalize", "admin"),
 		}},
 	}}
 	handler := &MeHandler{tenants: semanticMeTenantResolverFunc(func(context.Context, string) (*types.Organization, error) { return org, nil }), semantic: effective}
@@ -65,6 +68,13 @@ func TestSemanticEffectiveAccessUsesRoleProvenanceAndCanonicalCapabilities(t *te
 	}
 	if !caps.CanDeploy || !caps.CanManageMembers || !caps.CanManageTeams || !caps.CanManageRbac {
 		t.Errorf("capabilities = %+v, want all semantic capabilities", caps)
+	}
+	capabilityValue := reflect.ValueOf(caps)
+	for _, field := range []string{"CanViewAdoption", "CanDraftRice", "CanManageRice"} {
+		value := capabilityValue.FieldByName(field)
+		if !value.IsValid() || !value.Bool() {
+			t.Errorf("analytics capability %s is not enabled: %+v", field, caps)
+		}
 	}
 	if len(effective.requests) != 2 || effective.requests[0].Limit != 200 || effective.requests[0].After != "" || effective.requests[1].After != "page-2" {
 		t.Errorf("requests = %+v", effective.requests)

@@ -322,10 +322,13 @@ func TestMyPermissionsContractShape(t *testing.T) {
 		"canManageMembers": true,
 		"canManageTeams":   true,
 		"canManageRbac":    true,
+		"canViewAdoption":  true,
+		"canDraftRice":     true,
+		"canManageRice":    true,
 	}
 	for key := range caps {
 		if _, ok := want[key]; !ok {
-			t.Errorf("unexpected capability key %q (console reads exactly four camelCase flags)", key)
+			t.Errorf("unexpected capability key %q (console reads exactly seven camelCase flags)", key)
 		}
 	}
 	for key := range want {

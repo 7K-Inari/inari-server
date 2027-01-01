@@ -477,6 +477,10 @@ func validateOwner(scope, orgID string) error {
 }
 
 func validateMetadata(title, description string) error {
+	if !utf8.ValidString(title) || !utf8.ValidString(description) ||
+		strings.ContainsRune(title, '\x00') || strings.ContainsRune(description, '\x00') {
+		return fmt.Errorf("rice: metadata contains invalid text")
+	}
 	if strings.TrimSpace(title) == "" || utf8.RuneCountInString(title) > 160 || utf8.RuneCountInString(description) > 4000 {
 		return fmt.Errorf("rice: title must be 1..160 characters and description at most 4000")
 	}

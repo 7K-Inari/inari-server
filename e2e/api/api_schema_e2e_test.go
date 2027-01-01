@@ -192,6 +192,8 @@ func TestAPISchemaConformance(t *testing.T) {
 		{"my permissions", "/api/v1/me/permissions"},
 		{"secret stores", "/api/v1/tenants/{org}/secret-stores"},
 		{"audit log", "/api/v1/tenants/{org}/audit-events"},
+		{"adoption analytics", "/api/v1/tenants/{org}/adoption"},
+		{"RICE proposals", "/api/v1/tenants/{org}/rice-proposals"},
 		{"notification endpoints", "/api/v1/tenants/{org}/notification-endpoints"},
 		{"extensions", "/api/v1/tenants/{org}/extensions"},
 		{"templates", "/api/v1/tenants/{org}/templates"},

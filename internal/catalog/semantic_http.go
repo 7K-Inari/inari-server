@@ -3,10 +3,13 @@ package catalog
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/7K-Inari/inari-server/internal/adoption"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/httpserver"
@@ -16,12 +19,34 @@ import (
 
 // SemanticHandler is an unregistered semantic alternative to the legacy catalog handler.
 type SemanticHandler struct {
-	svc     *SemanticService
-	tenants TenantResolver
+	svc         *SemanticService
+	tenants     TenantResolver
+	activity    adoption.ActivitySink
+	activityLog *slog.Logger
 }
 
 func NewSemanticHandler(svc *SemanticService, tenants TenantResolver) *SemanticHandler {
 	return &SemanticHandler{svc: svc, tenants: tenants}
+}
+
+func (h *SemanticHandler) WithActivitySink(sink adoption.ActivitySink) *SemanticHandler {
+	h.activity = sink
+	return h
+}
+
+func (h *SemanticHandler) recordActivity(ctx context.Context, org *types.Organization, id *authn.Identity, operation string) {
+	if h.activity == nil || org == nil || id == nil {
+		return
+	}
+	activityCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+	defer cancel()
+	if err := h.activity.RecordMeaningfulRead(activityCtx, org.ID, id.Subject, id.ActorClass, operation); err != nil {
+		logger := h.activityLog
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.ErrorContext(activityCtx, "adoption activity recording failed", "org_id", org.ID, "operation", operation, "error", err)
+	}
 }
 
 // RegisterRoutes is called only by the deferred atomic integration switch.
@@ -81,10 +106,15 @@ func (h *SemanticHandler) listCatalog(ctx context.Context, in *semanticListCatal
 	out.Body.Items = page.Items
 	out.Body.NextOffset = page.NextOffset
 	out.Body.Narrowed = page.Narrowed
+	h.recordActivity(ctx, org, id, "listCatalog")
 	return out, nil
 }
 
 func (h *SemanticHandler) getItem(ctx context.Context, in *itemPathInput) (*itemOutput, error) {
+	return h.getItemOperation(ctx, in, "getCatalogItem")
+}
+
+func (h *SemanticHandler) getItemOperation(ctx context.Context, in *itemPathInput, operation string) (*itemOutput, error) {
 	org, id, err := h.authorize(ctx, in.Org)
 	if err != nil {
 		return nil, err
@@ -95,6 +125,7 @@ func (h *SemanticHandler) getItem(ctx context.Context, in *itemPathInput) (*item
 	}
 	out := &itemOutput{}
 	out.Body.Item = *item
+	h.recordActivity(ctx, org, id, operation)
 	return out, nil
 }
 
@@ -177,7 +208,7 @@ func (h *SemanticHandler) listSources(ctx context.Context, kind string) (*source
 }
 
 func (h *SemanticHandler) getSourceItem(ctx context.Context, in *sourceItemPathInput) (*itemOutput, error) {
-	return h.getItem(ctx, &itemPathInput{Org: in.Org, Item: in.Source + "/" + in.Name, Cluster: in.Cluster})
+	return h.getItemOperation(ctx, &itemPathInput{Org: in.Org, Item: in.Source + "/" + in.Name, Cluster: in.Cluster}, "getSourceCatalogItem")
 }
 
 func (h *SemanticHandler) setSourcePin(ctx context.Context, in *sourcePinInput) (*struct{}, error) {

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/7K-Inari/inari-server/internal/adoption"
 	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/authz"
 	"github.com/7K-Inari/inari-server/internal/catalog"
@@ -19,12 +22,34 @@ import (
 
 // SemanticHandler is an unregistered semantic alternative to the legacy scaffold handler.
 type SemanticHandler struct {
-	svc     *SemanticService
-	tenants TenantResolver
+	svc         *SemanticService
+	tenants     TenantResolver
+	activity    adoption.ActivitySink
+	activityLog *slog.Logger
 }
 
 func NewSemanticHandler(svc *SemanticService, tenants TenantResolver) *SemanticHandler {
 	return &SemanticHandler{svc: svc, tenants: tenants}
+}
+
+func (h *SemanticHandler) WithActivitySink(sink adoption.ActivitySink) *SemanticHandler {
+	h.activity = sink
+	return h
+}
+
+func (h *SemanticHandler) recordActivity(ctx context.Context, org *types.Organization, id *authn.Identity, operation string) {
+	if h.activity == nil || org == nil || id == nil {
+		return
+	}
+	activityCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+	defer cancel()
+	if err := h.activity.RecordMeaningfulRead(activityCtx, org.ID, id.Subject, id.ActorClass, operation); err != nil {
+		logger := h.activityLog
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.ErrorContext(activityCtx, "adoption activity recording failed", "org_id", org.ID, "operation", operation, "error", err)
+	}
 }
 
 // RegisterRoutes is called only by the deferred atomic integration switch.
@@ -66,11 +91,12 @@ func (h *SemanticHandler) listTemplates(ctx context.Context, in *semanticListTem
 	out.Body.Templates = page.Templates
 	out.Body.NextOffset = page.NextOffset
 	out.Body.Narrowed = page.Narrowed
+	h.recordActivity(ctx, org, id, "listTemplates")
 	return out, nil
 }
 
 func (h *SemanticHandler) getSourceTemplate(ctx context.Context, in *sourceTemplatePathInput) (*getTemplateOutput, error) {
-	return h.getTemplate(ctx, &templatePathInput{Org: in.Org, Name: in.Source + "/" + in.Name})
+	return h.getTemplateOperation(ctx, &templatePathInput{Org: in.Org, Name: in.Source + "/" + in.Name}, "getSourceTemplate")
 }
 
 func (h *SemanticHandler) createSourceRun(ctx context.Context, in *sourceCreateRunInput) (*createRunOutput, error) {
@@ -78,6 +104,10 @@ func (h *SemanticHandler) createSourceRun(ctx context.Context, in *sourceCreateR
 }
 
 func (h *SemanticHandler) getTemplate(ctx context.Context, in *templatePathInput) (*getTemplateOutput, error) {
+	return h.getTemplateOperation(ctx, in, "getTemplate")
+}
+
+func (h *SemanticHandler) getTemplateOperation(ctx context.Context, in *templatePathInput, operation string) (*getTemplateOutput, error) {
 	org, id, err := h.authorize(ctx, in.Org)
 	if err != nil {
 		return nil, err
@@ -88,6 +118,7 @@ func (h *SemanticHandler) getTemplate(ctx context.Context, in *templatePathInput
 	}
 	out := &getTemplateOutput{}
 	out.Body.Template = *template
+	h.recordActivity(ctx, org, id, operation)
 	return out, nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/7K-Inari/inari-server/internal/addons"
+	"github.com/7K-Inari/inari-server/internal/adoption"
 	"github.com/7K-Inari/inari-server/internal/approvals"
 	"github.com/7K-Inari/inari-server/internal/audit"
 	"github.com/7K-Inari/inari-server/internal/auditapi"
@@ -40,6 +41,7 @@ import (
 	"github.com/7K-Inari/inari-server/internal/platformresources"
 	"github.com/7K-Inari/inari-server/internal/policyservice"
 	"github.com/7K-Inari/inari-server/internal/resourcetargets"
+	"github.com/7K-Inari/inari-server/internal/rice"
 	"github.com/7K-Inari/inari-server/internal/scaffold"
 	"github.com/7K-Inari/inari-server/internal/secretstores"
 	"github.com/7K-Inari/inari-server/internal/tenancy"
@@ -88,6 +90,9 @@ type Deps struct {
 	UserGit            *usergit.Service
 	DB                 *db.DB
 	AuditStore         *audit.Store
+	Adoption           *adoption.Service
+	Activity           *adoption.ActivityRecorder
+	Rice               *rice.Store
 
 	IdentityScopes  []config.ServiceScopes
 	OIDCIssuerURL   string
@@ -154,7 +159,7 @@ func Register(api huma.API, d Deps) {
 		WithAccessInfo(d.OIDCIssuerURL).
 		WithAgentCompat(d.AgentSupportedRange, d.AgentCurrentVersion, d.AgentRecommendedVersion).
 		WithKubectlGateway(d.KubeproxyPublicURL, d.AccessFlags, d.TunnelLiveness).RegisterRoutes(api)
-	catalog.NewSemanticHandler(d.CatalogSemantic, d.Tenancy).RegisterRoutes(api)
+	catalog.NewSemanticHandler(d.CatalogSemantic, d.Tenancy).WithActivitySink(d.Activity).RegisterRoutes(api)
 	mustSemantic(approvals.NewSemanticHandler(d.Approvals, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
 	mustSemantic(inventory.NewSemanticHandler(d.Inventory, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
 	mustSemantic(platformresources.NewSemanticHandler(d.PlatformResources, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
@@ -173,7 +178,7 @@ func Register(api huma.API, d Deps) {
 	mustSemantic(cloudaccounts.NewSemanticHandler(d.CloudAccounts, d.Tenancy, d.Clusters, d.Semantic, registrationOnly)).RegisterRoutes(api)
 	mustSemantic(notifications.NewSemanticHandler(d.Notifications, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
 	mustSemantic(policyservice.NewSemanticHandler(d.Policies, d.Tenancy, d.Semantic, d.ResourceTargets, registrationOnly)).RegisterRoutes(api)
-	scaffold.NewSemanticHandler(d.ScaffoldSemantic, d.Tenancy).RegisterRoutes(api)
+	scaffold.NewSemanticHandler(d.ScaffoldSemantic, d.Tenancy).WithActivitySink(d.Activity).RegisterRoutes(api)
 	mustSemantic(tenantzonefactory.NewSemanticHandler(d.TenantZones, d.Tenancy, d.Semantic, registrationOnly)).RegisterRoutes(api)
 	mustSemantic(fleetmanager.NewSemanticHandler(d.Fleet, d.Tenancy, d.Semantic, d.CatalogSemantic, registrationOnly)).RegisterRoutes(api)
 	mustSemantic(secretstores.NewSemanticHandler(d.SecretStores, d.Tenancy, d.Semantic, d.Authz, registrationOnly)).RegisterRoutes(api)
@@ -190,6 +195,9 @@ func Register(api huma.API, d Deps) {
 	mustSemantic(auditapi.NewSemanticHandler(d.DB, d.AuditStore, d.Tenancy, d.Semantic, registrationOnly)).
 		WithAuditServiceIdentities(d.AuditServiceIdentities).RegisterRoutes(api)
 	iam.NewHandler(d.IAM, d.Tenancy, tenancy.ErrOrgNotFound).RegisterRoutes(api)
+	analyticsAuth := adoption.Authorization{Tenants: d.Tenancy, Semantic: d.Semantic, Platform: d.Authz}
+	adoption.NewHandler(d.Adoption, d.Activity, analyticsAuth).RegisterRoutes(api)
+	rice.NewHandler(d.Rice, analyticsAuth).RegisterRoutes(api)
 }
 
 func mustSemantic[T any](handler T, err error) T {

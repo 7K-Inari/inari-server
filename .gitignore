@@ -6,6 +6,7 @@ dist/
 *.test
 coverage.out
 coverage.html
+/artifacts/adoption-scale/
 .DS_Store
 # Subchart tarballs produced by helm dependency build (Chart.lock is committed)
 charts/*/charts/*.tgz

@@ -12,8 +12,13 @@ import (
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
-	_, _ = testutil.SharedPostgres(ctx)
+	scaleOwnedDatabase := os.Getenv("ADOPTION_SCALE_DATABASE_URL") != ""
+	if !scaleOwnedDatabase {
+		_, _ = testutil.SharedPostgres(ctx)
+	}
 	code := m.Run()
-	_ = testutil.TerminateShared(ctx)
+	if !scaleOwnedDatabase {
+		_ = testutil.TerminateShared(ctx)
+	}
 	os.Exit(code)
 }

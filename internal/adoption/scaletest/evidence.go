@@ -278,7 +278,7 @@ func validateEvidenceSemantics(evidence Evidence) error {
 	if evidence.Run.Profile == "smoke-v1" && evidence.Run.AcceptanceEligible {
 		return fmt.Errorf("scaletest: smoke-v1 can never be acceptance eligible")
 	}
-	if evidence.Cleanup.RICEHashBefore != evidence.Cleanup.RICEHashAfter {
+	if evidence.Run.Status == "PASS" && evidence.Cleanup.RICEHashBefore != evidence.Cleanup.RICEHashAfter {
 		return fmt.Errorf("scaletest: RICE snapshot/history hashes changed across retention")
 	}
 	if evidence.Run.Status == "PASS" && (evidence.Cleanup.RICEHashBefore == "" || evidence.Cleanup.RICEHashAfter == "") {

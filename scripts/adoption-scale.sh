@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Explicit offline adoption scale harness. Never reuses an application DSN and
+# never removes containers other than the exact ID created below.
+set -euo pipefail
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+PROFILE=${ADOPTION_SCALE_PROFILE:-million-v1}
+if [[ "$PROFILE" != "million-v1" && "$PROFILE" != "smoke-v1" ]]; then
+  echo "ADOPTION_SCALE_PROFILE must be million-v1 or smoke-v1" >&2
+  exit 2
+fi
+RUN_ID=${ADOPTION_SCALE_RUN_ID:-m3w1-$(date -u +%Y%m%dT%H%M%S)-$$}
+if [[ ! "$RUN_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$ ]]; then
+  echo "invalid ADOPTION_SCALE_RUN_ID" >&2
+  exit 2
+fi
+COMMIT=$(git rev-parse HEAD)
+CLEAN=false
+if [[ -z "$(git status --porcelain=v1)" ]]; then
+  CLEAN=true
+fi
+OUTPUT_DIR=${ADOPTION_SCALE_OUTPUT_DIR:-$ROOT/artifacts/adoption-scale/$RUN_ID}
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR=$(realpath "$OUTPUT_DIR")
+POSTGRES_IMAGE=${ADOPTION_SCALE_POSTGRES_IMAGE:-postgres:16-alpine}
+POSTGRES_CPUS=${ADOPTION_SCALE_POSTGRES_CPUS:-2}
+POSTGRES_MEMORY=${ADOPTION_SCALE_POSTGRES_MEMORY:-3g}
+if ! docker image inspect "$POSTGRES_IMAGE" >/dev/null 2>&1; then
+  docker pull "$POSTGRES_IMAGE"
+fi
+POSTGRES_DIGEST=$(docker image inspect "$POSTGRES_IMAGE" --format '{{index .RepoDigests 0}}')
+DOCKER_VERSION=$(docker version --format '{{.Server.Version}}')
+KERNEL=$(uname -sr)
+STORAGE=$(docker info --format '{{.Driver}}')
+HOST_MEMORY=$(awk '/MemTotal:/ {print $2*1024}' /proc/meminfo)
+TOKEN=$(echo "$RUN_ID" | tr 'A-Z' 'a-z' | tr '-' '_')
+DATABASE="inari_adoption_scale_$TOKEN"
+CONTAINER="inari-adoption-scale-$RUN_ID"
+LABEL="org.inari.adoption-scale-run=$RUN_ID"
+STATS_PID=""
+CONTAINER_ID=""
+TEST_STATUS=1
+
+cleanup() {
+  local original=$1
+  trap - EXIT INT TERM
+  set +e
+  local started_ns ended_ns duration residual oom restarts cleanup_status
+  started_ns=$(date +%s%N)
+  if [[ -n "$STATS_PID" ]]; then
+    kill "$STATS_PID" >/dev/null 2>&1
+    wait "$STATS_PID" >/dev/null 2>&1
+  fi
+  oom=false
+  restarts=0
+  if [[ -n "$CONTAINER_ID" ]]; then
+    oom=$(docker inspect -f '{{.State.OOMKilled}}' "$CONTAINER_ID" 2>/dev/null)
+    restarts=$(docker inspect -f '{{.RestartCount}}' "$CONTAINER_ID" 2>/dev/null)
+    if [[ "${ADOPTION_SCALE_KEEP_CONTAINER:-0}" == "1" ]]; then
+      echo "debug container retained: $CONTAINER_ID; remove with: docker rm -f $CONTAINER_ID" >&2
+    else
+      docker rm -f "$CONTAINER_ID" >/dev/null 2>&1
+    fi
+  fi
+  residual=$(docker ps -aq --filter "label=$LABEL" | wc -l | tr -d ' ')
+  ended_ns=$(date +%s%N)
+  duration=$(( (ended_ns-started_ns)/1000000 ))
+  cleanup_status=PASS
+  if [[ "$residual" != "0" || "$duration" -gt 60000 ]]; then
+    cleanup_status=FAIL
+  fi
+  cat > "$OUTPUT_DIR/cleanup.json" <<JSON
+{"status":"$cleanup_status","durationMs":$duration,"residual":$residual,"oomKilled":${oom:-false},"restarts":${restarts:-0},"dockerVersion":"$DOCKER_VERSION","postgresImage":"$POSTGRES_IMAGE","postgresDigest":"$POSTGRES_DIGEST","postgresCpus":"$POSTGRES_CPUS","postgresMemoryBytes":$(docker_memory_bytes "$POSTGRES_MEMORY"),"kernel":"$KERNEL","storage":"$STORAGE","hostMemoryBytes":$HOST_MEMORY}
+JSON
+  if [[ -f "$OUTPUT_DIR/run.json" && -f "$OUTPUT_DIR/docker-stats.jsonl" ]]; then
+    go run ./internal/adoption/scaletest/cmd/finalize -evidence "$OUTPUT_DIR/run.json" -cleanup "$OUTPUT_DIR/cleanup.json" -stats "$OUTPUT_DIR/docker-stats.jsonl" > "$OUTPUT_DIR/finalizer.log" 2>&1
+    FINALIZE_STATUS=$?
+    if [[ "$original" -eq 0 && "$FINALIZE_STATUS" -ne 0 ]]; then
+      original=$FINALIZE_STATUS
+    fi
+  fi
+  exit "$original"
+}
+
+docker_memory_bytes() {
+  local value=${1%[gm]}
+  case "$1" in
+    *g) echo $((value*1024*1024*1024)) ;;
+    *m) echo $((value*1024*1024)) ;;
+    *) echo "$1" ;;
+  esac
+}
+
+trap 'cleanup $?' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+docker run -d --name "$CONTAINER" --label "$LABEL" --cpus "$POSTGRES_CPUS" --memory "$POSTGRES_MEMORY" \
+  -e POSTGRES_USER=inari -e POSTGRES_PASSWORD=scale -e POSTGRES_DB="$DATABASE" \
+  -p 127.0.0.1::5432 "$POSTGRES_IMAGE" > "$OUTPUT_DIR/container.id"
+CONTAINER_ID=$(cat "$OUTPUT_DIR/container.id")
+for _ in $(seq 1 60); do
+  if docker exec "$CONTAINER_ID" pg_isready -U inari -d "$DATABASE" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+if ! docker exec "$CONTAINER_ID" pg_isready -U inari -d "$DATABASE" >/dev/null 2>&1; then
+  echo "disposable PostgreSQL did not become ready" >&2
+  exit 1
+fi
+PORT=$(docker inspect -f '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$CONTAINER_ID")
+export ADOPTION_SCALE_RUN_ID="$RUN_ID"
+export ADOPTION_SCALE_PROFILE="$PROFILE"
+export ADOPTION_SCALE_OUTPUT_DIR="$OUTPUT_DIR"
+export ADOPTION_SCALE_DATABASE_URL="postgres://inari:scale@127.0.0.1:$PORT/$DATABASE?sslmode=disable"
+export ADOPTION_SCALE_DISPOSABLE_CONFIRM=yes
+export ADOPTION_SCALE_COMMIT="$COMMIT"
+export ADOPTION_SCALE_CLEAN="$CLEAN"
+export GOMAXPROCS=2
+export GOMEMLIMIT=1536MiB
+
+(
+  while true; do
+    docker stats --no-stream --format '{{json .}}' "$CONTAINER_ID" >> "$OUTPUT_DIR/docker-stats.jsonl" 2>/dev/null
+    sleep 1
+  done
+) &
+STATS_PID=$!
+
+set +e
+timeout 170m go test -tags='integration adoption_scale' -count=1 -run '^TestAdoptionMillionFactLifecycle$' ./internal/adoption 2>&1 | tee "$OUTPUT_DIR/adoption.log"
+ADOPTION_STATUS=${PIPESTATUS[0]}
+if [[ "$ADOPTION_STATUS" -eq 0 ]]; then
+  timeout 60m go test -tags='integration adoption_scale' -count=1 -run '^TestRiceReachSnapshotScaleLifecycle$' ./internal/rice 2>&1 | tee "$OUTPUT_DIR/rice.log"
+  TEST_STATUS=${PIPESTATUS[0]}
+else
+  TEST_STATUS=$ADOPTION_STATUS
+fi
+set -e
+exit "$TEST_STATUS"

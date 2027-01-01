@@ -105,6 +105,7 @@ type SourceGenerator struct {
 	humanSeen      [100]int
 	deploymentSeen [100]int
 	clusterAnchors [100]int
+	replaySeen     int
 }
 
 func NewSourceGenerator(profile Profile, asOf time.Time) *SourceGenerator {
@@ -264,6 +265,10 @@ func (g *SourceGenerator) Next() bool {
 			local := g.deploymentSeen[g.org] % 4
 			record.Cluster = (g.org-50)*4 + local
 			g.deploymentSeen[g.org]++
+			if category >= 80 && category < 90 && g.replaySeen < outboxReplayTarget(g.profile) {
+				record.OccurredAt = g.asOf.Add(-7*24*time.Hour + time.Duration(g.replaySeen)*time.Microsecond)
+				g.replaySeen++
+			}
 			if category < 55 && g.clusterAnchors[g.org] < 4 {
 				record.OccurredAt = g.asOf.Add(-20*time.Minute + time.Duration(g.index%60)*time.Second)
 				g.clusterAnchors[g.org]++
@@ -295,6 +300,19 @@ func homeActorRange(org int) (base, capacity int) {
 }
 
 func (g *SourceGenerator) Record() SourceRecord { return g.record }
+
+func outboxReplayTarget(profile Profile) int { return 20000 / profile.Divisor }
+
+// OutboxReplayWindow is the dedicated one-second interval assigned to the
+// exact replay population by SourceGenerator.
+func OutboxReplayWindow(profile Profile, asOf time.Time) (time.Time, time.Time, int) {
+	return asOf.Add(-7 * 24 * time.Hour), asOf.Add(-7*24*time.Hour + time.Second), outboxReplayTarget(profile)
+}
+
+func OutboxReplayCount(profile Profile, asOf time.Time) int {
+	_, _, count := OutboxReplayWindow(profile, asOf)
+	return count
+}
 
 // ManifestHash hashes only deterministic source shape fields.
 func ManifestHash(profile Profile, asOf time.Time) (string, error) {

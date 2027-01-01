@@ -58,6 +58,9 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if evidence.Run.ID != config.RunID || evidence.Run.Profile != config.Profile {
+		t.Fatalf("stale/mixed evidence binding %s/%s, want %s/%s", evidence.Run.ID, evidence.Run.Profile, config.RunID, config.Profile)
+	}
 	if evidence.Dataset.CleanRICEAsOf.IsZero() {
 		t.Fatal("clean RICE checkpoint is absent")
 	}
@@ -89,7 +92,9 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 	fail := func(err error) {
 		evidence.Run.Status = "FAIL"
 		evidence.Run.FailedPhase = currentPhase
-		evidence.Phases = append(evidence.Phases, scaletest.Phase{ID: currentPhase, Status: "FAIL", StartedAt: time.Now(), FinishedAt: time.Now(), ErrorCode: "phase_failed"})
+		now := time.Now().UTC()
+		scaletest.PutPhase(&evidence, scaletest.Phase{ID: currentPhase, Status: "FAIL", StartedAt: now, FinishedAt: now,
+			Bounds: "failedRICEPhase=" + currentPhase, MetricsRecorded: true, ErrorCode: "phase_failed"})
 		save()
 		t.Fatal(err)
 	}
@@ -120,8 +125,8 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 		item.proposal = proposal
 		item.created = scaleRiceOneHistoryHash(t, store, *item)
 	}
-	evidence.Phases = append(evidence.Phases, scaletest.Phase{ID: "rice-create", Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC(),
-		DurationMS: time.Since(started).Milliseconds(), OutputRows: 6})
+	scaletest.PutPhase(&evidence, scaletest.Phase{ID: "rice-create", Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC(),
+		DurationMS: time.Since(started).Milliseconds(), Bounds: "scopes=2;populations=3;expectedRevision=1", MetricsRecorded: true, InputRows: 6, OutputRows: 6})
 	save()
 
 	currentPhase = "rice-stale-and-evaluator-failures"
@@ -155,7 +160,8 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 		}
 	}
 	evaluator.err = nil
-	evidence.Phases = append(evidence.Phases, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC(), DurationMS: time.Since(started).Milliseconds()})
+	scaletest.PutPhase(&evidence, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC(), DurationMS: time.Since(started).Milliseconds(),
+		Bounds: "staleRefreshes=6;evaluatorFailures=2;expectedRevision=1", MetricsRecorded: true, InputRows: 8, OutputRows: 0})
 	save()
 
 	currentPhase = "rice-finalize"
@@ -178,10 +184,12 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 	}
 	beforeHash := scaleRiceHistoryHash(t, store, profiles)
 	evidence.Cleanup.RICEHashBefore = beforeHash
-	evidence.Phases = append(evidence.Phases, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC(), DurationMS: time.Since(started).Milliseconds()})
+	scaletest.PutPhase(&evidence, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC(), DurationMS: time.Since(started).Milliseconds(),
+		Bounds: "scoreUpdates=6;finalizations=6;revisionsPerProposal=3", MetricsRecorded: true, InputRows: 12, OutputRows: 6})
 	save()
 
 	currentPhase = "rice-fixed-read-latency"
+	started = time.Now().UTC()
 	latencies, err := runRiceScaleHTTP(store, profiles, evidence.Dataset.Profile)
 	evidence.Latency = append(evidence.Latency, latencies...)
 	if err != nil {
@@ -192,7 +200,13 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 			fail(fmt.Errorf("RICE latency %s p95/p99 %.3f/%.3fms", latency.Operation, latency.P95MS, latency.P99MS))
 		}
 	}
-	evidence.Phases = append(evidence.Phases, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC()})
+	var requests, measured int64
+	for _, latency := range latencies {
+		requests += int64(latency.Warmup + latency.Samples)
+		measured += int64(latency.Samples)
+	}
+	scaletest.PutPhase(&evidence, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC(), DurationMS: time.Since(started).Milliseconds(),
+		Bounds: "operations=list|item|revisions;scopes=organization|instance;warmup=20;samples=200 (smoke=2/20)", MetricsRecorded: true, InputRows: requests, OutputRows: measured})
 	save()
 
 	currentPhase = "retention-and-rice-survival"
@@ -205,12 +219,14 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 		fail(err)
 	}
 	batches := 0
+	processed := 0
 	for batches < 1000 {
 		result, err := adoptionStore.PruneRetention(ctx, checkpoint, 500)
 		if err != nil {
 			fail(err)
 		}
 		batches++
+		processed += result.Processed
 		if result.Processed == 0 {
 			break
 		}
@@ -230,25 +246,31 @@ func TestRiceReachSnapshotScaleLifecycle(t *testing.T) {
 			fail(errors.New("direct Reach delete succeeded"))
 		}
 	}
-	var expired, boundary, oldDaily int64
+	var expired, boundary int64
 	if err := database.Pool.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM adoption_activity_facts WHERE fact_key LIKE 'retention:expired:%'),
-		(SELECT count(*) FROM adoption_activity_facts WHERE fact_key LIKE 'retention:boundary:%'),
-		(SELECT count(*) FROM adoption_org_daily WHERE day < (date_trunc('month',$1::timestamptz)::date - interval '12 months')::date)`, checkpoint).
-		Scan(&expired, &boundary, &oldDaily); err != nil {
+		(SELECT count(*) FROM adoption_activity_facts WHERE fact_key LIKE 'retention:boundary:%')`).
+		Scan(&expired, &boundary); err != nil {
 		fail(err)
 	}
-	if expired != 0 || boundary != int64(lifecycleCount) || oldDaily != 0 {
-		fail(fmt.Errorf("retention expired/boundary/oldDaily = %d/%d/%d", expired, boundary, oldDaily))
+	daily, err := verifyScaleDailyRetention(ctx, database, checkpoint)
+	if err != nil {
+		fail(err)
+	}
+	if expired != 0 || boundary != int64(lifecycleCount) || processed != lifecycleCount+403 {
+		fail(fmt.Errorf("retention expired/boundary/processed = %d/%d/%d, want 0/%d/%d", expired, boundary, processed, lifecycleCount, lifecycleCount+403))
 	}
 	evidence.Cleanup.RetentionStatus = "PASS"
 	evidence.Cleanup.RetentionDurationMS = time.Since(retentionStarted).Milliseconds()
 	evidence.Cleanup.RetentionBatches = batches
 	evidence.Cleanup.ExpiredRemaining = expired
 	evidence.Cleanup.BoundaryRowsRetained = boundary
+	evidence.Cleanup.DailyBoundaryRetained = daily.BoundaryRetained
 	evidence.Cleanup.RICEHashAfter = afterHash
 	evidence.Cleanup.ContainerStatus = "NOT_RUN"
-	evidence.Phases = append(evidence.Phases, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: retentionStarted, FinishedAt: time.Now().UTC(), DurationMS: time.Since(retentionStarted).Milliseconds()})
+	scaletest.PutPhase(&evidence, scaletest.Phase{ID: currentPhase, Status: "PASS", StartedAt: retentionStarted, FinishedAt: time.Now().UTC(), DurationMS: time.Since(retentionStarted).Milliseconds(),
+		Bounds: "detail=35d;daily=current+previous-12-complete-months;batch=500;cap=1000", MetricsRecorded: true,
+		Batches: batches, MaxBatches: 1000, InputRows: int64(2*lifecycleCount + 1400 + 4242), OutputRows: int64(processed)})
 	checkpointStorage, err := scaletest.CaptureStorage(ctx, database, "after-retention")
 	if err != nil {
 		fail(err)
@@ -319,42 +341,6 @@ func scaleRiceHistoryHash(t *testing.T, store *Store, items []scaleRiceProposal)
 	}
 	encoded, _ := json.Marshal(parts)
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
-}
-
-func seedScaleRetentionEnrichment(ctx context.Context, database *db.DB, asOf time.Time, count int) error {
-	cutoff := adoption.BucketStart(asOf.Add(-35 * 24 * time.Hour))
-	for _, item := range []struct {
-		prefix   string
-		occurred time.Time
-	}{
-		{prefix: "expired", occurred: cutoff.Add(-time.Nanosecond)},
-		{prefix: "boundary", occurred: cutoff},
-	} {
-		if _, err := database.Pool.Exec(ctx, `INSERT INTO adoption_activity_facts
-			(fact_key,org_id,actor_subject,kind,occurred_at,source,source_reference,attribution_source,rule_version)
-			SELECT 'retention:'||$1||':'||g,'org:scale-096','retention-'||$1||'-'||g,'user_activity',$2,'server_activity',
-				'retention:'||$1||':'||g,'authenticated_resource_ownership',$3 FROM generate_series(0,$4-1) g`, item.prefix, item.occurred, adoption.RuleVersion, count); err != nil {
-			return err
-		}
-	}
-	_, err := database.Pool.Exec(ctx, `WITH days AS (
-		SELECT ((date_trunc('month',$1::timestamptz)::date - interval '12 months')::date + (g||' months')::interval)::date AS day FROM generate_series(0,12) g
-		UNION ALL SELECT ((date_trunc('month',$1::timestamptz)::date - interval '12 months')::date - 1) FROM generate_series(0,0)
-	), orgs AS (SELECT 'org:scale-'||lpad(g::text,3,'0') AS id FROM generate_series(0,99) g)
-	INSERT INTO adoption_org_daily (day,org_id,rule_version,active_users,logins,active_organization,actively_managed_clusters)
-	SELECT days.day,orgs.id,$2,0,0,false,0 FROM days CROSS JOIN orgs
-	ON CONFLICT (org_id,day,rule_version) DO NOTHING`, asOf, adoption.RuleVersion)
-	if err != nil {
-		return err
-	}
-	_, err = database.Pool.Exec(ctx, `WITH days AS (
-		SELECT ((date_trunc('month',$1::timestamptz)::date - interval '12 months')::date + (g||' months')::interval)::date AS day FROM generate_series(0,12) g
-		UNION ALL SELECT ((date_trunc('month',$1::timestamptz)::date - interval '12 months')::date - 1) FROM generate_series(0,0)
-	), orgs AS (SELECT 'org:scale-'||lpad(g::text,3,'0') AS id FROM generate_series(0,99) g), features(feature) AS (VALUES ('deployments'),('approvals'),('fleet_rollouts'))
-	INSERT INTO adoption_feature_daily (day,scope,org_id,feature,rule_version,eligible_organizations,configured_organizations,using_organizations)
-	SELECT days.day,'organization',orgs.id,features.feature,$2,0,0,0 FROM days CROSS JOIN orgs CROSS JOIN features
-	ON CONFLICT (scope,org_id,feature,day,rule_version) DO NOTHING`, asOf, adoption.RuleVersion)
-	return err
 }
 
 type scaleRiceTenantResolver struct{}

@@ -61,13 +61,21 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "status", "startedAt", "finishedAt", "durationMs"],
+        "required": ["id", "status", "startedAt", "finishedAt", "durationMs", "bounds", "metricsRecorded", "batches", "maxBatches", "inputRows", "outputRows", "duplicateRows"],
         "properties": {
           "id": {"type": "string", "minLength": 1},
           "status": {"enum": ["PASS", "FAIL", "NOT_RUN"]},
           "startedAt": {"type": "string", "format": "date-time"},
           "finishedAt": {"type": "string", "format": "date-time"},
-          "durationMs": {"type": "integer", "minimum": 0}
+          "durationMs": {"type": "integer", "minimum": 0},
+          "bounds": {"type": "string"},
+          "metricsRecorded": {"type": "boolean"},
+          "batches": {"type": "integer", "minimum": 0},
+          "maxBatches": {"type": "integer", "minimum": 0},
+          "inputRows": {"type": "integer", "minimum": 0},
+          "outputRows": {"type": "integer", "minimum": 0},
+          "duplicateRows": {"type": "integer", "minimum": 0},
+          "errorCode": {"type": "string"}
         }
       }
     },

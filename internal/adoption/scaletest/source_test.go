@@ -77,6 +77,30 @@ func TestMillionSourceGeneratorExactShape(t *testing.T) {
 	}
 }
 
+func TestOutboxReplayWindowSelectsExactManifestFacts(t *testing.T) {
+	asOf := time.Date(2027, time.January, 15, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		profile Profile
+		want    int
+	}{{profile: MillionProfile(), want: 20000}, {profile: SmokeProfile(), want: 200}} {
+		from, to, count := OutboxReplayWindow(test.profile, asOf)
+		if count != test.want {
+			t.Fatalf("%s manifest replay rows = %d, want %d", test.profile.Name, count, test.want)
+		}
+		generator := NewSourceGenerator(test.profile, asOf)
+		selected := 0
+		for generator.Next() {
+			record := generator.Record()
+			if record.Kind == KindDeployments && record.Arrival == "initial" && !record.OccurredAt.Before(from) && record.OccurredAt.Before(to) {
+				selected++
+			}
+		}
+		if selected != test.want || OutboxReplayCount(test.profile, asOf) != test.want {
+			t.Fatalf("%s selected outbox rows = %d, want %d", test.profile.Name, selected, test.want)
+		}
+	}
+}
+
 func TestManifestHashIsDeterministicAndProfileSpecific(t *testing.T) {
 	asOf := time.Date(2027, time.January, 1, 10, 0, 0, 0, time.UTC)
 	first, err := ManifestHash(SmokeProfile(), asOf)

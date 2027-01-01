@@ -67,6 +67,7 @@ type Environment struct {
 	GOMAXPROCS           int    `json:"gomaxprocs"`
 	GOMEMLIMITBytes      int64  `json:"gomemlimitBytes"`
 	DependencyCacheState string `json:"dependencyCacheState"`
+	WorkloadIsolation    string `json:"workloadIsolation"`
 }
 
 type Dataset struct {
@@ -94,18 +95,66 @@ type Dataset struct {
 }
 
 type Phase struct {
-	ID            string    `json:"id"`
-	Status        string    `json:"status"`
-	StartedAt     time.Time `json:"startedAt"`
-	FinishedAt    time.Time `json:"finishedAt"`
-	DurationMS    int64     `json:"durationMs"`
-	Bounds        string    `json:"bounds,omitempty"`
-	Batches       int       `json:"batches"`
-	MaxBatches    int       `json:"maxBatches"`
-	InputRows     int64     `json:"inputRows"`
-	OutputRows    int64     `json:"outputRows"`
-	DuplicateRows int64     `json:"duplicateRows"`
-	ErrorCode     string    `json:"errorCode,omitempty"`
+	ID              string    `json:"id"`
+	Status          string    `json:"status"`
+	StartedAt       time.Time `json:"startedAt"`
+	FinishedAt      time.Time `json:"finishedAt"`
+	DurationMS      int64     `json:"durationMs"`
+	Bounds          string    `json:"bounds"`
+	MetricsRecorded bool      `json:"metricsRecorded"`
+	Batches         int       `json:"batches"`
+	MaxBatches      int       `json:"maxBatches"`
+	InputRows       int64     `json:"inputRows"`
+	OutputRows      int64     `json:"outputRows"`
+	DuplicateRows   int64     `json:"duplicateRows"`
+	ErrorCode       string    `json:"errorCode,omitempty"`
+}
+
+const FinalizationPhaseID = "evidence-finalization-and-teardown"
+
+var requiredPhaseIDs = []string{
+	"preflight-disposable-database",
+	"seed-current-state",
+	"seed-initial-sources",
+	"seed-narrow-and-negative-controls",
+	"bounded-initial-backfill",
+	"previous-and-current-publication",
+	"clean-correctness",
+	"fixed-read-latency",
+	"freshness-stale-fault",
+	"late-and-duplicate-repair",
+	"bounded-outbox-duplicate-replay",
+	"ten-incremental-passes",
+	"unknown-attribution",
+	"read-only-verification",
+	"clean-rice-checkpoint",
+	"rice-create",
+	"rice-stale-and-evaluator-failures",
+	"rice-finalize",
+	"rice-fixed-read-latency",
+	"retention-and-rice-survival",
+	FinalizationPhaseID,
+}
+
+// NewPhaseCatalog initializes every required phase as NOT_RUN. Attempted phases
+// replace their entries through PutPhase, preserving a complete audit trail.
+func NewPhaseCatalog(at time.Time) []Phase {
+	phases := make([]Phase, 0, len(requiredPhaseIDs))
+	for _, id := range requiredPhaseIDs {
+		phases = append(phases, Phase{ID: id, Status: "NOT_RUN", StartedAt: at, FinishedAt: at})
+	}
+	return phases
+}
+
+// PutPhase inserts or replaces one phase while retaining required catalog order.
+func PutPhase(evidence *Evidence, phase Phase) {
+	for index := range evidence.Phases {
+		if evidence.Phases[index].ID == phase.ID {
+			evidence.Phases[index] = phase
+			return
+		}
+	}
+	evidence.Phases = append(evidence.Phases, phase)
 }
 
 type Check struct {
@@ -257,9 +306,46 @@ func rejectPrivateFields(value any, path string) error {
 	return nil
 }
 
+func validatePhaseCatalog(evidence Evidence) error {
+	byID := make(map[string]Phase, len(evidence.Phases))
+	for _, phase := range evidence.Phases {
+		if _, exists := byID[phase.ID]; exists {
+			return fmt.Errorf("scaletest: duplicate phase %q", phase.ID)
+		}
+		byID[phase.ID] = phase
+		if phase.Status != "NOT_RUN" {
+			if phase.Bounds == "" || !phase.MetricsRecorded {
+				return fmt.Errorf("scaletest: attempted phase %q lacks bounds or recorded metrics", phase.ID)
+			}
+			if phase.FinishedAt.Before(phase.StartedAt) || phase.DurationMS < 0 {
+				return fmt.Errorf("scaletest: phase %q has invalid timing", phase.ID)
+			}
+		}
+		if phase.Batches < 0 || phase.MaxBatches < 0 || phase.InputRows < 0 || phase.OutputRows < 0 || phase.DuplicateRows < 0 {
+			return fmt.Errorf("scaletest: phase %q has negative metrics", phase.ID)
+		}
+	}
+	for _, id := range requiredPhaseIDs {
+		if _, present := byID[id]; !present {
+			return fmt.Errorf("scaletest: required phase %q is absent", id)
+		}
+	}
+	if evidence.Run.Status == "PASS" {
+		for _, id := range requiredPhaseIDs {
+			if byID[id].Status != "PASS" {
+				return fmt.Errorf("scaletest: PASS requires phase %q to pass, got %s", id, byID[id].Status)
+			}
+		}
+	}
+	return nil
+}
+
 func validateEvidenceSemantics(evidence Evidence) error {
 	if evidence.SchemaVersion != "adoption-scale-evidence/v1" {
 		return fmt.Errorf("scaletest: unsupported schema version %q", evidence.SchemaVersion)
+	}
+	if err := validatePhaseCatalog(evidence); err != nil {
+		return err
 	}
 	if evidence.Run.Profile != evidence.Dataset.Profile {
 		return fmt.Errorf("scaletest: run/dataset profiles differ")
@@ -284,18 +370,58 @@ func validateEvidenceSemantics(evidence Evidence) error {
 	if evidence.Run.Status == "PASS" && (evidence.Cleanup.RICEHashBefore == "" || evidence.Cleanup.RICEHashAfter == "") {
 		return fmt.Errorf("scaletest: PASS requires RICE before/after hashes")
 	}
-	if evidence.Run.Profile == "million-v1" {
-		current, previous, total := 0, 0, 0
-		for _, operation := range evidence.Dataset.CuratedReads {
-			current += operation.Current
-			previous += operation.Previous
-			total += operation.Current + operation.Previous
+	divisor := 1
+	wantCurrent, wantPrevious, wantTotal := 40000, 10000, 50000
+	wantLoginCurrent, wantLoginPrevious := 40000, 10000
+	if evidence.Run.Profile == "smoke-v1" {
+		divisor = 100
+		wantCurrent, wantPrevious, wantTotal = 400, 100, 500
+		wantLoginCurrent, wantLoginPrevious = 400, 100
+	}
+	if len(evidence.Dataset.CuratedReads) != 6 {
+		return fmt.Errorf("scaletest: %s curated-read schedule requires six operations", evidence.Run.Profile)
+	}
+	current, previous, total := 0, 0, 0
+	for index, operation := range evidence.Dataset.CuratedReads {
+		expected := CuratedReadSchedule()[index]
+		if operation.Operation != expected.Operation || operation.Current != expected.Current/divisor ||
+			operation.Previous != expected.Previous/divisor || operation.DistinctActors != expected.DistinctActors/divisor {
+			return fmt.Errorf("scaletest: curated-read operation %d does not match the %s schedule", index, evidence.Run.Profile)
 		}
-		if len(evidence.Dataset.CuratedReads) != 6 || current != 40000 || previous != 10000 || total != 50000 {
-			return fmt.Errorf("scaletest: million-v1 curated-read schedule is incomplete")
+		current += operation.Current
+		previous += operation.Previous
+		total += operation.Current + operation.Previous
+	}
+	if len(evidence.Dataset.CuratedReads) != 6 || current != wantCurrent || previous != wantPrevious || total != wantTotal {
+		return fmt.Errorf("scaletest: %s curated-read schedule is incomplete", evidence.Run.Profile)
+	}
+	if evidence.Dataset.LoginCurrent != wantLoginCurrent || evidence.Dataset.LoginPrevious != wantLoginPrevious {
+		return fmt.Errorf("scaletest: %s login allocation is incorrect", evidence.Run.Profile)
+	}
+	if evidence.Run.Status == "PASS" && (evidence.Cleanup.DailyBoundaryRetained <= 0 || evidence.Cleanup.BoundaryRowsRetained <= 0) {
+		return fmt.Errorf("scaletest: PASS requires retained detail and daily boundary evidence")
+	}
+	if evidence.Run.Status == "PASS" {
+		measuredDuplicates := evidence.Dataset.Counts["archiveDuplicateSourceRows"] + evidence.Dataset.Counts["explicitOutboxReplayRows"]
+		if evidence.Dataset.DuplicateAttempts != measuredDuplicates {
+			return fmt.Errorf("scaletest: duplicate attempts declaration %d differs from measured total %d", evidence.Dataset.DuplicateAttempts, measuredDuplicates)
 		}
-		if evidence.Dataset.LoginCurrent != 40000 || evidence.Dataset.LoginPrevious != 10000 {
-			return fmt.Errorf("scaletest: million-v1 login allocation must be 40000 current and 10000 previous")
+	}
+	if evidence.Run.Status == "PASS" {
+		if len(evidence.Artifacts) != len(requiredSupportingArtifacts) {
+			return fmt.Errorf("scaletest: PASS requires %d supporting artifacts, got %d", len(requiredSupportingArtifacts), len(evidence.Artifacts))
+		}
+		seen := map[string]bool{}
+		for _, artifact := range evidence.Artifacts {
+			if seen[artifact.Path] || len(artifact.SHA256) != 64 || artifact.Bytes < 0 {
+				return fmt.Errorf("scaletest: invalid or duplicate artifact %q", artifact.Path)
+			}
+			seen[artifact.Path] = true
+		}
+		for _, name := range requiredSupportingArtifacts {
+			if !seen[name] {
+				return fmt.Errorf("scaletest: PASS lacks artifact %s", name)
+			}
 		}
 	}
 	return nil

@@ -22,6 +22,7 @@ import (
 // runs in ordinary unit/integration suites; use scripts/adoption-scale.sh.
 func TestAdoptionMillionFactLifecycle(t *testing.T) {
 	ctx := context.Background()
+	wallStarted := time.Now().UTC()
 	database, config, err := scaletest.OpenDatabase(ctx, false)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +31,6 @@ func TestAdoptionMillionFactLifecycle(t *testing.T) {
 	if config.Profile == "smoke-v1" {
 		profile = scaletest.SmokeProfile()
 	}
-	wallStarted := time.Now().UTC()
 	asOf := wallStarted.Add(-2 * time.Hour).Truncate(5 * time.Minute)
 	if asOf.Hour() == 0 && asOf.Minute() == 0 {
 		asOf = asOf.Add(5 * time.Minute)
@@ -50,8 +50,17 @@ func TestAdoptionMillionFactLifecycle(t *testing.T) {
 		database.Close()
 	})
 
-	run.phase("seed-current-state", func() error { return seedScaleCurrentState(ctx, database, asOf) })
-	run.phase("seed-initial-sources", func() error {
+	preflightFinished := time.Now().UTC()
+	scaletest.PutPhase(&run.evidence, scaletest.Phase{ID: "preflight-disposable-database", Status: "PASS", StartedAt: wallStarted,
+		FinishedAt: preflightFinished, DurationMS: preflightFinished.Sub(wallStarted).Milliseconds(), Bounds: "emptyDatabase=true;schema=canonical-v1;databasePrefix=inari_adoption_scale_",
+		MetricsRecorded: true, OutputRows: 1})
+	run.phase("seed-current-state", func(phase *scaletest.Phase) error {
+		if err := seedScaleCurrentState(ctx, database, asOf); err != nil {
+			return err
+		}
+		return scaleCurrentStateCounts(ctx, database, phase)
+	})
+	run.phase("seed-initial-sources", func(phase *scaletest.Phase) error {
 		count, err := seedScaleSources(ctx, database, profile, asOf, func(record scaletest.SourceRecord) bool { return record.Arrival == "initial" })
 		if err != nil {
 			return err
@@ -61,41 +70,80 @@ func TestAdoptionMillionFactLifecycle(t *testing.T) {
 			return fmt.Errorf("initial source rows = %d, want %d", count, want)
 		}
 		run.evidence.Dataset.Counts["initialSourceRows"] = count
-		return seedScaleArchiveDuplicates(ctx, database, profile.Duplicates)
+		duplicates, err := seedScaleArchiveDuplicates(ctx, database, profile.Duplicates)
+		phase.InputRows = count
+		phase.OutputRows = count + duplicates
+		phase.DuplicateRows = 0
+		run.evidence.Dataset.Counts["archiveDuplicateSourceRows"] = duplicates
+		return err
 	})
-	run.phase("seed-narrow-and-negative-controls", func() error {
+	run.phase("seed-narrow-and-negative-controls", func(phase *scaletest.Phase) error {
 		if err := seedScaleNegativeAudit(ctx, database, profile, asOf); err != nil {
 			return err
 		}
 		if err := seedScaleNarrow(ctx, database, profile, asOf); err != nil {
 			return err
 		}
-		return runScaleNegativeControls(ctx, run.store, profile, asOf)
+		if err := runScaleNegativeControls(ctx, run.store, profile, asOf); err != nil {
+			return err
+		}
+		phase.InputRows = int64(profile.Negative)
+		phase.OutputRows = int64(profile.Narrow)
+		phase.DuplicateRows = 0
+		return nil
 	})
 	run.captureStorage("after-seed")
-	run.phase("bounded-initial-backfill", func() error {
-		result, err := runBoundedScaleBackfill(ctx, run.store, BackfillRequest{From: asOf.Add(-35 * 24 * time.Hour), To: asOf,
+	run.phase("bounded-initial-backfill", func(phase *scaletest.Phase) error {
+		from, to := asOf.Add(-35*24*time.Hour), asOf
+		attempts, err := scaleSourceAttempts(ctx, database, from, to)
+		if err != nil {
+			return err
+		}
+		bounded, err := runBoundedScaleBackfill(ctx, run.store, BackfillRequest{From: from, To: to,
 			Batch: 500, UseIncrementalCursor: true}, 2500)
 		if err != nil {
 			return err
 		}
+		result := bounded.Result
 		want := profile.Total * 95 / 100
-		if !result.Complete || result.Facts != want {
-			return fmt.Errorf("initial backfill = %+v, want complete with %d facts", result, want)
+		if bounded.First.Complete || bounded.First.Batches != 7 || !result.Complete || result.Facts != want {
+			return fmt.Errorf("initial backfill = %+v; first = %+v, want seven incomplete first batches and %d completed facts", result, bounded.First, want)
 		}
+		archiveDuplicates, err := scaleArchiveDuplicatePairs(ctx, database, from, to)
+		if err != nil {
+			return err
+		}
+		if archiveDuplicates != int64(profile.Duplicates) {
+			return fmt.Errorf("archive duplicate attempts = %d, want %d", archiveDuplicates, profile.Duplicates)
+		}
+		phase.Batches = result.Batches
+		phase.MaxBatches = 2500
+		phase.OutputRows = int64(result.Facts)
+		phase.DuplicateRows = archiveDuplicates
+		run.recordAttempts(phase, attempts, false)
+		run.evidence.Dataset.Counts["bounded-initial-backfill.audit_archive.duplicate"] = archiveDuplicates
 		run.evidence.Dataset.Counts["initialAuditFirstFacts"] = int64(result.Facts)
+		run.evidence.Dataset.Counts["initialBackfillInvocations"] = int64(bounded.Calls)
 		return nil
 	})
-	run.phase("previous-and-current-publication", func() error { return run.publish(asOf) })
+	run.phase("previous-and-current-publication", func(phase *scaletest.Phase) error {
+		if err := run.publish(asOf); err != nil {
+			return err
+		}
+		phase.OutputRows = 2
+		return nil
+	})
 	run.captureStorage("after-initial-publication")
 	run.phase("clean-correctness", run.cleanCorrectness)
-	run.phase("fixed-read-latency", func() error {
+	run.phase("fixed-read-latency", func(phase *scaletest.Phase) error {
 		latencies, err := runScaleHTTPVerification(ctx, database, run.service, profile, asOf)
 		run.evidence.Latency = append(run.evidence.Latency, latencies...)
 		if err != nil {
 			return err
 		}
 		for _, latency := range latencies {
+			phase.InputRows += int64(latency.Warmup + latency.Samples)
+			phase.OutputRows += int64(latency.Samples)
 			if latency.Status != "PASS" {
 				return fmt.Errorf("latency budget failed for %s/%s: p95=%.3fms p99=%.3fms", latency.Operation, latency.Window, latency.P95MS, latency.P99MS)
 			}
@@ -104,6 +152,7 @@ func TestAdoptionMillionFactLifecycle(t *testing.T) {
 	})
 	run.phase("freshness-stale-fault", run.staleFault)
 	run.phase("late-and-duplicate-repair", run.lateRepair)
+	run.phase("bounded-outbox-duplicate-replay", run.duplicateReplay)
 	run.phase("ten-incremental-passes", run.incrementalPasses)
 	run.phase("unknown-attribution", run.unknownAttribution)
 	run.phase("read-only-verification", run.readOnlyVerification)
@@ -124,10 +173,11 @@ type scaleAdoptionRun struct {
 	currentPhase string
 }
 
-func (r *scaleAdoptionRun) phase(id string, fn func() error) {
+func (r *scaleAdoptionRun) phase(id string, fn func(*scaletest.Phase) error) {
 	r.currentPhase = id
 	started := time.Now().UTC()
-	err := fn()
+	phase := scaletest.Phase{ID: id, Status: "PASS", StartedAt: started, Bounds: r.phaseBounds(id), MetricsRecorded: true}
+	err := fn(&phase)
 	elapsed := time.Since(started)
 	if err == nil {
 		var budget time.Duration
@@ -143,7 +193,7 @@ func (r *scaleAdoptionRun) phase(id string, fn func() error) {
 			err = fmt.Errorf("phase budget exceeded: %s > %s", elapsed, budget)
 		}
 	}
-	phase := scaletest.Phase{ID: id, Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC()}
+	phase.FinishedAt = time.Now().UTC()
 	phase.DurationMS = elapsed.Milliseconds()
 	if err != nil {
 		phase.Status = "FAIL"
@@ -151,10 +201,44 @@ func (r *scaleAdoptionRun) phase(id string, fn func() error) {
 		r.evidence.Run.Status = "FAIL"
 		r.evidence.Run.FailedPhase = id
 	}
-	r.evidence.Phases = append(r.evidence.Phases, phase)
+	scaletest.PutPhase(&r.evidence, phase)
 	r.saveEvidence()
 	if err != nil {
 		r.t.Fatalf("%s: %v", id, err)
+	}
+}
+
+func (r *scaleAdoptionRun) phaseBounds(id string) string {
+	switch id {
+	case "seed-current-state":
+		return "organizations=102;registeredClusters=200;excludedClusters=20"
+	case "seed-initial-sources":
+		return fmt.Sprintf("initialAuditFirst=%d;archiveDuplicates=%d", r.profile.Total*95/100, r.profile.Duplicates)
+	case "seed-narrow-and-negative-controls":
+		return fmt.Sprintf("narrowFacts=%d;loginReceipts=%d;negativeAttempts=%d", r.profile.Narrow, 50000/r.profile.Divisor, r.profile.Negative)
+	case "bounded-initial-backfill":
+		return fmt.Sprintf("from=%s;to=%s;batch=500;firstMax=7;resumeMax=100;cap=2500", r.asOf.Add(-35*24*time.Hour).Format(time.RFC3339), r.asOf.Format(time.RFC3339))
+	case "previous-and-current-publication":
+		return fmt.Sprintf("previous=%s;current=%s", r.asOf.Add(-24*time.Hour).Format(time.RFC3339), r.asOf.Format(time.RFC3339))
+	case "clean-correctness", "fixed-read-latency":
+		return "scopes=organization|instance;windows=24h|7d|30d;warmup=20;samples=200 (smoke=2/20)"
+	case "freshness-stale-fault":
+		return "lastSuccessAge=6m;restoreLastGood=true"
+	case "late-and-duplicate-repair":
+		return fmt.Sprintf("current=[%s,%s);previous=[%s,%s);batch=500", r.asOf.Add(-2*time.Hour).Format(time.RFC3339), r.asOf.Format(time.RFC3339), r.asOf.Add(-26*time.Hour).Format(time.RFC3339), r.asOf.Add(-24*time.Hour).Format(time.RFC3339))
+	case "bounded-outbox-duplicate-replay":
+		from, to, count := scaletest.OutboxReplayWindow(r.profile, r.asOf)
+		return fmt.Sprintf("from=%s;to=%s;outboxRows=%d;batch=500;cap=500", from.Format(time.RFC3339), to.Format(time.RFC3339), count)
+	case "ten-incremental-passes":
+		return fmt.Sprintf("passes=10;factsPerPass=%d;batch=500;maxBatches=100", 2000/r.profile.Divisor)
+	case "unknown-attribution":
+		return fmt.Sprintf("unknownRows=%d;currentAndPreviousRanges=2h;batch=500", r.profile.Unknown)
+	case "read-only-verification":
+		return fmt.Sprintf("from=%s;to=%s;batch=500;maxBatches=2500;verify=true", r.asOf.Add(-35*24*time.Hour).Format(time.RFC3339), r.asOf.Add(50*time.Minute).Format(time.RFC3339))
+	case "clean-rice-checkpoint":
+		return "populations=active_users|active_organizations|active_clusters;scopes=organization|instance;window=24h"
+	default:
+		return "unspecified-scale-phase"
 	}
 }
 
@@ -168,6 +252,22 @@ func (r *scaleAdoptionRun) saveEvidence() {
 
 func (r *scaleAdoptionRun) configPath() string {
 	return os.Getenv("ADOPTION_SCALE_OUTPUT_DIR") + "/run.json"
+}
+
+func (r *scaleAdoptionRun) recordAttempts(phase *scaletest.Phase, attempts map[string]scaleSourceAttempt, duplicates bool) {
+	r.recordAttemptsForPrefix(phase, attempts, duplicates, r.currentPhase)
+}
+
+func (r *scaleAdoptionRun) recordAttemptsForPrefix(phase *scaletest.Phase, attempts map[string]scaleSourceAttempt, duplicates bool, prefix string) {
+	for _, source := range []string{"audit_hot", "audit_archive", "outbox"} {
+		attempt := attempts[source]
+		phase.InputRows += attempt.InputRows
+		r.evidence.Dataset.Counts[prefix+"."+source+".input"] += attempt.InputRows
+		if duplicates {
+			phase.DuplicateRows += attempt.DuplicateRows
+			r.evidence.Dataset.Counts[prefix+"."+source+".duplicate"] += attempt.DuplicateRows
+		}
+	}
 }
 
 func (r *scaleAdoptionRun) check(id string, expected, actual any) error {
@@ -240,7 +340,8 @@ func (r *scaleAdoptionRun) setLogicalFreshness(asOf time.Time) error {
 	return err
 }
 
-func (r *scaleAdoptionRun) cleanCorrectness() error {
+func (r *scaleAdoptionRun) cleanCorrectness(phase *scaletest.Phase) error {
+	checkStart := len(r.evidence.Checks)
 	r.service.now = func() time.Time { return r.asOf.Add(time.Minute) }
 	instance, err := r.store.Snapshot(r.ctx, ScopeInstance, "", Window24h, r.asOf)
 	if err != nil {
@@ -327,17 +428,21 @@ func (r *scaleAdoptionRun) cleanCorrectness() error {
 			return fmt.Errorf("DORA must remain unknown/no_reviewed_result with five nulls: %+v", dora)
 		}
 	}
+	phase.OutputRows = int64(len(r.evidence.Checks) - checkStart)
 	return nil
 }
 
-func (r *scaleAdoptionRun) staleFault() error {
+func (r *scaleAdoptionRun) staleFault(phase *scaletest.Phase) error {
 	r.service.now = func() time.Time { return r.asOf.Add(6 * time.Minute) }
 	view, err := r.service.Snapshot(r.ctx, ScopeOrganization, scaletest.RICEOrgID, Window24h)
 	if err != nil {
 		return err
 	}
-	if view.Meta.RefreshStatus != "stale" || view.ActiveUsers.Status != "unknown" || view.ActiveUsers.Value == nil || view.ActiveUsers.Reason != "stale" {
-		return fmt.Errorf("stale view lost status/last-good semantics: %+v", view)
+	if view.Meta.RefreshStatus != "stale" || view.Meta.StaleReason != "stale" {
+		return fmt.Errorf("stale view metadata = %+v", view.Meta)
+	}
+	if err := r.assertUnknownView(ScopeOrganization, scaletest.RICEOrgID, view, r.asOf, "stale"); err != nil {
+		return err
 	}
 	if _, err := r.service.EvaluateReach(r.ctx, ScopeOrganization, scaletest.RICEOrgID, "active_users", Window24h); !errors.Is(err, ErrAggregateUnavailable) {
 		return fmt.Errorf("stale Reach error = %v, want ErrAggregateUnavailable", err)
@@ -353,10 +458,56 @@ func (r *scaleAdoptionRun) staleFault() error {
 		return fmt.Errorf("failed refresh replaced last-good metadata: %+v", state)
 	}
 	r.service.now = func() time.Time { return r.asOf.Add(time.Minute) }
-	return r.setLogicalFreshness(r.asOf)
+	if err := r.setLogicalFreshness(r.asOf); err != nil {
+		return err
+	}
+	phase.OutputRows = 1
+	return nil
 }
 
-func (r *scaleAdoptionRun) lateRepair() error {
+func (r *scaleAdoptionRun) assertUnknownView(scope, orgID string, view AdoptionView, asOf time.Time, reason string) error {
+	baseline, err := r.store.Snapshot(r.ctx, scope, orgID, Window24h, asOf)
+	if err != nil {
+		return err
+	}
+	metrics := []struct {
+		name     string
+		baseline int64
+		actual   CountMetric
+	}{
+		{"activeUsers", baseline.ActiveUsers, view.ActiveUsers},
+		{"logins", baseline.Logins, view.Logins},
+		{"activeOrganizations", baseline.ActiveOrganizations, view.ActiveOrganizations},
+		{"activelyManagedClusters", baseline.ActivelyManagedClusters, view.Clusters.ActivelyManaged},
+	}
+	for _, item := range metrics {
+		if item.actual.Status != "unknown" || item.actual.Reason != reason || item.actual.Value == nil || *item.actual.Value != item.baseline {
+			return fmt.Errorf("%s unknown/last-good metric = %+v, want value %d and reason %s", item.name, item.actual, item.baseline, reason)
+		}
+		wantTrend := CountTrend{Status: "unknown", Reason: reason}
+		if !reflect.DeepEqual(item.actual.Trend, wantTrend) {
+			return fmt.Errorf("%s trend = %+v, want %+v", item.name, item.actual.Trend, wantTrend)
+		}
+	}
+	for _, feature := range []string{FeatureDeployments, FeatureApprovals, FeatureFleetRollouts} {
+		metric := findFeatureMetric(view.Features, feature)
+		baselineFeature, err := r.store.FeatureSnapshot(r.ctx, scope, orgID, feature, Window24h, asOf)
+		if err != nil {
+			return err
+		}
+		if metric.Rate.Status != "unknown" || metric.Rate.Reason != reason || metric.Rate.Rate != nil || metric.Rate.Percentage != nil ||
+			metric.Rate.Numerator != baselineFeature.UsingOrganizations || metric.Rate.Denominator != baselineFeature.EligibleOrganizations {
+			return fmt.Errorf("feature %s unknown/rate semantics = %+v, want numerator/denominator %d/%d", feature, metric.Rate, baselineFeature.UsingOrganizations, baselineFeature.EligibleOrganizations)
+		}
+		wantTrend := RateTrend{Status: "unknown", Reason: reason}
+		if !reflect.DeepEqual(metric.Rate.Trend, wantTrend) {
+			return fmt.Errorf("feature %s trend = %+v, want %+v", feature, metric.Rate.Trend, wantTrend)
+		}
+	}
+	return nil
+}
+
+func (r *scaleAdoptionRun) lateRepair(phase *scaletest.Phase) error {
 	count, err := seedScaleSources(r.ctx, r.database, r.profile, r.asOf, func(record scaletest.SourceRecord) bool { return record.Arrival == "late" })
 	if err != nil {
 		return err
@@ -364,13 +515,31 @@ func (r *scaleAdoptionRun) lateRepair() error {
 	if count != int64(30000/r.profile.Divisor) {
 		return fmt.Errorf("late source rows = %d", count)
 	}
-	result, err := r.store.Backfill(r.ctx, BackfillRequest{From: r.asOf.Add(-35 * 24 * time.Hour), To: r.asOf,
-		Batch: 500, MaxBatches: 2500, UseIncrementalCursor: true, Reconcile: true})
-	if err != nil {
-		return err
+	ranges := []struct {
+		name     string
+		from, to time.Time
+	}{
+		{"current", r.asOf.Add(-2 * time.Hour), r.asOf},
+		{"previous", r.asOf.Add(-26 * time.Hour), r.asOf.Add(-24 * time.Hour)},
 	}
-	if !result.Complete || result.Facts != 30000/r.profile.Divisor {
-		return fmt.Errorf("late reconciliation = %+v, want %d new facts", result, 30000/r.profile.Divisor)
+	for _, item := range ranges {
+		attempts, err := scaleSourceAttempts(r.ctx, r.database, item.from, item.to)
+		if err != nil {
+			return err
+		}
+		result, err := r.store.Backfill(r.ctx, BackfillRequest{From: item.from, To: item.to,
+			Batch: 500, MaxBatches: 2500, UseIncrementalCursor: true, Reconcile: true})
+		if err != nil {
+			return err
+		}
+		want := 15000 / r.profile.Divisor
+		if !result.Complete || result.Facts != want {
+			return fmt.Errorf("%s late reconciliation = %+v, want %d new facts", item.name, result, want)
+		}
+		phase.Batches += result.Batches
+		phase.MaxBatches += 2500
+		phase.OutputRows += int64(result.Facts)
+		r.recordAttemptsForPrefix(phase, attempts, true, r.currentPhase+"."+item.name)
 	}
 	state, err := r.store.RefreshState(r.ctx)
 	if err != nil || !state.RepairPending {
@@ -396,7 +565,32 @@ func (r *scaleAdoptionRun) lateRepair() error {
 	return r.setLogicalFreshness(r.asOf)
 }
 
-func (r *scaleAdoptionRun) incrementalPasses() error {
+func (r *scaleAdoptionRun) duplicateReplay(phase *scaletest.Phase) error {
+	from, to, replayRows := scaletest.OutboxReplayWindow(r.profile, r.asOf)
+	attempts, err := scaleSourceAttempts(r.ctx, r.database, from, to)
+	if err != nil {
+		return err
+	}
+	wantOutbox := int64(replayRows)
+	if attempts["outbox"].InputRows != wantOutbox || attempts["outbox"].DuplicateRows != wantOutbox {
+		return fmt.Errorf("bounded outbox replay attempts = %+v, want %d existing facts", attempts["outbox"], wantOutbox)
+	}
+	result, err := r.store.Backfill(r.ctx, BackfillRequest{From: from, To: to, Batch: 500, MaxBatches: 500})
+	if err != nil {
+		return err
+	}
+	if !result.Complete || result.Facts != 0 {
+		return fmt.Errorf("bounded outbox duplicate replay = %+v, want complete with zero new facts", result)
+	}
+	phase.Batches = result.Batches
+	phase.MaxBatches = 500
+	phase.OutputRows = int64(result.Facts)
+	r.recordAttempts(phase, attempts, true)
+	r.evidence.Dataset.Counts["explicitOutboxReplayRows"] = attempts["outbox"].DuplicateRows
+	return r.check("15-explicit-outbox-replay", wantOutbox, attempts["outbox"].DuplicateRows)
+}
+
+func (r *scaleAdoptionRun) incrementalPasses(phase *scaletest.Phase) error {
 	samples := []float64{}
 	for pass := 0; pass < 10; pass++ {
 		started := time.Now()
@@ -411,6 +605,10 @@ func (r *scaleAdoptionRun) incrementalPasses() error {
 			return fmt.Errorf("arrival pass %d rows = %d, want %d", pass, count, want)
 		}
 		to := r.asOf.Add(time.Duration(pass+1) * 5 * time.Minute)
+		attempts, err := scaleSourceAttempts(r.ctx, r.database, r.asOf.Add(time.Duration(pass)*5*time.Minute), to)
+		if err != nil {
+			return err
+		}
 		result, err := r.store.Backfill(r.ctx, BackfillRequest{From: r.asOf.Add(-35 * 24 * time.Hour), To: to,
 			Batch: 500, MaxBatches: 100, UseIncrementalCursor: true})
 		if err != nil {
@@ -419,6 +617,10 @@ func (r *scaleAdoptionRun) incrementalPasses() error {
 		if !result.Complete || result.Facts != want {
 			return fmt.Errorf("arrival pass %d backfill = %+v, want %d", pass, result, want)
 		}
+		phase.Batches += result.Batches
+		phase.MaxBatches += 100
+		phase.OutputRows += int64(result.Facts)
+		r.recordAttemptsForPrefix(phase, attempts, true, fmt.Sprintf("%s.pass-%02d", r.currentPhase, pass))
 		generation, err := r.store.RefreshWithGeneration(r.ctx, to)
 		if err != nil {
 			return err
@@ -439,6 +641,15 @@ func (r *scaleAdoptionRun) incrementalPasses() error {
 		if err := r.setLogicalFreshness(to); err != nil {
 			return err
 		}
+		if r.profile.Name == "million-v1" {
+			snapshot, err := r.store.Snapshot(r.ctx, ScopeInstance, "", Window24h, to)
+			if err != nil {
+				return err
+			}
+			if snapshot.ActiveUsers != 10000 || snapshot.ActiveOrganizations != 100 || snapshot.ActivelyManagedClusters != 200 {
+				return fmt.Errorf("arrival pass %d aggregate = %+v, want 10000/100/200", pass, snapshot)
+			}
+		}
 		samples = append(samples, float64(time.Since(started))/float64(time.Millisecond))
 	}
 	latency := scaletest.SummarizeLatency("incremental-refresh", "instance", "5m", samples, 0, 60000, 120000)
@@ -449,28 +660,59 @@ func (r *scaleAdoptionRun) incrementalPasses() error {
 	return nil
 }
 
-func (r *scaleAdoptionRun) unknownAttribution() error {
+func (r *scaleAdoptionRun) unknownAttribution(phase *scaletest.Phase) error {
 	asOf := r.asOf.Add(50 * time.Minute)
 	if err := seedScaleUnknown(r.ctx, r.database, r.profile, asOf); err != nil {
 		return err
 	}
-	result, err := r.store.Backfill(r.ctx, BackfillRequest{From: r.asOf.Add(-35 * 24 * time.Hour), To: asOf,
-		Batch: 500, MaxBatches: 2500, UseIncrementalCursor: true, Reconcile: true})
-	if err != nil {
-		return err
+	ranges := []struct {
+		name     string
+		from, to time.Time
+	}{
+		{"current", asOf.Add(-2 * time.Hour), asOf},
+		{"previous", asOf.Add(-26 * time.Hour), asOf.Add(-24 * time.Hour)},
 	}
-	if !result.Complete || result.Facts != 0 {
-		return fmt.Errorf("unknown attribution produced canonical facts: %+v", result)
+	for _, item := range ranges {
+		attempts, err := scaleSourceAttempts(r.ctx, r.database, item.from, item.to)
+		if err != nil {
+			return err
+		}
+		result, err := r.store.Backfill(r.ctx, BackfillRequest{From: item.from, To: item.to,
+			Batch: 500, MaxBatches: 2500, UseIncrementalCursor: true, Reconcile: true})
+		if err != nil {
+			return err
+		}
+		if !result.Complete || result.Facts != 0 {
+			return fmt.Errorf("%s unknown attribution produced canonical facts: %+v", item.name, result)
+		}
+		phase.Batches += result.Batches
+		phase.MaxBatches += 2500
+		r.recordAttemptsForPrefix(phase, attempts, true, r.currentPhase+"."+item.name)
 	}
 	r.service.now = func() time.Time { return asOf.Add(time.Minute) }
+	responses := map[string]AdoptionView{}
+	doraResponses := map[string]DORAView{}
 	for _, check := range []struct{ scope, org string }{{ScopeOrganization, scaletest.OrgID(90)}, {ScopeInstance, ""}} {
 		view, err := r.service.Snapshot(r.ctx, check.scope, check.org, Window24h)
 		if err != nil {
 			return err
 		}
-		if view.ActiveUsers.Status != "unknown" || view.ActiveUsers.Reason != "actor_class_unknown" {
-			return fmt.Errorf("unknown attribution %s = %+v", check.scope, view.ActiveUsers)
+		if view.Meta.RefreshStatus != "stale" || view.Meta.StaleReason != "actor_class_unknown" {
+			return fmt.Errorf("unknown attribution metadata %s = %+v", check.scope, view.Meta)
 		}
+		if err := r.assertUnknownView(check.scope, check.org, view, asOf, "actor_class_unknown"); err != nil {
+			return err
+		}
+		dora, err := r.service.DORA(r.ctx, check.scope, check.org, asOf.Format("2006-01"))
+		if err != nil {
+			return err
+		}
+		if dora.Status != "unknown" || dora.Reason != "no_reviewed_result" || dora.ChangeLeadTimeHours != nil || dora.DeploymentsPerWeek != nil ||
+			dora.FailedDeploymentRecoveryHours != nil || dora.ChangeFailRate != nil || dora.DeploymentReworkRate != nil {
+			return fmt.Errorf("unknown-attribution DORA changed: %+v", dora)
+		}
+		responses[check.scope] = view
+		doraResponses[check.scope] = dora
 	}
 	var gaps int
 	if err := r.database.Pool.QueryRow(r.ctx, `SELECT count(*) FROM adoption_coverage_gaps WHERE reason='actor_class_unknown'`).Scan(&gaps); err != nil {
@@ -479,18 +721,34 @@ func (r *scaleAdoptionRun) unknownAttribution() error {
 	if err := r.check("07-unknown-attribution-gap-count", r.profile.Unknown, gaps); err != nil {
 		return err
 	}
-	encoded, _ := json.Marshal(map[string]any{"reason": "actor_class_unknown", "gaps": gaps, "asOf": asOf})
+	encoded, err := json.Marshal(map[string]any{"adoption": responses, "dora": doraResponses, "gaps": gaps, "asOf": asOf})
+	if err != nil {
+		return err
+	}
+	var document any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		return err
+	}
+	if err := scaleRejectPrivateJSON(document, "$"); err != nil {
+		return err
+	}
 	r.evidence.Dataset.UnknownEvidenceHash = fmt.Sprintf("%x", sha256.Sum256(encoded))
+	phase.OutputRows = 0
 	return nil
 }
 
-func (r *scaleAdoptionRun) readOnlyVerification() error {
+func (r *scaleAdoptionRun) readOnlyVerification(phase *scaletest.Phase) error {
 	before, err := scaleProjectionFingerprint(r.ctx, r.database)
 	if err != nil {
 		return err
 	}
 	asOf := r.asOf.Add(50 * time.Minute)
-	result, err := r.store.Backfill(r.ctx, BackfillRequest{From: r.asOf.Add(-35 * 24 * time.Hour), To: asOf,
+	from := r.asOf.Add(-35 * 24 * time.Hour)
+	attempts, err := scaleSourceAttempts(r.ctx, r.database, from, asOf)
+	if err != nil {
+		return err
+	}
+	result, err := r.store.Backfill(r.ctx, BackfillRequest{From: from, To: asOf,
 		Batch: 500, MaxBatches: 2500, Verify: true})
 	if err != nil {
 		return err
@@ -506,18 +764,12 @@ func (r *scaleAdoptionRun) readOnlyVerification() error {
 	if err != nil {
 		return err
 	}
+	phase.Batches = result.Batches
+	phase.MaxBatches = 2500
+	phase.OutputRows = 0
+	phase.DuplicateRows = 0
+	r.recordAttempts(phase, attempts, false)
 	return r.check("13-verify-is-read-only", before, after)
-}
-
-func scaleProjectionFingerprint(ctx context.Context, database *db.DB) (string, error) {
-	var facts, buckets, cursors, generation int64
-	if err := database.Pool.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM adoption_activity_facts),(SELECT count(*) FROM adoption_activity_buckets),
-		(SELECT count(*) FROM adoption_ingest_cursors),(SELECT fact_generation FROM adoption_refresh_state WHERE id=1)`).
-		Scan(&facts, &buckets, &cursors, &generation); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("facts=%d buckets=%d cursors=%d generation=%d", facts, buckets, cursors, generation), nil
 }
 
 func scaleVerificationDiagnostics(ctx context.Context, database *db.DB) (string, error) {
@@ -545,7 +797,7 @@ func scaleVerificationDiagnostics(ctx context.Context, database *db.DB) (string,
 	return fmt.Sprintf("incomplete rolling=%d feature=%d samples=%v", rollingIncomplete, featureIncomplete, samples), rows.Err()
 }
 
-func (r *scaleAdoptionRun) cleanRICECheckpoint() error {
+func (r *scaleAdoptionRun) cleanRICECheckpoint(phase *scaletest.Phase) error {
 	if err := resetScaleUnknown(r.ctx, r.database, r.profile.Unknown); err != nil {
 		return err
 	}
@@ -643,6 +895,8 @@ func (r *scaleAdoptionRun) cleanRICECheckpoint() error {
 		return err
 	}
 	r.evidence.Dataset.CleanRICEAsOf = checkpoint
+	phase.OutputRows = 6
+	phase.Bounds = fmt.Sprintf("%s;checkpoint=%s;coverageStart=%s;detailRetentionFloor=%v", phase.Bounds, checkpoint.Format(time.RFC3339), state.CoverageStart.Format(time.RFC3339), state.DetailRetentionFloor)
 	return nil
 }
 
@@ -677,28 +931,38 @@ func independentScaleReach(ctx context.Context, database *db.DB, scope, orgID, p
 	return value, err
 }
 
-func runBoundedScaleBackfill(ctx context.Context, store *Store, request BackfillRequest, capBatches int) (BackfillResult, error) {
-	combined := BackfillResult{}
+type scaleBoundedBackfillResult struct {
+	Result BackfillResult
+	First  BackfillResult
+	Calls  int
+}
+
+func runBoundedScaleBackfill(ctx context.Context, store *Store, request BackfillRequest, capBatches int) (scaleBoundedBackfillResult, error) {
+	bounded := scaleBoundedBackfillResult{}
 	request.MaxBatches = 7
-	for combined.Batches < capBatches {
+	for bounded.Result.Batches < capBatches {
 		result, err := store.Backfill(ctx, request)
 		if err != nil {
-			return combined, err
+			return bounded, err
 		}
-		combined.Batches += result.Batches
-		combined.Facts += result.Facts
-		combined.Mismatches += result.Mismatches
-		combined.Complete = result.Complete
+		bounded.Calls++
+		if bounded.Calls == 1 {
+			bounded.First = result
+		}
+		bounded.Result.Batches += result.Batches
+		bounded.Result.Facts += result.Facts
+		bounded.Result.Mismatches += result.Mismatches
+		bounded.Result.Complete = result.Complete
 		if result.Complete {
-			return combined, nil
+			return bounded, nil
 		}
 		if result.Batches == 0 {
-			return combined, fmt.Errorf("bounded backfill made no progress")
+			return bounded, fmt.Errorf("bounded backfill made no progress")
 		}
 		request.MaxBatches = 100
-		if remaining := capBatches - combined.Batches; request.MaxBatches > remaining {
+		if remaining := capBatches - bounded.Result.Batches; request.MaxBatches > remaining {
 			request.MaxBatches = remaining
 		}
 	}
-	return combined, fmt.Errorf("bounded backfill exceeded %d batches", capBatches)
+	return bounded, fmt.Errorf("bounded backfill exceeded %d batches", capBatches)
 }

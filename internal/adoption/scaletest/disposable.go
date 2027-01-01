@@ -180,16 +180,17 @@ func NewEvidence(config RunConfig, commit string, clean bool, asOf time.Time) Ev
 	for i := range negativeControls {
 		negativeControls[i].Count /= profile.Divisor
 	}
+	startedAt := time.Now().UTC()
 	return Evidence{SchemaVersion: "adoption-scale-evidence/v1",
-		Run:         Run{ID: config.RunID, Profile: config.Profile, AcceptanceEligible: config.Profile == "million-v1", Status: "INCOMPLETE", StartedAt: time.Now().UTC()},
+		Run:         Run{ID: config.RunID, Profile: config.Profile, AcceptanceEligible: config.Profile == "million-v1", Status: "INCOMPLETE", StartedAt: startedAt},
 		Source:      Source{Repository: "inari-server", CommitSHA: commit, CleanTree: clean, GoVersion: runtime.Version(), BaselineRelease: "4.4.0"},
 		Environment: Environment{OS: runtime.GOOS, Architecture: runtime.GOARCH, CPUs: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), GOMEMLIMITBytes: debug.SetMemoryLimit(-1)},
 		Dataset: Dataset{Profile: config.Profile, ShapeHash: shapeHash, ManifestHash: manifestHash, Seed: "4d335731", AsOf: asOf,
-			AuditFirstFacts: int64(profile.Total), NarrowFacts: int64(profile.Narrow), CuratedReads: CuratedReadSchedule(), LoginCurrent: 40000 / profile.Divisor,
-			LoginPrevious: 10000 / profile.Divisor, NegativeControls: negativeControls, DuplicateAttempts: int64(70000 / profile.Divisor),
+			AuditFirstFacts: int64(profile.Total), NarrowFacts: int64(profile.Narrow), CuratedReads: CuratedReadProfileSchedule(config.Profile), LoginCurrent: 40000 / profile.Divisor,
+			LoginPrevious: 10000 / profile.Divisor, NegativeControls: negativeControls, DuplicateAttempts: int64(profile.Duplicates + OutboxReplayCount(profile, asOf)),
 			LateFacts: int64(30000 / profile.Divisor), ArrivingFacts: int64(20000 / profile.Divisor), UnknownAttribution: int64(profile.Unknown),
 			Organizations: 100, Actors: 10000, Clusters: 200, Counts: map[string]int64{}},
-		Phases: []Phase{}, Checks: []Check{}, Latency: []Latency{}, Limitations: []string{
+		Phases: NewPhaseCatalog(startedAt), Checks: []Check{}, Latency: []Latency{}, Limitations: []string{
 			"offline synthetic dataset/environment only; no production capacity or linear-scaling claim",
 			"HTTP timing excludes network/TLS/Keycloak/OpenFGA/UI; integrated and live evidence NOT_RUN",
 			"DORA has no reviewed result source; live/production/HA/DR/RTO/backup/restore evidence NOT_RUN",

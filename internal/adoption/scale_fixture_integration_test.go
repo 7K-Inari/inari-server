@@ -42,6 +42,12 @@ func scaleOrgIndex(value string) int {
 	return index
 }
 
+func scaleCurrentStateCounts(ctx context.Context, database *db.DB, phase *scaletest.Phase) error {
+	return database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM organizations)+(SELECT count(*) FROM tenant_git_repos)+(SELECT count(*) FROM approval_config)+
+		(SELECT count(*) FROM cluster_sets)+(SELECT count(*) FROM clusters)+(SELECT count(*) FROM agent_sessions)`).Scan(&phase.OutputRows)
+}
+
 func seedScaleCurrentState(ctx context.Context, database *db.DB, asOf time.Time) error {
 	statements := []struct {
 		sql  string
@@ -159,12 +165,57 @@ func seedScaleSources(ctx context.Context, database *db.DB, profile scaletest.Pr
 	return total, nil
 }
 
-func seedScaleArchiveDuplicates(ctx context.Context, database *db.DB, count int) error {
-	_, err := database.Pool.Exec(ctx, `INSERT INTO audit_archive
+type scaleSourceAttempt struct {
+	InputRows     int64
+	DuplicateRows int64
+}
+
+func scaleSourceAttempts(ctx context.Context, database *db.DB, from, to time.Time) (map[string]scaleSourceAttempt, error) {
+	attempts := map[string]scaleSourceAttempt{}
+	for _, source := range []string{"audit_hot", "audit_archive", "outbox"} {
+		table := "audit_events"
+		timeColumn := "created_at"
+		factKeys := "'audit:'||s.id||':user','audit:'||s.id||':managed'"
+		if source == "audit_archive" {
+			table = "audit_archive"
+		}
+		if source == "outbox" {
+			table = "outbox"
+			timeColumn = "occurred_at"
+			factKeys = "'outbox:'||s.id||':managed'"
+		}
+		query := `SELECT count(DISTINCT s.` + timeColumn + `||':'||s.id),count(f.fact_key) FROM ` + table + ` s
+			LEFT JOIN adoption_activity_facts f ON f.fact_key IN (` + factKeys + `)
+			WHERE s.` + timeColumn + `>=$1 AND s.` + timeColumn + `<$2`
+		var attempt scaleSourceAttempt
+		if err := database.Pool.QueryRow(ctx, query, from, to).Scan(&attempt.InputRows, &attempt.DuplicateRows); err != nil {
+			return nil, fmt.Errorf("count %s attempts: %w", source, err)
+		}
+		attempts[source] = attempt
+	}
+	return attempts, nil
+}
+
+func scaleArchiveDuplicatePairs(ctx context.Context, database *db.DB, from, to time.Time) (int64, error) {
+	var count int64
+	err := database.Pool.QueryRow(ctx, `SELECT count(*) FROM audit_archive a JOIN audit_events h ON h.id=a.id
+		WHERE a.created_at>=$1 AND a.created_at<$2`, from, to).Scan(&count)
+	return count, err
+}
+
+func seedScaleArchiveDuplicates(ctx context.Context, database *db.DB, count int) (int64, error) {
+	tag, err := database.Pool.Exec(ctx, `INSERT INTO audit_archive
 		(id,org_id,actor,actor_class,impersonator,action,object_type,object_id,payload,created_at)
 		SELECT id,org_id,actor,actor_class,impersonator,action,object_type,object_id,payload,created_at
 		FROM audit_events WHERE id IN (SELECT id FROM audit_events ORDER BY id LIMIT $1)`, count)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	inserted := tag.RowsAffected()
+	if inserted != int64(count) {
+		return inserted, fmt.Errorf("archive duplicate rows = %d, want %d", inserted, count)
+	}
+	return inserted, nil
 }
 
 func seedScaleNegativeAudit(ctx context.Context, database *db.DB, profile scaletest.Profile, asOf time.Time) error {

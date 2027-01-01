@@ -29,6 +29,22 @@ func CuratedReadSchedule() []ReadAllocation {
 	}
 }
 
+// CuratedReadProfileSchedule returns the actual operation and actor counts for
+// one supported profile rather than labelling smoke with million-v1 totals.
+func CuratedReadProfileSchedule(profile string) []ReadAllocation {
+	divisor := 1
+	if profile == "smoke-v1" {
+		divisor = 100
+	}
+	reads := CuratedReadSchedule()
+	for index := range reads {
+		reads[index].Current /= divisor
+		reads[index].Previous /= divisor
+		reads[index].DistinctActors /= divisor
+	}
+	return reads
+}
+
 // CuratedReadsPerActor returns the read count at each deterministic actor
 // position. It exposes counts only, never synthetic subject names.
 func CuratedReadsPerActor() []int {

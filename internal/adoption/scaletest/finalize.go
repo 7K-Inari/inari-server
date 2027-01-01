@@ -2,49 +2,62 @@ package scaletest
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
+const (
+	cleanupSchemaVersion = "adoption-scale-cleanup/v1"
+	statsSchemaVersion   = "adoption-scale-docker-stats/v1"
+)
+
 type RunnerCleanup struct {
-	Status          string `json:"status"`
-	DurationMS      int64  `json:"durationMs"`
-	Residual        int    `json:"residual"`
-	OOMKilled       bool   `json:"oomKilled"`
-	Restarts        int    `json:"restarts"`
-	DockerVersion   string `json:"dockerVersion"`
-	PostgresImage   string `json:"postgresImage"`
-	PostgresDigest  string `json:"postgresDigest"`
-	PostgresCPUs    string `json:"postgresCpus"`
-	PostgresMemory  int64  `json:"postgresMemoryBytes"`
-	Kernel          string `json:"kernel"`
-	Storage         string `json:"storage"`
-	HostMemoryBytes int64  `json:"hostMemoryBytes"`
+	SchemaVersion             string `json:"schemaVersion"`
+	RunID                     string `json:"runId"`
+	Profile                   string `json:"profile"`
+	Status                    string `json:"status"`
+	DurationMS                int64  `json:"durationMs"`
+	Residual                  int    `json:"residual"`
+	OOMKilled                 bool   `json:"oomKilled"`
+	Restarts                  int    `json:"restarts"`
+	DockerVersion             string `json:"dockerVersion"`
+	PostgresImage             string `json:"postgresImage"`
+	PostgresDigest            string `json:"postgresDigest"`
+	PostgresCPUs              string `json:"postgresCpus"`
+	PostgresMemory            int64  `json:"postgresMemoryBytes"`
+	Kernel                    string `json:"kernel"`
+	Storage                   string `json:"storage"`
+	HostMemoryBytes           int64  `json:"hostMemoryBytes"`
+	ConcurrentScaleContainers int    `json:"concurrentScaleContainers"`
 }
 
-// FinalizeEvidence adds runner-owned measurements and applies resource and
-// cleanup budgets only after the disposable container has been handled.
+// FinalizeEvidence binds runner-owned measurements to the current run, applies
+// resource and cleanup budgets, and writes a complete verified artifact index.
 func FinalizeEvidence(evidencePath, cleanupPath, statsPath string) error {
+	if filepath.Base(evidencePath) != "run.json" || filepath.Base(cleanupPath) != "cleanup.json" || filepath.Base(statsPath) != "docker-stats.jsonl" {
+		return fmt.Errorf("scaletest: unexpected finalization artifact names")
+	}
 	evidence, err := ReadEvidence(evidencePath)
 	if err != nil {
 		return err
 	}
-	encoded, err := os.ReadFile(cleanupPath)
+	cleanup, err := readRunnerCleanup(cleanupPath)
 	if err != nil {
 		return err
 	}
-	var cleanup RunnerCleanup
-	if err := json.Unmarshal(encoded, &cleanup); err != nil {
-		return err
+	if cleanup.RunID != evidence.Run.ID || cleanup.Profile != evidence.Run.Profile {
+		return fmt.Errorf("scaletest: cleanup run/profile %s/%s does not match evidence %s/%s", cleanup.RunID, cleanup.Profile, evidence.Run.ID, evidence.Run.Profile)
 	}
-	peak, samples, err := dockerStatsPeak(statsPath)
+	peak, samples, err := dockerStatsPeak(statsPath, evidence.Run.ID, evidence.Run.Profile)
 	if err != nil {
 		return err
 	}
@@ -56,6 +69,10 @@ func FinalizeEvidence(evidencePath, cleanupPath, statsPath string) error {
 	evidence.Environment.Kernel = cleanup.Kernel
 	evidence.Environment.Storage = cleanup.Storage
 	evidence.Environment.MemoryBytes = cleanup.HostMemoryBytes
+	evidence.Environment.WorkloadIsolation = "no other running adoption-scale containers at preflight"
+	if cleanup.ConcurrentScaleContainers > 0 {
+		evidence.Environment.WorkloadIsolation = fmt.Sprintf("%d pre-existing running adoption-scale containers; concurrent workload, smoke mechanics only", cleanup.ConcurrentScaleContainers)
+	}
 	evidence.Resources.PostgresSampledPeak = peak
 	evidence.Resources.PostgresMemoryLimit = cleanup.PostgresMemory
 	evidence.Resources.PostgresOOMKilled = cleanup.OOMKilled
@@ -70,7 +87,7 @@ func FinalizeEvidence(evidencePath, cleanupPath, statsPath string) error {
 		failures = append(failures, "test phase "+evidence.Run.FailedPhase)
 	}
 	for _, phase := range evidence.Phases {
-		if phase.Status != "PASS" {
+		if phase.ID != FinalizationPhaseID && phase.Status != "PASS" {
 			failures = append(failures, "phase "+phase.ID+"="+phase.Status)
 		}
 	}
@@ -102,13 +119,28 @@ func FinalizeEvidence(evidencePath, cleanupPath, statsPath string) error {
 	budget("cleanup-rice-immutable", evidence.Cleanup.RICEHashBefore != "" && evidence.Cleanup.RICEHashBefore == evidence.Cleanup.RICEHashAfter, "identical hashes", evidence.Cleanup.RICEHashBefore+" / "+evidence.Cleanup.RICEHashAfter)
 	if evidence.Run.Profile == "million-v1" {
 		budget("source-clean-committed-head", evidence.Source.CleanTree && evidence.Source.CommitSHA != "", "clean committed source", fmt.Sprintf("clean=%t commit=%s", evidence.Source.CleanTree, evidence.Source.CommitSHA))
+		budget("environment-no-concurrent-scale-workload", cleanup.ConcurrentScaleContainers == 0, "zero other running scale containers", cleanup.ConcurrentScaleContainers)
 	}
-	for _, path := range []string{cleanupPath, statsPath} {
-		artifact, err := FileArtifact(path)
-		if err == nil {
-			evidence.Artifacts = append(evidence.Artifacts, artifact)
-		}
+
+	directory := filepath.Dir(evidencePath)
+	if err := writeStorageCheckpoints(directory, evidence.Resources.StorageCheckpoints); err != nil {
+		return failFinalization(evidencePath, &evidence, err)
 	}
+	artifacts, err := hashSupportingArtifacts(directory)
+	if err != nil {
+		return failFinalization(evidencePath, &evidence, err)
+	}
+	evidence.Artifacts = artifacts
+
+	finished := time.Now().UTC()
+	finalStatus := "PASS"
+	if cleanup.Status != "PASS" || cleanup.Residual != 0 || cleanup.DurationMS > 60000 {
+		finalStatus = "FAIL"
+		failures = append(failures, "evidence finalization/teardown")
+	}
+	PutPhase(&evidence, Phase{ID: FinalizationPhaseID, Status: finalStatus, StartedAt: finished.Add(-time.Duration(cleanup.DurationMS) * time.Millisecond),
+		FinishedAt: finished, DurationMS: cleanup.DurationMS, Bounds: "runId=" + evidence.Run.ID + ";profile=" + evidence.Run.Profile + ";artifact-schema=v1",
+		MetricsRecorded: true, InputRows: int64(len(requiredSupportingArtifacts)), OutputRows: int64(len(requiredSupportingArtifacts) + 2)})
 	if len(failures) > 0 {
 		evidence.Run.Status = "FAIL"
 		if evidence.Run.FailedPhase == "" {
@@ -118,28 +150,93 @@ func FinalizeEvidence(evidencePath, cleanupPath, statsPath string) error {
 		evidence.Run.Status = "PASS"
 		evidence.Run.FailedPhase = ""
 	}
-	evidence.Run.FinishedAt = time.Now().UTC()
-	return WriteEvidence(evidencePath, evidence)
+	evidence.Run.FinishedAt = finished
+	if err := WriteEvidence(evidencePath, evidence); err != nil {
+		return err
+	}
+	if err := WriteAndValidateArtifactIndex(directory); err != nil {
+		return failFinalization(evidencePath, &evidence, err)
+	}
+	return nil
 }
 
-func dockerStatsPeak(path string) (int64, int, error) {
+func failFinalization(path string, evidence *Evidence, cause error) error {
+	evidence.Run.Status = "FAIL"
+	evidence.Run.FailedPhase = FinalizationPhaseID
+	evidence.Run.FinishedAt = time.Now().UTC()
+	PutPhase(evidence, Phase{ID: FinalizationPhaseID, Status: "FAIL", StartedAt: evidence.Run.FinishedAt, FinishedAt: evidence.Run.FinishedAt,
+		Bounds: "runId=" + evidence.Run.ID + ";profile=" + evidence.Run.Profile, MetricsRecorded: true, ErrorCode: "artifact_finalization_failed"})
+	if err := WriteEvidence(path, *evidence); err != nil {
+		return fmt.Errorf("%w; additionally failed to write failure evidence: %v", cause, err)
+	}
+	return cause
+}
+
+func readRunnerCleanup(path string) (RunnerCleanup, error) {
+	encoded, err := os.ReadFile(path)
+	if err != nil {
+		return RunnerCleanup{}, err
+	}
+	var cleanup RunnerCleanup
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cleanup); err != nil {
+		return RunnerCleanup{}, err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return RunnerCleanup{}, fmt.Errorf("scaletest: trailing cleanup JSON content")
+	}
+	if cleanup.SchemaVersion != cleanupSchemaVersion || cleanup.RunID == "" || cleanup.Profile == "" {
+		return RunnerCleanup{}, fmt.Errorf("scaletest: invalid cleanup schema or run binding")
+	}
+	return cleanup, nil
+}
+
+type statsHeader struct {
+	SchemaVersion string `json:"schemaVersion"`
+	RunID         string `json:"runId"`
+	Profile       string `json:"profile"`
+}
+
+func dockerStatsPeak(path, runID, profile string) (peak int64, samples int, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return 0, 0, err
 	}
-	defer file.Close()
-	var peak int64
-	samples := 0
+	defer func() {
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	scanner := bufio.NewScanner(file)
+	if !scanner.Scan() {
+		if err := scanner.Err(); err != nil {
+			return 0, 0, err
+		}
+		return 0, 0, fmt.Errorf("scaletest: docker stats header is missing")
+	}
+	var header statsHeader
+	if err := json.Unmarshal(scanner.Bytes(), &header); err != nil {
+		return 0, 0, fmt.Errorf("scaletest: decode docker stats header: %w", err)
+	}
+	if header.SchemaVersion != statsSchemaVersion || header.RunID != runID || header.Profile != profile {
+		return 0, 0, fmt.Errorf("scaletest: docker stats run/profile binding mismatch")
+	}
 	for scanner.Scan() {
-		var row map[string]string
-		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
+		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
 			continue
 		}
-		usage := strings.TrimSpace(strings.Split(row["MemUsage"], "/")[0])
-		value, err := parseDockerBytes(usage)
+		var row map[string]string
+		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
+			return 0, 0, fmt.Errorf("scaletest: decode docker stats sample %d: %w", samples+1, err)
+		}
+		usage, present := row["MemUsage"]
+		if !present {
+			return 0, 0, fmt.Errorf("scaletest: docker stats sample %d lacks MemUsage", samples+1)
+		}
+		value, err := parseDockerBytes(strings.TrimSpace(strings.Split(usage, "/")[0]))
 		if err != nil {
-			continue
+			return 0, 0, fmt.Errorf("scaletest: docker stats sample %d: %w", samples+1, err)
 		}
 		samples++
 		if value > peak {
@@ -163,16 +260,144 @@ func parseDockerBytes(value string) (int64, error) {
 	return 0, fmt.Errorf("unknown Docker memory value %q", value)
 }
 
-func FileArtifact(path string) (Artifact, error) {
+var requiredSupportingArtifacts = []string{
+	"adoption.log",
+	"cleanup.json",
+	"docker-stats.jsonl",
+	"postgres-inspect.json",
+	"postgres.log",
+	"rice.log",
+	"storage-checkpoints.json",
+}
+
+func hashSupportingArtifacts(directory string) ([]Artifact, error) {
+	artifacts := make([]Artifact, 0, len(requiredSupportingArtifacts))
+	for _, name := range requiredSupportingArtifacts {
+		artifact, err := FileArtifact(filepath.Join(directory, name))
+		if err != nil {
+			return nil, fmt.Errorf("scaletest: hash required artifact %s: %w", name, err)
+		}
+		artifacts = append(artifacts, artifact)
+	}
+	return artifacts, nil
+}
+
+func writeStorageCheckpoints(directory string, checkpoints []StorageCheckpoint) error {
+	encoded, err := json.MarshalIndent(checkpoints, "", "  ")
+	if err != nil {
+		return fmt.Errorf("scaletest: encode storage checkpoints: %w", err)
+	}
+	return writeFileAtomic(filepath.Join(directory, "storage-checkpoints.json"), append(encoded, '\n'), 0o600)
+}
+
+// WriteAndValidateArtifactIndex writes SHA256SUMS for run.json and every
+// required supporting artifact, then independently recomputes every entry.
+func WriteAndValidateArtifactIndex(directory string) error {
+	names := append([]string{"run.json"}, requiredSupportingArtifacts...)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		artifact, err := FileArtifact(filepath.Join(directory, name))
+		if err != nil {
+			return fmt.Errorf("scaletest: hash artifact index %s: %w", name, err)
+		}
+		lines = append(lines, artifact.SHA256+"  "+name)
+	}
+	encoded := []byte(strings.Join(lines, "\n") + "\n")
+	if err := writeFileAtomic(filepath.Join(directory, "SHA256SUMS"), encoded, 0o600); err != nil {
+		return err
+	}
+	return ValidateArtifactIndex(directory)
+}
+
+// ValidateArtifactIndex fails closed for missing, additional, malformed, or
+// mismatched entries in the required run.json/supporting-artifact catalog.
+func ValidateArtifactIndex(directory string) error {
+	encoded, err := os.ReadFile(filepath.Join(directory, "SHA256SUMS"))
+	if err != nil {
+		return err
+	}
+	expected := append([]string{"run.json"}, requiredSupportingArtifacts...)
+	sort.Strings(expected)
+	entries := map[string]string{}
+	for _, line := range strings.Split(string(encoded), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 || len(fields[0]) != 64 || filepath.Base(fields[1]) != fields[1] {
+			return fmt.Errorf("scaletest: malformed SHA256SUMS entry %q", line)
+		}
+		if _, duplicate := entries[fields[1]]; duplicate {
+			return fmt.Errorf("scaletest: duplicate SHA256SUMS entry %s", fields[1])
+		}
+		entries[fields[1]] = fields[0]
+	}
+	if len(entries) != len(expected) {
+		return fmt.Errorf("scaletest: SHA256SUMS has %d entries, want %d", len(entries), len(expected))
+	}
+	for _, name := range expected {
+		want, present := entries[name]
+		if !present {
+			return fmt.Errorf("scaletest: SHA256SUMS lacks %s", name)
+		}
+		artifact, err := FileArtifact(filepath.Join(directory, name))
+		if err != nil {
+			return err
+		}
+		if artifact.SHA256 != want {
+			return fmt.Errorf("scaletest: SHA256SUMS mismatch for %s", name)
+		}
+	}
+	return nil
+}
+
+func writeFileAtomic(path string, encoded []byte, mode os.FileMode) error {
+	directory := filepath.Dir(path)
+	temporary, err := os.CreateTemp(directory, ".artifact-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer func() { _ = os.Remove(temporaryPath) }()
+	if err := temporary.Chmod(mode); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := temporary.Write(encoded); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporaryPath, path)
+}
+
+func FileArtifact(path string) (artifact Artifact, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Artifact{}, err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	hash := sha256.New()
 	size, err := io.Copy(hash, file)
 	if err != nil {
 		return Artifact{}, err
 	}
-	return Artifact{Path: filepath.Base(path), MediaType: "application/json", Bytes: size, SHA256: fmt.Sprintf("%x", hash.Sum(nil))}, nil
+	mediaType := "application/json"
+	switch filepath.Ext(path) {
+	case ".jsonl":
+		mediaType = "application/x-ndjson"
+	case ".log":
+		mediaType = "text/plain"
+	}
+	return Artifact{Path: filepath.Base(path), MediaType: mediaType, Bytes: size, SHA256: fmt.Sprintf("%x", hash.Sum(nil))}, nil
 }

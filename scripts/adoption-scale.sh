@@ -3,6 +3,12 @@
 # never removes containers other than the exact ID created below.
 set -euo pipefail
 
+# One whole-run watchdog: allow 179 minutes for work and reserve one final
+# minute for trapped cleanup, for a hard 180-minute setup-through-teardown cap.
+if [[ "${ADOPTION_SCALE_WATCHDOG_ACTIVE:-0}" != "1" ]]; then
+  exec timeout --signal=TERM --kill-after=60s 179m env ADOPTION_SCALE_WATCHDOG_ACTIVE=1 bash "$0" "$@"
+fi
+
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 PROFILE=${ADOPTION_SCALE_PROFILE:-million-v1}
@@ -21,6 +27,14 @@ if [[ -z "$(git status --porcelain=v1)" ]]; then
   CLEAN=true
 fi
 OUTPUT_DIR=${ADOPTION_SCALE_OUTPUT_DIR:-$ROOT/artifacts/adoption-scale/$RUN_ID}
+if [[ -e "$OUTPUT_DIR" && ! -d "$OUTPUT_DIR" ]]; then
+  echo "ADOPTION_SCALE_OUTPUT_DIR exists and is not a directory; refusing to reuse it" >&2
+  exit 2
+fi
+if [[ -d "$OUTPUT_DIR" ]] && find "$OUTPUT_DIR" -mindepth 1 -print -quit | grep -q .; then
+  echo "ADOPTION_SCALE_OUTPUT_DIR must be new or empty; stale/mixed evidence is refused" >&2
+  exit 2
+fi
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR=$(realpath "$OUTPUT_DIR")
 POSTGRES_IMAGE=${ADOPTION_SCALE_POSTGRES_IMAGE:-postgres:16-alpine}
@@ -38,6 +52,7 @@ TOKEN=$(echo "$RUN_ID" | tr 'A-Z' 'a-z' | tr '-' '_')
 DATABASE="inari_adoption_scale_$TOKEN"
 CONTAINER="inari-adoption-scale-$RUN_ID"
 LABEL="org.inari.adoption-scale-run=$RUN_ID"
+CONCURRENT_SCALE_CONTAINERS=$(docker ps -q --filter 'label=org.inari.adoption-scale-run' | wc -l | tr -d ' ')
 STATS_PID=""
 CONTAINER_ID=""
 TEST_STATUS=1
@@ -73,7 +88,7 @@ cleanup() {
     cleanup_status=FAIL
   fi
   cat > "$OUTPUT_DIR/cleanup.json" <<JSON
-{"status":"$cleanup_status","durationMs":$duration,"residual":$residual,"oomKilled":${oom:-false},"restarts":${restarts:-0},"dockerVersion":"$DOCKER_VERSION","postgresImage":"$POSTGRES_IMAGE","postgresDigest":"$POSTGRES_DIGEST","postgresCpus":"$POSTGRES_CPUS","postgresMemoryBytes":$(docker_memory_bytes "$POSTGRES_MEMORY"),"kernel":"$KERNEL","storage":"$STORAGE","hostMemoryBytes":$HOST_MEMORY}
+ {"schemaVersion":"adoption-scale-cleanup/v1","runId":"$RUN_ID","profile":"$PROFILE","status":"$cleanup_status","durationMs":$duration,"residual":$residual,"oomKilled":${oom:-false},"restarts":${restarts:-0},"dockerVersion":"$DOCKER_VERSION","postgresImage":"$POSTGRES_IMAGE","postgresDigest":"$POSTGRES_DIGEST","postgresCpus":"$POSTGRES_CPUS","postgresMemoryBytes":$(docker_memory_bytes "$POSTGRES_MEMORY"),"kernel":"$KERNEL","storage":"$STORAGE","hostMemoryBytes":$HOST_MEMORY,"concurrentScaleContainers":$CONCURRENT_SCALE_CONTAINERS}
 JSON
   if [[ -f "$OUTPUT_DIR/run.json" && -f "$OUTPUT_DIR/docker-stats.jsonl" ]]; then
     go run ./internal/adoption/scaletest/cmd/finalize -evidence "$OUTPUT_DIR/run.json" -cleanup "$OUTPUT_DIR/cleanup.json" -stats "$OUTPUT_DIR/docker-stats.jsonl" > "$OUTPUT_DIR/finalizer.log" 2>&1
@@ -97,6 +112,10 @@ docker_memory_bytes() {
 trap 'cleanup $?' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+printf '{"schemaVersion":"adoption-scale-docker-stats/v1","runId":"%s","profile":"%s"}\n' "$RUN_ID" "$PROFILE" > "$OUTPUT_DIR/docker-stats.jsonl"
+: > "$OUTPUT_DIR/adoption.log"
+printf 'NOT_RUN: adoption phase did not complete successfully\n' > "$OUTPUT_DIR/rice.log"
 
 docker run -d --name "$CONTAINER" --label "$LABEL" --cpus "$POSTGRES_CPUS" --memory "$POSTGRES_MEMORY" \
   -e POSTGRES_USER=inari -e POSTGRES_PASSWORD=scale -e POSTGRES_DB="$DATABASE" \

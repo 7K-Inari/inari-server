@@ -52,15 +52,53 @@ var ignoredAuditActions = map[string]bool{
 	"rollout.stage_advanced": true, "scaffold.git.fallback": true, "tenant.deleted": true,
 }
 
-var classifiedDynamicAuditExpressions = map[string]bool{
-	`"approval." + state`: true, `"rice." + revision.ChangeKind`: true, `"rollout." + to`: true,
-	"action": true, "ev.Action": true, "event": true, "event.Action": true, "eventType": true,
-	"types.EventApprovalConfigUpdated": true, "types.EventSecretStoreCreated": true,
-	"types.EventSecretStoreDeleted": true, "types.EventSecretStoreUpdated": true,
+var classifiedDynamicAuditCallSites = map[string]bool{
+	"internal/addons/service.go:action":                                   true,
+	`internal/approvals/approvals.go:"approval." + state`:                 true,
+	"internal/approvals/config.go:types.EventApprovalConfigUpdated":       true,
+	"internal/audit/ingest.go:event.Action":                               true,
+	"internal/auditapi/http.go:ev.Action":                                 true,
+	"internal/clusterregistry/clusterregistry.go:event":                   true,
+	`internal/fleetmanager/rollout.go:"rollout." + to`:                    true,
+	"internal/gitrepos/service.go:action":                                 true,
+	"internal/iam/cluster_access.go:action":                               true,
+	"internal/iam/defaults.go:action":                                     true,
+	"internal/iam/lifecycle.go:action":                                    true,
+	"internal/iam/service.go:eventType":                                   true,
+	"internal/policyservice/policyservice.go:action":                      true,
+	"internal/resourcetargets/service.go:action":                          true,
+	`internal/rice/store.go:"rice." + revision.ChangeKind`:                true,
+	"internal/scaffold/service.go:event":                                  true,
+	"internal/secretstores/secretstores.go:types.EventSecretStoreCreated": true,
+	"internal/secretstores/secretstores.go:types.EventSecretStoreDeleted": true,
+	"internal/secretstores/secretstores.go:types.EventSecretStoreUpdated": true,
+	"internal/tenancy/deletion.go:action":                                 true,
+	"internal/tenantzonefactory/service.go:event":                         true,
+	"internal/usergit/usergit.go:action":                                  true,
+	"internal/verification/policy_service.go:action":                      true,
 }
 
 func TestAuditCallSiteInventoryIsClassified(t *testing.T) {
 	literals, dynamic := auditActionInventory(t)
+	unknown := unclassifiedAuditCallSites(literals, dynamic)
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		t.Fatalf("unclassified audit call-site actions:\n%s", strings.Join(unknown, "\n"))
+	}
+}
+
+func TestDynamicAuditParityDoesNotLeakAcrossCallSites(t *testing.T) {
+	unknown := unclassifiedAuditCallSites(nil, map[string]bool{"internal/newmodule/service.go:action": true})
+	if len(unknown) != 1 || unknown[0] != "dynamic:internal/newmodule/service.go:action" {
+		t.Fatalf("new dynamic writer inherited another call site's classification: %v", unknown)
+	}
+	known := unclassifiedAuditCallSites(nil, map[string]bool{"internal/addons/service.go:action": true})
+	if len(known) != 0 {
+		t.Fatalf("registered dynamic call site was rejected: %v", known)
+	}
+}
+
+func unclassifiedAuditCallSites(literals, dynamic map[string]bool) []string {
 	managed := map[string]bool{"cluster.registered": true, "platform-resource.provisioned": true, "rollout.completed": true}
 	var unknown []string
 	for action := range literals {
@@ -69,15 +107,12 @@ func TestAuditCallSiteInventoryIsClassified(t *testing.T) {
 			unknown = append(unknown, action)
 		}
 	}
-	for expression := range dynamic {
-		if !classifiedDynamicAuditExpressions[expression] {
-			unknown = append(unknown, "dynamic:"+expression)
+	for callSite := range dynamic {
+		if !classifiedDynamicAuditCallSites[callSite] {
+			unknown = append(unknown, "dynamic:"+callSite)
 		}
 	}
-	if len(unknown) > 0 {
-		sort.Strings(unknown)
-		t.Fatalf("unclassified audit call-site actions:\n%s", strings.Join(unknown, "\n"))
-	}
+	return unknown
 }
 
 func auditActionInventory(t *testing.T) (map[string]bool, map[string]bool) {
@@ -118,7 +153,12 @@ func auditActionInventory(t *testing.T) (map[string]bool, map[string]bool) {
 				} else {
 					var expression bytes.Buffer
 					_ = format.Node(&expression, fset, field.Value)
-					dynamic[expression.String()] = true
+					relative, relErr := filepath.Rel(root, path)
+					if relErr != nil {
+						t.Errorf("resolve audit call-site path: %v", relErr)
+						return false
+					}
+					dynamic[filepath.ToSlash(relative)+":"+expression.String()] = true
 				}
 			}
 			return true

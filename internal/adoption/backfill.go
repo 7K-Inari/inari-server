@@ -33,6 +33,7 @@ type BackfillResult struct {
 
 	expectedFacts map[string]struct{}
 	expectedGaps  map[string]struct{}
+	detailFloor   *time.Time
 }
 
 func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (BackfillResult, error) {
@@ -44,6 +45,9 @@ func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (Backfill
 	if request.Verify {
 		result.expectedFacts = map[string]struct{}{}
 		result.expectedGaps = map[string]struct{}{}
+		if err := s.database.Pool.QueryRow(ctx, `SELECT detail_retention_floor FROM adoption_refresh_state WHERE id=1`).Scan(&result.detailFloor); err != nil {
+			return result, fmt.Errorf("adoption: read verification detail floor: %w", err)
+		}
 	}
 	complete := true
 	for _, source := range []string{"audit_hot", "audit_archive"} {
@@ -88,6 +92,10 @@ func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (Backfill
 		}
 	}
 	return result, nil
+}
+
+func verificationIncludesTime(result *BackfillResult, value time.Time) bool {
+	return result.detailFloor == nil || !value.Before(*result.detailFloor)
 }
 
 func normalizeBackfillRequest(request BackfillRequest) (BackfillRequest, error) {
@@ -162,6 +170,9 @@ func (s *Store) backfillAuditSource(ctx context.Context, request BackfillRequest
 		err = s.database.WithTx(ctx, func(tx pgx.Tx) error {
 			for _, row := range batch {
 				classification := ClassifyAuditEvent(row.event)
+				if request.Verify && !verificationIncludesTime(result, row.event.CreatedAt) {
+					continue
+				}
 				if classification.QuarantineReason != "" {
 					gapKey := "audit:" + row.event.ID + ":actor-class"
 					if request.Verify {
@@ -368,6 +379,9 @@ func (s *Store) backfillOutbox(ctx context.Context, request BackfillRequest, res
 					return err
 				}
 				if !ok {
+					continue
+				}
+				if request.Verify && !verificationIncludesTime(result, fact.OccurredAt) {
 					continue
 				}
 				if request.Verify {

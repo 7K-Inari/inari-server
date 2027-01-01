@@ -11,7 +11,8 @@ import (
 func (s *Store) verifyProjection(ctx context.Context, request BackfillRequest, result *BackfillResult) error {
 	rows, err := s.database.Pool.Query(ctx, `SELECT fact_key FROM adoption_activity_facts
 		WHERE occurred_at>=$1 AND occurred_at<$2 AND ($3='' OR org_id=$3)
-		  AND source IN ('audit_hot','audit_archive','outbox') ORDER BY fact_key`, request.From, request.To, request.OrgID)
+		  AND ($4::timestamptz IS NULL OR occurred_at>=$4::timestamptz)
+		  AND source IN ('audit_hot','audit_archive','outbox') ORDER BY fact_key`, request.From, request.To, request.OrgID, result.detailFloor)
 	if err != nil {
 		return fmt.Errorf("adoption: verify unexpected facts: %w", err)
 	}
@@ -30,7 +31,8 @@ func (s *Store) verifyProjection(ctx context.Context, request BackfillRequest, r
 		return err
 	}
 	gapRows, err := s.database.Pool.Query(ctx, `SELECT gap_key FROM adoption_coverage_gaps
-		WHERE occurred_at>=$1 AND occurred_at<$2 AND ($3='' OR org_id=$3) AND gap_key LIKE 'audit:%'`, request.From, request.To, request.OrgID)
+		WHERE occurred_at>=$1 AND occurred_at<$2 AND ($3='' OR org_id=$3) AND gap_key LIKE 'audit:%'
+		  AND ($4::timestamptz IS NULL OR occurred_at>=$4::timestamptz)`, request.From, request.To, request.OrgID, result.detailFloor)
 	if err != nil {
 		return err
 	}
@@ -87,6 +89,8 @@ func (s *Store) verifyRollingAggregates(ctx context.Context, request BackfillReq
 	var stored []storedRow
 	seen := map[aggregateKey]bool{}
 	timelines := map[time.Time]bool{}
+	currentCheckpoints := map[time.Time]bool{}
+	representedOrganizations := map[time.Time]map[string]bool{}
 	for rows.Next() {
 		var row storedRow
 		if err := rows.Scan(&row.scope, &row.orgID, &row.window, &row.asOf, &row.values[0], &row.values[1], &row.values[2], &row.values[3], &row.complete, &row.coverageStart); err != nil {
@@ -96,6 +100,12 @@ func (s *Store) verifyRollingAggregates(ctx context.Context, request BackfillReq
 		stored = append(stored, row)
 		seen[aggregateKey{row.scope, row.orgID, row.window, row.asOf}] = true
 		timelines[row.asOf] = true
+		if row.scope == ScopeOrganization {
+			if representedOrganizations[row.asOf] == nil {
+				representedOrganizations[row.asOf] = map[string]bool{}
+			}
+			representedOrganizations[row.asOf][row.orgID] = true
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -113,6 +123,7 @@ func (s *Store) verifyRollingAggregates(ctx context.Context, request BackfillReq
 		}
 		if !asOf.Before(request.From) && !asOf.After(request.To) {
 			timelines[asOf] = true
+			currentCheckpoints[asOf] = true
 		}
 	}
 	checkpoints.Close()
@@ -122,12 +133,34 @@ func (s *Store) verifyRollingAggregates(ctx context.Context, request BackfillReq
 	for _, row := range stored {
 		duration, _ := row.window.Duration()
 		start := row.asOf.Add(-duration)
-		expected, err := expectedAggregate(ctx, s.database.Pool, row.scope, row.orgID, start, row.asOf)
-		if err != nil {
-			return err
+		numericVerifiable := detailFloor == nil || !start.Before(*detailFloor)
+		mismatch := false
+		var expected [4]int64
+		if numericVerifiable {
+			expected, err = expectedAggregate(ctx, s.database.Pool, row.scope, row.orgID, start, row.asOf)
+			if err != nil {
+				return err
+			}
+		}
+		if row.scope == ScopeInstance {
+			activeOrganizations, err := expectedInstanceActiveOrganizations(ctx, s.database.Pool, row.window, row.asOf)
+			if err != nil {
+				return err
+			}
+			if numericVerifiable {
+				expected[2] = activeOrganizations
+			} else if row.values[2] != activeOrganizations {
+				mismatch = true
+			}
+		}
+		if numericVerifiable && expected != row.values {
+			mismatch = true
 		}
 		complete := snapshotDataComplete(coverageStart, detailFloor, start)
-		if expected != row.values || complete != row.complete || !sameOptionalTime(coverageStart, row.coverageStart) {
+		if complete != row.complete || !sameOptionalTime(coverageStart, row.coverageStart) {
+			mismatch = true
+		}
+		if mismatch {
 			result.Mismatches++
 		}
 	}
@@ -136,8 +169,19 @@ func (s *Store) verifyRollingAggregates(ctx context.Context, request BackfillReq
 		return err
 	}
 	for asOf := range timelines {
+		expectedOrganizations := map[string]bool{}
+		for orgID := range representedOrganizations[asOf] {
+			expectedOrganizations[orgID] = true
+		}
+		if currentCheckpoints[asOf] {
+			for _, organization := range organizations {
+				if !organization.createdAt.After(asOf) {
+					expectedOrganizations[organization.id] = true
+				}
+			}
+		}
 		for _, window := range adoptionWindows {
-			for _, orgID := range organizations {
+			for orgID := range expectedOrganizations {
 				if !seen[aggregateKey{ScopeOrganization, orgID, window, asOf}] {
 					result.Mismatches++
 				}
@@ -150,24 +194,37 @@ func (s *Store) verifyRollingAggregates(ctx context.Context, request BackfillReq
 	return nil
 }
 
-func (s *Store) storeVerificationOrganizations(ctx context.Context, orgID string) ([]string, error) {
+type verificationOrganization struct {
+	id        string
+	createdAt time.Time
+}
+
+func (s *Store) storeVerificationOrganizations(ctx context.Context, orgID string) ([]verificationOrganization, error) {
 	if orgID != "" {
-		return []string{orgID}, nil
+		return []verificationOrganization{{id: orgID}}, nil
 	}
-	rows, err := s.database.Pool.Query(ctx, `SELECT id FROM organizations WHERE status='active' ORDER BY id`)
+	rows, err := s.database.Pool.Query(ctx, `SELECT id,created_at FROM organizations WHERE status='active' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var organizations []string
+	var organizations []verificationOrganization
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var organization verificationOrganization
+		if err := rows.Scan(&organization.id, &organization.createdAt); err != nil {
 			return nil, err
 		}
-		organizations = append(organizations, id)
+		organizations = append(organizations, organization)
 	}
 	return organizations, rows.Err()
+}
+
+func expectedInstanceActiveOrganizations(ctx context.Context, q db.Querier, window Window, asOf time.Time) (int64, error) {
+	var count int64
+	err := q.QueryRow(ctx, `SELECT count(*) FROM adoption_rolling_aggregates
+		WHERE scope='organization' AND window_key=$1 AND as_of=$2 AND rule_version=$3 AND active_organizations=1`,
+		string(window), asOf, RuleVersion).Scan(&count)
+	return count, err
 }
 
 func sameOptionalTime(left, right *time.Time) bool {
@@ -178,6 +235,10 @@ func sameOptionalTime(left, right *time.Time) bool {
 }
 
 func (s *Store) verifyDailyAggregates(ctx context.Context, request BackfillRequest, result *BackfillResult) error {
+	var detailFloor *time.Time
+	if err := s.database.Pool.QueryRow(ctx, `SELECT detail_retention_floor FROM adoption_refresh_state WHERE id=1`).Scan(&detailFloor); err != nil {
+		return err
+	}
 	rows, err := s.database.Pool.Query(ctx, `SELECT day,org_id,as_of,active_users,logins,
 		CASE WHEN active_organization THEN 1 ELSE 0 END,actively_managed_clusters FROM adoption_org_daily
 		WHERE as_of IS NOT NULL AND day>=$1::date AND day<=$2::date AND rule_version=$3 AND ($4='' OR org_id=$4)
@@ -205,6 +266,9 @@ func (s *Store) verifyDailyAggregates(ctx context.Context, request BackfillReque
 	}
 	for _, row := range stored {
 		if row.asOf.After(request.To) || row.day.Before(request.From) && row.asOf.Before(request.From) {
+			continue
+		}
+		if detailFloor != nil && row.day.Before(*detailFloor) {
 			continue
 		}
 		expected, err := expectedAggregate(ctx, s.database.Pool, ScopeOrganization, row.orgID, row.day, row.asOf)
@@ -267,16 +331,19 @@ func (s *Store) verifyFeatureRollingAggregates(ctx context.Context, request Back
 		duration, _ := row.window.Duration()
 		start := row.asOf.Add(-duration)
 		if row.scope == ScopeOrganization {
-			used, err := expectedFeatureUse(ctx, s.database.Pool, row.orgID, row.feature, start, row.asOf)
-			if err != nil {
-				return err
-			}
+			usageVerifiable := detailFloor == nil || !start.Before(*detailFloor)
 			expected := int64(0)
-			if row.values[0] > 0 && used {
-				expected = 1
+			if usageVerifiable {
+				used, err := expectedFeatureUse(ctx, s.database.Pool, row.orgID, row.feature, start, row.asOf)
+				if err != nil {
+					return err
+				}
+				if row.values[0] > 0 && used {
+					expected = 1
+				}
 			}
 			complete := snapshotDataComplete(coverageStart, detailFloor, start)
-			if row.values[2] != expected || row.complete != complete || !sameOptionalTime(row.coverageStart, coverageStart) {
+			if usageVerifiable && row.values[2] != expected || row.complete != complete || !sameOptionalTime(row.coverageStart, coverageStart) {
 				result.Mismatches++
 			}
 			continue
@@ -305,6 +372,10 @@ func (s *Store) verifyFeatureRollingAggregates(ctx context.Context, request Back
 }
 
 func (s *Store) verifyFeatureDailyAggregates(ctx context.Context, request BackfillRequest, result *BackfillResult) error {
+	var detailFloor *time.Time
+	if err := s.database.Pool.QueryRow(ctx, `SELECT detail_retention_floor FROM adoption_refresh_state WHERE id=1`).Scan(&detailFloor); err != nil {
+		return err
+	}
 	rows, err := s.database.Pool.Query(ctx, `SELECT day,scope,org_id,feature,as_of,eligible_organizations,configured_organizations,using_organizations
 		FROM adoption_feature_daily WHERE as_of IS NOT NULL AND day>=$1::date AND day<=$2::date AND rule_version=$3
 		  AND ($4='' OR (scope='organization' AND org_id=$4)) ORDER BY scope,org_id,feature,day`, request.From, request.To, RuleVersion, request.OrgID)
@@ -334,6 +405,9 @@ func (s *Store) verifyFeatureDailyAggregates(ctx context.Context, request Backfi
 			continue
 		}
 		if row.scope == ScopeOrganization {
+			if detailFloor != nil && row.day.Before(*detailFloor) {
+				continue
+			}
 			used, err := expectedFeatureUse(ctx, s.database.Pool, row.orgID, row.feature, row.day, row.asOf)
 			if err != nil {
 				return err
@@ -380,16 +454,15 @@ func expectedAggregate(ctx context.Context, q db.Querier, scope, orgID string, s
 		query += " AND org_id=$3"
 		args = append(args, orgID)
 	} else {
+		// Instance active organizations are resolved from same-window organization
+		// rows by verifyRollingAggregates; fact-bearing orgs alone are insufficient.
 		query = `WITH totals AS (
 			SELECT count(DISTINCT actor_subject) FILTER (WHERE kind='user_activity') AS users,
 				count(*) FILTER (WHERE kind='login') AS logins,
 				count(DISTINCT cluster_id) FILTER (WHERE kind='managed_operation' AND cluster_id IS NOT NULL AND cluster_id<>'') AS clusters
 			FROM adoption_activity_facts WHERE occurred_at>=$1 AND occurred_at<$2
-		), org_values AS (
-			SELECT org_id,CASE WHEN count(*) FILTER (WHERE kind IN ('user_activity','managed_operation'))>0 THEN 1 ELSE 0 END AS active
-			FROM adoption_activity_facts WHERE occurred_at>=$1 AND occurred_at<$2 GROUP BY org_id
 		)
-		SELECT totals.users,totals.logins,(SELECT COALESCE(sum(active),0) FROM org_values),totals.clusters FROM totals`
+		SELECT totals.users,totals.logins,0,totals.clusters FROM totals`
 	}
 	err := q.QueryRow(ctx, query, args...).Scan(&values[0], &values[1], &values[2], &values[3])
 	return values, err

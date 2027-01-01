@@ -121,3 +121,103 @@ func TestVerifyDetectsFactAndAggregateDriftWithoutWrites(t *testing.T) {
 	}
 	assertMismatch(false, "feature daily aggregate drift")
 }
+
+func TestVerifyIgnoresIntentionallyPrunedDetail(t *testing.T) {
+	store := newAdoptionDatabase(t)
+	ctx := context.Background()
+	now := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC)
+	asOf := now.Add(-10 * 24 * time.Hour)
+	occurredAt := now.Add(-40*24*time.Hour + time.Hour)
+	if _, err := store.database.Pool.Exec(ctx, `INSERT INTO audit_events
+		(id,org_id,actor,actor_class,action,object_type,object_id,created_at) VALUES
+		('50000000-0000-0000-0000-000000000001','org:a','user:alice','human','deploy.requested','resource_instance','instance-a',$1)`, occurredAt); err != nil {
+		t.Fatal(err)
+	}
+	request := BackfillRequest{From: occurredAt.Add(-time.Hour), To: asOf, Batch: 10, MaxBatches: 20}
+	if _, err := store.Backfill(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Refresh(ctx, asOf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PruneRetention(ctx, now, 500); err != nil {
+		t.Fatal(err)
+	}
+	verify := request
+	verify.Verify = true
+	result, err := store.Backfill(ctx, verify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Mismatches != 0 {
+		t.Fatalf("intentional pruning produced verification mismatches: %+v", result)
+	}
+	if _, err := store.database.Pool.Exec(ctx, `UPDATE adoption_rolling_aggregates SET complete=TRUE
+		WHERE scope='organization' AND org_id='org:a' AND window_key='30d' AND as_of=$1`, asOf); err != nil {
+		t.Fatal(err)
+	}
+	result, err = store.Backfill(ctx, verify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Mismatches == 0 {
+		t.Fatal("retention-aware verification stopped checking completeness provenance")
+	}
+}
+
+func TestVerifyHandlesOrganizationLifecycleChanges(t *testing.T) {
+	t.Run("new organization after historical snapshot", func(t *testing.T) {
+		store := newAdoptionDatabase(t)
+		ctx := context.Background()
+		asOf := time.Date(2026, time.January, 15, 12, 5, 0, 0, time.UTC)
+		request := BackfillRequest{From: asOf.Add(-24 * time.Hour), To: asOf, Batch: 10, MaxBatches: 20}
+		if _, err := store.Backfill(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Refresh(ctx, asOf); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.database.Pool.Exec(ctx, `INSERT INTO organizations (id,slug,display_name,keycloak_org_id,created_at)
+			VALUES ('org:future','future','Future','kc-future',$1)`, asOf.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		verify := request
+		verify.Verify = true
+		result, err := store.Backfill(ctx, verify)
+		if err != nil || result.Mismatches != 0 {
+			t.Fatalf("future organization invalidated historical snapshot: %+v err=%v", result, err)
+		}
+	})
+
+	t.Run("deactivated fact-bearing organization", func(t *testing.T) {
+		store := newAdoptionDatabase(t)
+		ctx := context.Background()
+		asOf := time.Date(2026, time.January, 15, 12, 5, 0, 0, time.UTC)
+		if _, err := store.database.Pool.Exec(ctx, `INSERT INTO audit_events
+			(id,org_id,actor,actor_class,action,object_type,object_id,created_at) VALUES
+			('50000000-0000-0000-0000-000000000002','org:a','user:alice','human','deploy.requested','resource_instance','instance-a',$1)`, asOf.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		request := BackfillRequest{From: asOf.Add(-24 * time.Hour), To: asOf, Batch: 10, MaxBatches: 20}
+		if _, err := store.Backfill(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Refresh(ctx, asOf); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.database.Pool.Exec(ctx, `UPDATE organizations SET status='deleted' WHERE id='org:a'`); err != nil {
+			t.Fatal(err)
+		}
+		next := asOf.Add(5 * time.Minute)
+		if err := store.Refresh(ctx, next); err != nil {
+			t.Fatal(err)
+		}
+		verify := request
+		verify.To = next
+		verify.Verify = true
+		result, err := store.Backfill(ctx, verify)
+		if err != nil || result.Mismatches != 0 {
+			t.Fatalf("organization lifecycle change produced false mismatch: %+v err=%v", result, err)
+		}
+	})
+}

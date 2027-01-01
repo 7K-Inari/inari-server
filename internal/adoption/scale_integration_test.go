@@ -206,8 +206,8 @@ func (r *scaleAdoptionRun) publish(asOf time.Time) error {
 }
 
 func (r *scaleAdoptionRun) setLogicalFreshness(asOf time.Time) error {
-	_, err := r.database.Pool.Exec(r.ctx, `UPDATE adoption_refresh_state SET last_attempt_at=$2,last_success_at=$2,source_watermark=$2,
-		last_error_code='',updated_at=now() WHERE id=1`, asOf, asOf)
+	_, err := r.database.Pool.Exec(r.ctx, `UPDATE adoption_refresh_state SET last_attempt_at=$1,last_success_at=$1,source_watermark=$1,
+		last_error_code='',updated_at=now() WHERE id=1`, asOf)
 	return err
 }
 
@@ -467,7 +467,11 @@ func (r *scaleAdoptionRun) readOnlyVerification() error {
 		return err
 	}
 	if !result.Complete || result.Mismatches != 0 {
-		return fmt.Errorf("read-only verification = %+v, want complete with zero mismatches", result)
+		diagnostics, diagnosticErr := scaleVerificationDiagnostics(r.ctx, r.database)
+		if diagnosticErr != nil {
+			diagnostics = diagnosticErr.Error()
+		}
+		return fmt.Errorf("read-only verification complete=%t mismatches=%d batches=%d; %s", result.Complete, result.Mismatches, result.Batches, diagnostics)
 	}
 	after, err := scaleProjectionFingerprint(r.ctx, r.database)
 	if err != nil {
@@ -485,6 +489,31 @@ func scaleProjectionFingerprint(ctx context.Context, database *db.DB) (string, e
 		return "", err
 	}
 	return fmt.Sprintf("facts=%d buckets=%d cursors=%d generation=%d", facts, buckets, cursors, generation), nil
+}
+
+func scaleVerificationDiagnostics(ctx context.Context, database *db.DB) (string, error) {
+	var rollingIncomplete, featureIncomplete int
+	if err := database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM adoption_rolling_aggregates WHERE NOT complete),
+		(SELECT count(*) FROM adoption_feature_rolling WHERE NOT complete)`).Scan(&rollingIncomplete, &featureIncomplete); err != nil {
+		return "", err
+	}
+	rows, err := database.Pool.Query(ctx, `SELECT scope,org_id,window_key,feature,as_of FROM adoption_feature_rolling WHERE NOT complete
+		ORDER BY scope,org_id,window_key,feature,as_of LIMIT 10`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	samples := []string{}
+	for rows.Next() {
+		var scope, orgID, window, feature string
+		var asOf time.Time
+		if err := rows.Scan(&scope, &orgID, &window, &feature, &asOf); err != nil {
+			return "", err
+		}
+		samples = append(samples, fmt.Sprintf("%s/%s/%s/%s@%s", scope, orgID, window, feature, asOf.Format(time.RFC3339)))
+	}
+	return fmt.Sprintf("incomplete rolling=%d feature=%d samples=%v", rollingIncomplete, featureIncomplete, samples), rows.Err()
 }
 
 func (r *scaleAdoptionRun) cleanRICECheckpoint() error {

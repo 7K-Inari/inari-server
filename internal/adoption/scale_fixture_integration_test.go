@@ -48,31 +48,31 @@ func seedScaleCurrentState(ctx context.Context, database *db.DB, asOf time.Time)
 		args []any
 	}{
 		{`INSERT INTO organizations (id,slug,display_name,keycloak_org_id,status,created_at)
-			SELECT format('org:scale-%03d',g),format('scale-%03d',g),format('Scale %03d',g),format('kc-scale-%03d',g),'active',$1
+			SELECT 'org:scale-'||lpad(g::text,3,'0'),'scale-'||lpad(g::text,3,'0'),'Scale '||lpad(g::text,3,'0'),'kc-scale-'||lpad(g::text,3,'0'),'active',$1
 			FROM generate_series(0,99) g`, []any{asOf.Add(-60 * 24 * time.Hour)}},
 		{`INSERT INTO organizations (id,slug,display_name,keycloak_org_id,status,created_at) VALUES
 			('org:scale-100','scale-100','Deleting','kc-scale-100','deleting',$1),
 			('org:scale-101','scale-101','Deleted','kc-scale-101','deleted',$1)`, []any{asOf.Add(-60 * 24 * time.Hour)}},
 		{`INSERT INTO tenant_git_repos (id,org_id,name,repo)
-			SELECT format('scale-repo-%03d',g),format('org:scale-%03d',g),'default',format('scale-%03d/default',g)
+			SELECT 'scale-repo-'||lpad(g::text,3,'0'),'org:scale-'||lpad(g::text,3,'0'),'default','scale-'||lpad(g::text,3,'0')||'/default'
 			FROM generate_series(0,59) g`, nil},
 		{`INSERT INTO approval_config (org_id,config)
-			SELECT format('org:scale-%03d',g),'{}' FROM generate_series(0,39) g`, nil},
+			SELECT 'org:scale-'||lpad(g::text,3,'0'),'{}' FROM generate_series(0,39) g`, nil},
 		{`INSERT INTO cluster_sets (id,org_id,name)
-			SELECT format('scale-set-%03d',g),format('org:scale-%03d',g),'default' FROM generate_series(0,29) g`, nil},
+			SELECT 'scale-set-'||lpad(g::text,3,'0'),'org:scale-'||lpad(g::text,3,'0'),'default' FROM generate_series(0,29) g`, nil},
 		{`INSERT INTO clusters (id,org_id,name,state,connected_at,last_seen_at)
-			SELECT format('scale-cluster-%03d',g),format('org:scale-%03d',50+(g/4)),format('cluster-%03d',g),
-				CASE WHEN g<140 OR g>=180 THEN 'active' WHEN g<160 THEN 'revoked' ELSE 'cordoned' END,
-				$1,CASE WHEN g<140 OR (g>=160 AND g<180) THEN $2 ELSE $3 END
+			SELECT 'scale-cluster-'||lpad(g::text,3,'0'),'org:scale-'||lpad((50+(g/4))::text,3,'0'),'cluster-'||lpad(g::text,3,'0'),
+				CASE WHEN g<140 OR g>=180 THEN 'active' WHEN g<160 THEN 'revoked' ELSE 'cordoned' END::cluster_state,
+				$1,CASE WHEN g<140 OR (g>=160 AND g<180) THEN $2::timestamptz ELSE $3::timestamptz END::timestamptz
 			FROM generate_series(0,199) g`, []any{asOf.Add(-24 * time.Hour), asOf.Add(-30 * time.Minute), asOf.Add(-48 * time.Hour)}},
 		{`INSERT INTO clusters (id,org_id,name,state,connected_at,last_seen_at)
-			SELECT format('scale-pending-%02d',g),'org:scale-000',format('pending-%02d',g),'pending_registration',NULL,NULL
+			SELECT 'scale-pending-'||lpad(g::text,2,'0'),'org:scale-000','pending-'||lpad(g::text,2,'0'),'pending_registration',NULL,NULL
 			FROM generate_series(0,9) g`, nil},
 		{`INSERT INTO clusters (id,org_id,name,state,connected_at,last_seen_at)
-			SELECT format('scale-decommissioned-%02d',g),'org:scale-000',format('decommissioned-%02d',g),'decommissioned',$1,$2
+			SELECT 'scale-decommissioned-'||lpad(g::text,2,'0'),'org:scale-000','decommissioned-'||lpad(g::text,2,'0'),'decommissioned',$1,$2
 			FROM generate_series(0,9) g`, []any{asOf.Add(-24 * time.Hour), asOf.Add(-30 * time.Minute)}},
 		{`INSERT INTO agent_sessions (cluster_id,session_id,owner_instance,expires_at)
-			SELECT format('scale-cluster-%03d',g),gen_random_uuid(),'scale-runner',$1
+			SELECT 'scale-cluster-'||lpad(g::text,3,'0'),gen_random_uuid(),'scale-runner',$1
 			FROM generate_series(0,199) g WHERE g<120 OR (g>=140 AND g<160)`, []any{asOf.Add(time.Hour)}},
 	}
 	for _, statement := range statements {
@@ -182,7 +182,7 @@ func seedScaleNegativeAudit(ctx context.Context, database *db.DB, profile scalet
 		}
 		if _, err := database.Pool.Exec(ctx, `INSERT INTO audit_events
 			(id,org_id,actor,actor_class,impersonator,action,object_type,object_id,created_at)
-			SELECT $1||'-0000-0000-0000-'||lpad(g::text,12,'0'),'org:scale-096',$2,$3,$4,$5,'resource_instance','excluded-'||g,$6
+			SELECT ($1||'-0000-0000-0000-'||lpad(g::text,12,'0'))::uuid,'org:scale-096',$2,$3,$4,$5,'resource_instance','excluded-'||g,$6
 			FROM generate_series(0,$7-1) g`, prefix, actor, actorClass, impersonator, action, asOf.Add(-time.Hour), perCategory); err != nil {
 			return err
 		}
@@ -347,9 +347,9 @@ func runScaleNegativeControls(ctx context.Context, store *Store, profile scalete
 func seedScaleUnknown(ctx context.Context, database *db.DB, profile scaletest.Profile, asOf time.Time) error {
 	_, err := database.Pool.Exec(ctx, `INSERT INTO audit_events
 		(id,org_id,actor,actor_class,action,object_type,object_id,created_at)
-		SELECT '20000000-0000-0000-0000-'||lpad(g::text,12,'0'),format('org:scale-%03d',90+(g%10)),
+		SELECT ('20000000-0000-0000-0000-'||lpad(g::text,12,'0'))::uuid,'org:scale-'||lpad((90+(g%10))::text,3,'0'),
 			'excluded-unknown','unknown','organization.updated','organization','unknown-'||g,
-			CASE WHEN g<$1/2 THEN $2 ELSE $3 END
+			CASE WHEN g<$1/2 THEN $2::timestamptz ELSE $3::timestamptz END::timestamptz
 		FROM generate_series(0,$1-1) g`, profile.Unknown, asOf.Add(-time.Hour), asOf.Add(-25*time.Hour))
 	return err
 }

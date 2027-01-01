@@ -33,7 +33,7 @@ POSTGRES_DIGEST=$(docker image inspect "$POSTGRES_IMAGE" --format '{{index .Repo
 DOCKER_VERSION=$(docker version --format '{{.Server.Version}}')
 KERNEL=$(uname -sr)
 STORAGE=$(docker info --format '{{.Driver}}')
-HOST_MEMORY=$(awk '/MemTotal:/ {print $2*1024}' /proc/meminfo)
+HOST_MEMORY=$(awk '/MemTotal:/ {printf "%.0f\n",$2*1024}' /proc/meminfo)
 TOKEN=$(echo "$RUN_ID" | tr 'A-Z' 'a-z' | tr '-' '_')
 DATABASE="inari_adoption_scale_$TOKEN"
 CONTAINER="inari-adoption-scale-$RUN_ID"
@@ -55,6 +55,8 @@ cleanup() {
   oom=false
   restarts=0
   if [[ -n "$CONTAINER_ID" ]]; then
+    docker logs "$CONTAINER_ID" > "$OUTPUT_DIR/postgres.log" 2>&1
+    docker inspect "$CONTAINER_ID" > "$OUTPUT_DIR/postgres-inspect.json" 2>/dev/null
     oom=$(docker inspect -f '{{.State.OOMKilled}}' "$CONTAINER_ID" 2>/dev/null)
     restarts=$(docker inspect -f '{{.RestartCount}}' "$CONTAINER_ID" 2>/dev/null)
     if [[ "${ADOPTION_SCALE_KEEP_CONTAINER:-0}" == "1" ]]; then
@@ -100,8 +102,9 @@ docker run -d --name "$CONTAINER" --label "$LABEL" --cpus "$POSTGRES_CPUS" --mem
   -e POSTGRES_USER=inari -e POSTGRES_PASSWORD=scale -e POSTGRES_DB="$DATABASE" \
   -p 127.0.0.1::5432 "$POSTGRES_IMAGE" > "$OUTPUT_DIR/container.id"
 CONTAINER_ID=$(cat "$OUTPUT_DIR/container.id")
-for _ in $(seq 1 60); do
-  if docker exec "$CONTAINER_ID" pg_isready -U inari -d "$DATABASE" >/dev/null 2>&1; then
+for _ in $(seq 1 120); do
+  READY_LOGS=$(docker logs "$CONTAINER_ID" 2>&1 | grep -c 'database system is ready to accept connections' || true)
+  if [[ "$READY_LOGS" -ge 2 ]] && docker exec "$CONTAINER_ID" pg_isready -U inari -d "$DATABASE" >/dev/null 2>&1; then
     break
   fi
   sleep 1

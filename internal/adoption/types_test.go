@@ -29,6 +29,20 @@ func TestWindowsAndSmallCohorts(t *testing.T) {
 	}
 }
 
+func TestRateTrendUsesPercentagePointsAndRelativeChange(t *testing.T) {
+	previous := 0.25
+	trend := CompareRateTrend(0.5, &previous)
+	if trend.Status != "ok" || trend.AbsoluteChangePercentagePoints == nil || *trend.AbsoluteChangePercentagePoints != 25 ||
+		trend.PercentChange == nil || *trend.PercentChange != 100 {
+		t.Fatalf("rate trend = %+v, want +25 percentage points and +100%%", trend)
+	}
+	zero := 0.0
+	trend = CompareRateTrend(0.5, &zero)
+	if trend.PercentChange != nil || trend.Reason != "zero_baseline" || trend.AbsoluteChangePercentagePoints == nil || *trend.AbsoluteChangePercentagePoints != 50 {
+		t.Fatalf("zero-baseline rate trend = %+v", trend)
+	}
+}
+
 func TestCountTrend(t *testing.T) {
 	previous := int64(4)
 	trend := CompareCountTrend(6, &previous)

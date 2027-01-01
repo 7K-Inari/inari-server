@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestRetentionKeepsPartialBucketAndPrunesMembership(t *testing.T) {
+func TestRetentionKeepsPartialBucketWithoutDeletingCurrentCheckpoints(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	ctx := context.Background()
 	now := time.Date(2026, time.January, 15, 12, 5, 30, 0, time.UTC)
@@ -39,6 +39,6 @@ func TestRetentionKeepsPartialBucketAndPrunesMembership(t *testing.T) {
 		t.Errorf("retained partial fact/bucket = %d/%d, want 1/1", retainedFacts, retainedBuckets)
 	}
 	if members != 0 {
-		t.Errorf("internal subject membership rows after retention = %d, want 0 until next rebuild", members)
+		t.Errorf("membership rows for detail outside all rolling windows = %d, want 0", members)
 	}
 }

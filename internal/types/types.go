@@ -70,10 +70,19 @@ type Membership struct {
 	RoleID string `json:"roleId"`
 }
 
+type ActorClass string
+
+const (
+	ActorClassHuman   ActorClass = "human"
+	ActorClassMachine ActorClass = "machine"
+	ActorClassUnknown ActorClass = "unknown"
+)
+
 type AuditEvent struct {
 	ID           string          `json:"id"`
 	OrgID        string          `json:"orgId"`
 	Actor        string          `json:"actor"`
+	ActorClass   ActorClass      `json:"-"`
 	Impersonator string          `json:"impersonator,omitempty"`
 	Action       string          `json:"action"`
 	ObjectType   string          `json:"objectType"`

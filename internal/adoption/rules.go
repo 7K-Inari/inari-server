@@ -12,6 +12,7 @@ type AuditClassification struct {
 	ManagedOperation bool
 	Feature          string
 	ClusterID        string
+	QuarantineReason string
 }
 
 var meaningfulReadOperations = map[string]struct{}{
@@ -72,7 +73,14 @@ func ClassifyAuditEvent(event types.AuditEvent) AuditClassification {
 		classification.ManagedOperation = event.ObjectID != ""
 		classification.Feature = FeatureFleetRollouts
 	}
-	if _, ok := userWriteActions[event.Action]; !ok || event.Impersonator != "" || !humanActor(event.Actor) {
+	if _, ok := userWriteActions[event.Action]; !ok {
+		return classification
+	}
+	if event.Impersonator != "" || event.ActorClass == types.ActorClassMachine {
+		return classification
+	}
+	if event.ActorClass != types.ActorClassHuman || event.Actor == "" {
+		classification.QuarantineReason = "actor_class_unknown"
 		return classification
 	}
 	classification.UserActivity = true
@@ -82,14 +90,6 @@ func ClassifyAuditEvent(event types.AuditEvent) AuditClassification {
 	return classification
 }
 
-func humanActor(actor string) bool {
-	if actor == "" {
-		return false
-	}
-	for _, prefix := range []string{"system:", "agent:"} {
-		if strings.HasPrefix(actor, prefix) {
-			return false
-		}
-	}
-	return true
+func CanonicalActorSubject(actor string) string {
+	return strings.TrimPrefix(actor, "user:")
 }

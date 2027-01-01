@@ -14,6 +14,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/7K-Inari/inari-server/internal/types"
 )
 
 // Identity is the authenticated caller extracted from the JWT.
@@ -31,6 +33,10 @@ type Identity struct {
 	// issued to. Per-extension service-account tokens (ADR-0008) are
 	// attributed to the extension through it.
 	AuthorizedParty string
+	// ActorClass is positive provenance for product-analytics attribution.
+	// Human requires validated interactive authentication claims; all other
+	// identities remain machine or unknown rather than being inferred from sub.
+	ActorClass types.ActorClass
 }
 
 // ParseScopes parses an OAuth scope claim into a deduplicated set.
@@ -94,12 +100,14 @@ func NewOIDCValidator(ctx context.Context, issuerURL, clientID string) (*OIDCVal
 // claim (from the built-in `organization` scope) is parsed flexibly below.
 type Claims struct {
 	jwt.RegisteredClaims
-	Email        string          `json:"email"`
-	Organization json.RawMessage `json:"organization"`
-	Groups       []string        `json:"groups"`
-	ClusterID    string          `json:"cluster_id"`
-	Azp          string          `json:"azp"`
-	Scope        string          `json:"scope"`
+	Email        string           `json:"email"`
+	Organization json.RawMessage  `json:"organization"`
+	Groups       []string         `json:"groups"`
+	ClusterID    string           `json:"cluster_id"`
+	Azp          string           `json:"azp"`
+	Scope        string           `json:"scope"`
+	AuthTime     *jwt.NumericDate `json:"auth_time"`
+	SessionState string           `json:"session_state"`
 }
 
 // ParseOrganizations accepts the Keycloak organization claim as a JSON array
@@ -140,6 +148,16 @@ func validateAccessTokenLifetime(claims Claims) error {
 	return nil
 }
 
+func classifyActor(claims Claims) types.ActorClass {
+	if claims.ClusterID != "" {
+		return types.ActorClassMachine
+	}
+	if claims.Subject != "" && claims.AuthTime != nil && claims.SessionState != "" {
+		return types.ActorClassHuman
+	}
+	return types.ActorClassUnknown
+}
+
 func (v *OIDCValidator) Validate(ctx context.Context, rawToken string) (*Identity, error) {
 	idToken, err := v.verifier.Verify(ctx, rawToken)
 	if err != nil {
@@ -164,6 +182,7 @@ func (v *OIDCValidator) Validate(ctx context.Context, rawToken string) (*Identit
 		ClusterID:       claims.ClusterID,
 		AuthorizedParty: claims.Azp,
 		Scopes:          ParseScopes(claims.Scope),
+		ActorClass:      classifyActor(claims),
 	}, nil
 }
 

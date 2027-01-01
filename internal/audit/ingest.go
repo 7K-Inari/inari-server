@@ -122,7 +122,7 @@ func (s *Store) RecordExternal(ctx context.Context, database *db.DB, event Exter
 		}
 
 		stored = types.AuditEvent{
-			OrgID: event.OrgID, Actor: event.Actor, Impersonator: event.Impersonator,
+			OrgID: event.OrgID, Actor: event.Actor, ActorClass: types.ActorClassMachine, Impersonator: event.Impersonator,
 			Action: event.Action, ObjectType: event.ObjectType, ObjectID: event.ObjectID,
 			Payload: event.Payload,
 		}
@@ -143,9 +143,9 @@ func (s *Store) RecordExternal(ctx context.Context, database *db.DB, event Exter
 
 func readAuditEvent(ctx context.Context, q db.Querier, id string) (types.AuditEvent, error) {
 	var event types.AuditEvent
-	err := q.QueryRow(ctx, `SELECT id, org_id, actor, COALESCE(impersonator,''), action,
+	err := q.QueryRow(ctx, `SELECT id, org_id, actor, actor_class, COALESCE(impersonator,''), action,
 		object_type, object_id, payload, created_at FROM audit_events WHERE id=$1`, id).
-		Scan(&event.ID, &event.OrgID, &event.Actor, &event.Impersonator, &event.Action,
+		Scan(&event.ID, &event.OrgID, &event.Actor, &event.ActorClass, &event.Impersonator, &event.Action,
 			&event.ObjectType, &event.ObjectID, &event.Payload, &event.CreatedAt)
 	return event, err
 }

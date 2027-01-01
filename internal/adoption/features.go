@@ -9,8 +9,8 @@ import (
 )
 
 // PublishFeatureStates persists eligible, configured, and successful-use
-// snapshots independently. Eligibility is supplied by the plan evaluator;
-// successful use always comes from canonical event-time buckets.
+// snapshots with two set-based statements rather than per-org/per-feature
+// round trips. Eligibility/configuration are explicit caller inputs.
 func (s *Store) PublishFeatureStates(ctx context.Context, asOf time.Time, states []FeatureState) error {
 	asOf = asOf.UTC()
 	if _, _, err := WindowBounds(asOf, Window24h); err != nil {
@@ -18,6 +18,10 @@ func (s *Store) PublishFeatureStates(ctx context.Context, asOf time.Time, states
 	}
 	features := map[string]bool{FeatureDeployments: true, FeatureApprovals: true, FeatureFleetRollouts: true}
 	seen := make(map[string]bool, len(states))
+	orgIDs := make([]string, 0, len(states))
+	featureNames := make([]string, 0, len(states))
+	enabled := make([]bool, 0, len(states))
+	configured := make([]bool, 0, len(states))
 	for _, state := range states {
 		if state.OrgID == "" || !features[state.Feature] {
 			return fmt.Errorf("adoption: invalid feature state %+v", state)
@@ -27,56 +31,55 @@ func (s *Store) PublishFeatureStates(ctx context.Context, asOf time.Time, states
 			return fmt.Errorf("adoption: duplicate feature state for %s/%s", state.OrgID, state.Feature)
 		}
 		seen[key] = true
+		orgIDs = append(orgIDs, state.OrgID)
+		featureNames = append(featureNames, state.Feature)
+		enabled = append(enabled, state.Enabled)
+		configured = append(configured, state.Configured)
 	}
+	windowNames := []string{string(Window24h), string(Window7d), string(Window30d)}
+	starts := []time.Time{asOf.Add(-24 * time.Hour), asOf.Add(-7 * 24 * time.Hour), asOf.Add(-30 * 24 * time.Hour)}
 	return s.database.WithTx(ctx, func(tx pgx.Tx) error {
-		for _, window := range []Window{Window24h, Window7d, Window30d} {
-			duration, _ := window.Duration()
-			start := asOf.Add(-duration)
-			for _, state := range states {
-				var used bool
-				if state.Enabled {
-					if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM adoption_activity_buckets
-						WHERE org_id=$1 AND feature=$2 AND bucket_start >= $3 AND bucket_start < $4)`,
-						state.OrgID, state.Feature, start, asOf).Scan(&used); err != nil {
-						return fmt.Errorf("adoption: evaluate %s/%s use: %w", state.OrgID, state.Feature, err)
-					}
-				}
-				eligible, configured, using := int64(0), int64(0), int64(0)
-				if state.Enabled {
-					eligible = 1
-					if state.Configured {
-						configured = 1
-					}
-					if used {
-						using = 1
-					}
-				}
-				if _, err := tx.Exec(ctx, `INSERT INTO adoption_feature_rolling
-					(scope,org_id,window_key,feature,as_of,rule_version,eligible_organizations,configured_organizations,using_organizations)
-					VALUES ('organization',$1,$2,$3,$4,$5,$6,$7,$8)
-					ON CONFLICT (scope,org_id,window_key,feature,as_of,rule_version) DO UPDATE SET
-						eligible_organizations=EXCLUDED.eligible_organizations,
-						configured_organizations=EXCLUDED.configured_organizations,
-						using_organizations=EXCLUDED.using_organizations`,
-					state.OrgID, string(window), state.Feature, asOf, RuleVersion, eligible, configured, using); err != nil {
-					return fmt.Errorf("adoption: publish organization feature snapshot: %w", err)
-				}
-			}
-			for feature := range features {
-				if _, err := tx.Exec(ctx, `INSERT INTO adoption_feature_rolling
-					(scope,org_id,window_key,feature,as_of,rule_version,eligible_organizations,configured_organizations,using_organizations)
-					SELECT 'instance','',$1,$2,$3,$4,
-						COALESCE(sum(eligible_organizations),0),COALESCE(sum(configured_organizations),0),COALESCE(sum(using_organizations),0)
-					FROM adoption_feature_rolling
-					WHERE scope='organization' AND window_key=$1 AND feature=$2 AND as_of=$3 AND rule_version=$4
-					ON CONFLICT (scope,org_id,window_key,feature,as_of,rule_version) DO UPDATE SET
-						eligible_organizations=EXCLUDED.eligible_organizations,
-						configured_organizations=EXCLUDED.configured_organizations,
-						using_organizations=EXCLUDED.using_organizations`,
-					string(window), feature, asOf, RuleVersion); err != nil {
-					return fmt.Errorf("adoption: publish instance feature snapshot: %w", err)
-				}
-			}
+		var coverageStart, detailFloor *time.Time
+		if err := tx.QueryRow(ctx, `SELECT coverage_start,detail_retention_floor FROM adoption_refresh_state WHERE id=1`).Scan(&coverageStart, &detailFloor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `WITH input AS (
+			SELECT * FROM unnest($1::text[],$2::text[],$3::boolean[],$4::boolean[]) AS v(org_id,feature,enabled,configured)
+		), windows AS (
+			SELECT * FROM unnest($5::text[],$6::timestamptz[]) AS v(window_key,start)
+		), evaluated AS (
+			SELECT input.*,windows.window_key,windows.start,
+				CASE WHEN input.enabled THEN EXISTS(SELECT 1 FROM adoption_activity_buckets b
+					WHERE b.org_id=input.org_id AND b.feature=input.feature AND b.bucket_start>=windows.start AND b.bucket_start<$7)
+				ELSE FALSE END AS used
+			FROM input CROSS JOIN windows
+		)
+		INSERT INTO adoption_feature_rolling
+			(scope,org_id,window_key,feature,as_of,rule_version,eligible_organizations,configured_organizations,using_organizations,complete,coverage_start)
+		SELECT 'organization',org_id,window_key,feature,$7,$8,
+			CASE WHEN enabled THEN 1 ELSE 0 END,
+			CASE WHEN enabled AND configured THEN 1 ELSE 0 END,
+			CASE WHEN enabled AND used THEN 1 ELSE 0 END,
+			$9::timestamptz IS NOT NULL AND $9::timestamptz<=start
+				AND ($10::timestamptz IS NULL OR start>=$10::timestamptz),$9::timestamptz
+		FROM evaluated
+		ON CONFLICT (scope,org_id,window_key,feature,as_of,rule_version) DO UPDATE SET
+			eligible_organizations=EXCLUDED.eligible_organizations,configured_organizations=EXCLUDED.configured_organizations,
+			using_organizations=EXCLUDED.using_organizations,complete=EXCLUDED.complete,coverage_start=EXCLUDED.coverage_start`,
+			orgIDs, featureNames, enabled, configured, windowNames, starts, asOf, RuleVersion, coverageStart, detailFloor); err != nil {
+			return fmt.Errorf("adoption: publish organization feature snapshots: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO adoption_feature_rolling
+			(scope,org_id,window_key,feature,as_of,rule_version,eligible_organizations,configured_organizations,using_organizations,complete,coverage_start)
+		SELECT 'instance','',window_key,feature,as_of,rule_version,
+			COALESCE(sum(eligible_organizations),0),COALESCE(sum(configured_organizations),0),COALESCE(sum(using_organizations),0),
+			bool_and(complete),max(coverage_start)
+		FROM adoption_feature_rolling WHERE scope='organization' AND as_of=$1 AND rule_version=$2
+		GROUP BY window_key,feature,as_of,rule_version
+		ON CONFLICT (scope,org_id,window_key,feature,as_of,rule_version) DO UPDATE SET
+			eligible_organizations=EXCLUDED.eligible_organizations,configured_organizations=EXCLUDED.configured_organizations,
+			using_organizations=EXCLUDED.using_organizations,complete=EXCLUDED.complete,coverage_start=EXCLUDED.coverage_start`, asOf, RuleVersion); err != nil {
+			return fmt.Errorf("adoption: publish instance feature snapshots: %w", err)
 		}
 		return nil
 	})
@@ -84,11 +87,12 @@ func (s *Store) PublishFeatureStates(ctx context.Context, asOf time.Time, states
 
 func (s *Store) FeatureSnapshot(ctx context.Context, scope, orgID, feature string, window Window, asOf time.Time) (FeatureAggregate, error) {
 	var aggregate FeatureAggregate
-	err := s.database.Pool.QueryRow(ctx, `SELECT eligible_organizations,configured_organizations,using_organizations
+	err := s.database.Pool.QueryRow(ctx, `SELECT eligible_organizations,configured_organizations,using_organizations,complete,coverage_start
 		FROM adoption_feature_rolling
 		WHERE scope=$1 AND org_id=$2 AND window_key=$3 AND feature=$4 AND as_of=$5 AND rule_version=$6`,
 		scope, orgID, string(window), feature, asOf.UTC(), RuleVersion).
-		Scan(&aggregate.EligibleOrganizations, &aggregate.ConfiguredOrganizations, &aggregate.UsingOrganizations)
+		Scan(&aggregate.EligibleOrganizations, &aggregate.ConfiguredOrganizations, &aggregate.UsingOrganizations,
+			&aggregate.Complete, &aggregate.CoverageStart)
 	if err != nil {
 		return FeatureAggregate{}, fmt.Errorf("adoption: read feature snapshot: %w", err)
 	}

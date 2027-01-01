@@ -35,12 +35,13 @@ type CountMetric struct {
 }
 
 type RateMetric struct {
-	Status      string   `json:"status"`
-	Numerator   int64    `json:"numerator"`
-	Denominator int64    `json:"denominator"`
-	Rate        *float64 `json:"rate,omitempty"`
-	Percentage  *float64 `json:"percentage,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
+	Status      string    `json:"status"`
+	Numerator   int64     `json:"numerator"`
+	Denominator int64     `json:"denominator"`
+	Rate        *float64  `json:"rate,omitempty"`
+	Percentage  *float64  `json:"percentage,omitempty"`
+	Trend       RateTrend `json:"trend"`
+	Reason      string    `json:"reason,omitempty"`
 }
 
 type FeatureMetric struct {
@@ -118,7 +119,10 @@ func (s *Service) Snapshot(ctx context.Context, scope, orgID string, window Wind
 	if err != nil {
 		return AdoptionView{}, err
 	}
-	fresh, reason := freshState(state, start, s.now().UTC())
+	fresh, reason, err := s.aggregateFreshness(ctx, state, scope, orgID, window, start)
+	if err != nil {
+		return AdoptionView{}, err
+	}
 	view := AdoptionView{Meta: ViewMeta{Window: window, Start: start, End: end, AsOf: asOf,
 		LastSuccessfulRefresh: state.LastSuccessAt, SourceWatermark: state.SourceWatermark, CoverageStart: state.CoverageStart,
 		RefreshStatus: "fresh", StaleReason: reason, RuleVersion: state.RuleVersion}}
@@ -133,9 +137,21 @@ func (s *Service) Snapshot(ctx context.Context, scope, orgID string, window Wind
 		return AdoptionView{}, err
 	}
 	duration, _ := window.Duration()
-	previous, previousErr := s.store.Snapshot(ctx, scope, orgID, window, asOf.Add(-duration))
+	if fresh && !rollingSnapshotComplete(aggregate, start) {
+		fresh = false
+		reason = "incomplete_snapshot"
+		view.Meta.RefreshStatus = "stale"
+		view.Meta.StaleReason = reason
+	}
+	previousAsOf := asOf.Add(-duration)
+	previousStart := previousAsOf.Add(-duration)
+	previousGap, err := s.store.CoverageGapReason(ctx, scope, orgID, previousStart, previousAsOf)
+	if err != nil {
+		return AdoptionView{}, err
+	}
+	previous, previousErr := s.store.Snapshot(ctx, scope, orgID, window, previousAsOf)
 	var previousUsers, previousLogins, previousOrgs, previousClusters *int64
-	if previousErr == nil {
+	if previousGap == "" && previousErr == nil && rollingSnapshotComplete(previous, previousStart) {
 		previousUsers = &previous.ActiveUsers
 		previousLogins = &previous.Logins
 		previousOrgs = &previous.ActiveOrganizations
@@ -159,7 +175,7 @@ func (s *Service) Snapshot(ctx context.Context, scope, orgID string, window Wind
 		featureAggregate, err := s.store.FeatureSnapshot(ctx, scope, orgID, feature, window, asOf)
 		if errors.Is(err, pgx.ErrNoRows) {
 			view.Features = append(view.Features, FeatureMetric{Feature: feature,
-				Rate: RateMetric{Status: "unknown", Reason: "no_snapshot"}})
+				Rate: RateMetric{Status: "unknown", Reason: "no_snapshot", Trend: RateTrend{Status: "unknown", Reason: "no_snapshot"}}})
 			continue
 		}
 		if err != nil {
@@ -168,28 +184,71 @@ func (s *Service) Snapshot(ctx context.Context, scope, orgID string, window Wind
 		metric := FeatureMetric{Feature: feature, Enabled: featureAggregate.EligibleOrganizations > 0,
 			Configured: featureAggregate.ConfiguredOrganizations > 0, Used: featureAggregate.UsingOrganizations > 0,
 			Rate: RateMetric{Numerator: featureAggregate.UsingOrganizations, Denominator: featureAggregate.EligibleOrganizations}}
+		featureFresh := fresh
+		featureReason := reason
+		if featureFresh && !featureSnapshotComplete(featureAggregate, start) {
+			featureFresh = false
+			featureReason = "incomplete_snapshot"
+		}
 		switch {
-		case !fresh:
+		case !featureFresh:
 			metric.Rate.Status = "unknown"
-			metric.Rate.Reason = reason
+			metric.Rate.Reason = featureReason
+			metric.Rate.Trend = RateTrend{Status: "unknown", Reason: featureReason}
 		case featureAggregate.EligibleOrganizations == 0:
 			metric.Rate.Status = "not_applicable"
+			metric.Rate.Trend = RateTrend{Status: "not_applicable"}
 		default:
 			metric.Rate.Status = "ok"
 			rate := float64(featureAggregate.UsingOrganizations) / float64(featureAggregate.EligibleOrganizations)
 			percentage := rate * 100
 			metric.Rate.Rate = &rate
 			metric.Rate.Percentage = &percentage
+			previousFeature, previousErr := s.store.FeatureSnapshot(ctx, scope, orgID, feature, window, previousAsOf)
+			var previousRate *float64
+			if previousGap == "" && previousErr == nil && previousFeature.EligibleOrganizations > 0 && featureSnapshotComplete(previousFeature, previousStart) {
+				value := float64(previousFeature.UsingOrganizations) / float64(previousFeature.EligibleOrganizations)
+				previousRate = &value
+			}
+			metric.Rate.Trend = CompareRateTrend(rate, previousRate)
 		}
 		view.Features = append(view.Features, metric)
 	}
 	return view, nil
 }
 
-func freshState(state RefreshState, windowStart, now time.Time) (bool, string) {
-	if state.RepairPending {
-		return false, "repair_pending"
+func rollingSnapshotComplete(snapshot RollingAggregate, windowStart time.Time) bool {
+	return snapshot.Complete && snapshot.CoverageStart != nil && !snapshot.CoverageStart.After(windowStart)
+}
+
+func featureSnapshotComplete(snapshot FeatureAggregate, windowStart time.Time) bool {
+	return snapshot.Complete && snapshot.CoverageStart != nil && !snapshot.CoverageStart.After(windowStart)
+}
+
+func (s *Service) aggregateFreshness(ctx context.Context, state RefreshState, scope, orgID string, window Window, start time.Time) (bool, string, error) {
+	fresh, reason := freshState(state, start, s.now().UTC())
+	if !fresh {
+		return false, reason, nil
 	}
+	pending, err := s.store.RepairPendingFor(ctx, scope, orgID, window)
+	if err != nil {
+		return false, "", err
+	}
+	if pending {
+		return false, "repair_pending", nil
+	}
+	end := state.SourceWatermark.UTC()
+	gap, err := s.store.CoverageGapReason(ctx, scope, orgID, start, end)
+	if err != nil {
+		return false, "", err
+	}
+	if gap != "" {
+		return false, gap, nil
+	}
+	return true, "", nil
+}
+
+func freshState(state RefreshState, windowStart, now time.Time) (bool, string) {
 	if state.LastErrorCode != "" {
 		return false, state.LastErrorCode
 	}
@@ -245,7 +304,7 @@ func (s *Service) unknownSnapshot(ctx context.Context, scope, orgID string, wind
 	view.Clusters.RecentWindowStart = now.Add(-duration)
 	for _, feature := range []string{FeatureDeployments, FeatureApprovals, FeatureFleetRollouts} {
 		view.Features = append(view.Features, FeatureMetric{Feature: feature,
-			Rate: RateMetric{Status: "unknown", Reason: reason}})
+			Rate: RateMetric{Status: "unknown", Reason: reason, Trend: RateTrend{Status: "unknown", Reason: reason}}})
 	}
 	return view, nil
 }
@@ -263,12 +322,19 @@ func (s *Service) EvaluateReach(ctx context.Context, ownerScope, orgID, populati
 	if err != nil {
 		return ReachEvaluation{}, err
 	}
-	if fresh, _ := freshState(state, start, s.now().UTC()); !fresh {
+	fresh, _, err := s.aggregateFreshness(ctx, state, ownerScope, orgID, window, start)
+	if err != nil {
+		return ReachEvaluation{}, err
+	}
+	if !fresh {
 		return ReachEvaluation{}, ErrAggregateUnavailable
 	}
 	aggregate, err := s.store.Snapshot(ctx, ownerScope, orgID, window, asOf)
 	if err != nil {
 		return ReachEvaluation{}, fmt.Errorf("%w: %v", ErrAggregateUnavailable, err)
+	}
+	if !rollingSnapshotComplete(aggregate, start) {
+		return ReachEvaluation{}, ErrAggregateUnavailable
 	}
 	var value int64
 	var queryPopulation string

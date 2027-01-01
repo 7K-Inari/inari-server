@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestRefreshWaitsForInFlightFactWriter(t *testing.T) {
+func TestRefreshDoesNotBlockOrSkipInFlightFactWriter(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	ctx := context.Background()
 	asOf := BucketStart(time.Now().UTC())
@@ -17,37 +17,44 @@ func TestRefreshWaitsForInFlightFactWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(ctx) }()
-	if _, err := writer.Exec(ctx, `INSERT INTO adoption_activity_facts
-		(fact_key,org_id,actor_subject,kind,occurred_at,source,source_reference,attribution_source,rule_version)
-		VALUES ('blocked-writer','org:a','subject','user_activity',$1,'server_activity','blocked','authenticated_resource_ownership',$2)`,
-		asOf.Add(-time.Hour), RuleVersion); err != nil {
+	fact := Fact{Key: "concurrent-writer", OrgID: "org:a", ActorSubject: "subject", Kind: FactUserActivity,
+		OccurredAt: asOf.Add(-time.Hour), Source: "server_activity", SourceReference: "blocked", AttributionSource: "authenticated_resource_ownership", RuleVersion: RuleVersion}
+	if _, err := recordFactTx(ctx, writer, fact); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- store.Refresh(context.Background(), asOf) }()
-	completedEarly := false
 	select {
 	case err := <-done:
-		completedEarly = true
 		if err != nil {
-			t.Errorf("Refresh before writer commit: %v", err)
+			t.Fatal(err)
 		}
-	case <-time.After(250 * time.Millisecond):
+	case <-time.After(10 * time.Second):
+		t.Fatal("refresh blocked behind an in-flight fact writer")
 	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !completedEarly {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("Refresh did not resume after writer commit")
-		}
+	// Retrying the same asOf is safe: the committed generation is applied once
+	// through bucket presence rather than skipped behind the old checkpoint.
+	if err := store.Refresh(ctx, asOf); err != nil {
+		t.Fatal(err)
 	}
-	if completedEarly {
-		t.Fatal("Refresh published while an in-flight fact writer could still commit")
+	snapshot, err := store.Snapshot(ctx, ScopeOrganization, "org:a", Window24h, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ActiveUsers != 1 {
+		t.Fatalf("active users after writer commit/retry = %d, want 1", snapshot.ActiveUsers)
+	}
+	if err := store.Refresh(ctx, asOf); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = store.Snapshot(ctx, ScopeOrganization, "org:a", Window24h, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ActiveUsers != 1 {
+		t.Fatalf("idempotent retry changed active users to %d", snapshot.ActiveUsers)
 	}
 }

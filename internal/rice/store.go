@@ -339,48 +339,84 @@ func getProposal(ctx context.Context, q db.Querier, ownerScope, orgID string, id
 	return proposal, nil
 }
 
-func (s *Store) Revisions(ctx context.Context, ownerScope, orgID string, id uuid.UUID) ([]Revision, error) {
-	if _, err := s.Get(ctx, ownerScope, orgID, id); err != nil {
-		return nil, err
+func (s *Store) RevisionsPage(ctx context.Context, ownerScope, orgID string, id uuid.UUID, after int64, limit int) ([]Revision, string, error) {
+	if err := validateOwner(ownerScope, orgID); err != nil || after < 0 || limit < 1 || limit > 100 {
+		return nil, "", ErrNotFound
 	}
-	rows, err := s.database.Pool.Query(ctx, `SELECT revision FROM rice_revisions WHERE proposal_id=$1 ORDER BY revision`, id)
+	var exists bool
+	if err := s.database.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM rice_proposals WHERE id=$1 AND owner_scope=$2
+		AND ((owner_scope='organization' AND org_id=$3) OR (owner_scope='instance' AND org_id IS NULL)))`, id, ownerScope, orgID).Scan(&exists); err != nil {
+		return nil, "", err
+	}
+	if !exists {
+		return nil, "", ErrNotFound
+	}
+	rows, err := s.database.Pool.Query(ctx, `SELECT r.revision,r.title,r.description,r.status,r.impact::text,r.confidence,r.effort::text,r.score::text,
+		r.change_kind,r.created_at,s.population,s.owner_scope,s.org_id,s.window_key,s.window_start,s.window_end,s.value,
+		s.source_query_version,s.aggregate_as_of,s.evaluated_at,s.rule_version
+		FROM rice_revisions r LEFT JOIN rice_reach_snapshots s ON s.proposal_id=r.proposal_id AND s.revision=r.revision
+		WHERE r.proposal_id=$1 AND r.revision>$2 ORDER BY r.revision LIMIT $3`, id, after, limit+1)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer rows.Close()
-	var numbers []int64
+	items := []Revision{}
 	for rows.Next() {
-		var number int64
-		if err := rows.Scan(&number); err != nil {
-			return nil, err
+		revision, err := scanRevision(rows)
+		if err != nil {
+			return nil, "", err
 		}
-		numbers = append(numbers, number)
+		items = append(items, revision)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	revisions := make([]Revision, 0, len(numbers))
-	for _, number := range numbers {
-		revision, err := getRevision(ctx, s.database.Pool, id, number)
-		if err != nil {
-			return nil, err
-		}
-		revisions = append(revisions, revision)
+	next := ""
+	if len(items) > limit {
+		items = items[:limit]
+		next = strconv.FormatInt(items[len(items)-1].Revision, 10)
 	}
-	return revisions, nil
+	return items, next, nil
+}
+
+// ProposalOwner resolves ownership for an already platform-authorized caller.
+// Normal organization reads and mutations continue to require exact ownership.
+func (s *Store) ProposalOwner(ctx context.Context, id uuid.UUID) (string, string, error) {
+	var scope, orgID string
+	err := s.database.Pool.QueryRow(ctx, `SELECT owner_scope,COALESCE(org_id,'') FROM rice_proposals WHERE id=$1`, id).Scan(&scope, &orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("rice: read proposal ownership: %w", err)
+	}
+	return scope, orgID, nil
 }
 
 func getRevision(ctx context.Context, q db.Querier, proposalID uuid.UUID, number int64) (Revision, error) {
+	row := q.QueryRow(ctx, `SELECT r.revision,r.title,r.description,r.status,r.impact::text,r.confidence,r.effort::text,r.score::text,
+		r.change_kind,r.created_at,s.population,s.owner_scope,s.org_id,s.window_key,s.window_start,s.window_end,s.value,
+		s.source_query_version,s.aggregate_as_of,s.evaluated_at,s.rule_version
+		FROM rice_revisions r LEFT JOIN rice_reach_snapshots s ON s.proposal_id=r.proposal_id AND s.revision=r.revision
+		WHERE r.proposal_id=$1 AND r.revision=$2`, proposalID, number)
+	revision, err := scanRevision(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Revision{}, ErrNotFound
+	}
+	return revision, err
+}
+
+type revisionScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanRevision(row revisionScanner) (Revision, error) {
 	var revision Revision
 	var impactText, effortText, scoreText *string
 	var population, reachScope, reachOrg, reachWindow, sourceVersion, ruleVersion *string
 	var windowStart, windowEnd, aggregateAsOf, evaluatedAt *time.Time
 	var reachValue *int64
-	err := q.QueryRow(ctx, `SELECT r.revision,r.title,r.description,r.status,r.impact::text,r.confidence,r.effort::text,r.score::text,
-		r.change_kind,r.created_at,s.population,s.owner_scope,s.org_id,s.window_key,s.window_start,s.window_end,s.value,
-		s.source_query_version,s.aggregate_as_of,s.evaluated_at,s.rule_version
-		FROM rice_revisions r LEFT JOIN rice_reach_snapshots s ON s.proposal_id=r.proposal_id AND s.revision=r.revision
-		WHERE r.proposal_id=$1 AND r.revision=$2`, proposalID, number).Scan(&revision.Revision, &revision.Title,
+	err := row.Scan(&revision.Revision, &revision.Title,
 		&revision.Description, &revision.Status, &impactText, &revision.Confidence, &effortText, &scoreText,
 		&revision.ChangeKind, &revision.CreatedAt, &population, &reachScope, &reachOrg, &reachWindow,
 		&windowStart, &windowEnd, &reachValue, &sourceVersion, &aggregateAsOf, &evaluatedAt, &ruleVersion)

@@ -34,14 +34,14 @@ func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, sta
 	return s.database.WithTx(ctx, func(tx pgx.Tx) error {
 		for orgID := range organizations {
 			if _, err := tx.Exec(ctx, `INSERT INTO adoption_org_daily
-				(day,org_id,rule_version,active_users,logins,active_organization,actively_managed_clusters)
-				SELECT $1::date,$2,$3,
+				(day,org_id,rule_version,as_of,active_users,logins,active_organization,actively_managed_clusters)
+				SELECT $1::date,$2,$3,$4,
 					(SELECT count(DISTINCT actor_subject) FROM adoption_activity_buckets WHERE org_id=$2 AND kind='user_activity' AND bucket_start >= $1 AND bucket_start < $4),
 					(SELECT COALESCE(sum(fact_count),0) FROM adoption_activity_buckets WHERE org_id=$2 AND kind='login' AND bucket_start >= $1 AND bucket_start < $4),
 					EXISTS(SELECT 1 FROM adoption_activity_buckets WHERE org_id=$2 AND kind IN ('user_activity','managed_operation') AND bucket_start >= $1 AND bucket_start < $4),
 					(SELECT count(DISTINCT cluster_id) FROM adoption_activity_buckets WHERE org_id=$2 AND kind='managed_operation' AND cluster_id<>'' AND bucket_start >= $1 AND bucket_start < $4)
 				ON CONFLICT (org_id,day,rule_version) DO UPDATE SET
-					active_users=EXCLUDED.active_users,logins=EXCLUDED.logins,active_organization=EXCLUDED.active_organization,
+					as_of=EXCLUDED.as_of,active_users=EXCLUDED.active_users,logins=EXCLUDED.logins,active_organization=EXCLUDED.active_organization,
 					actively_managed_clusters=EXCLUDED.actively_managed_clusters`, day, orgID, RuleVersion, asOf); err != nil {
 				return fmt.Errorf("adoption: publish daily organization: %w", err)
 			}
@@ -65,24 +65,24 @@ func (s *Store) publishDailyWindow(ctx context.Context, day, asOf time.Time, sta
 				}
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO adoption_feature_daily
-				(day,scope,org_id,feature,rule_version,eligible_organizations,configured_organizations,using_organizations)
-				VALUES ($1::date,'organization',$2,$3,$4,$5,$6,$7)
+				(day,scope,org_id,feature,rule_version,as_of,eligible_organizations,configured_organizations,using_organizations)
+				VALUES ($1::date,'organization',$2,$3,$4,$5,$6,$7,$8)
 				ON CONFLICT (scope,org_id,feature,day,rule_version) DO UPDATE SET
-					eligible_organizations=EXCLUDED.eligible_organizations,configured_organizations=EXCLUDED.configured_organizations,
-					using_organizations=EXCLUDED.using_organizations`, day, state.OrgID, state.Feature, RuleVersion, eligible, configured, using); err != nil {
+					as_of=EXCLUDED.as_of,eligible_organizations=EXCLUDED.eligible_organizations,configured_organizations=EXCLUDED.configured_organizations,
+					using_organizations=EXCLUDED.using_organizations`, day, state.OrgID, state.Feature, RuleVersion, asOf, eligible, configured, using); err != nil {
 				return fmt.Errorf("adoption: publish daily organization feature: %w", err)
 			}
 		}
 		if includeInstance {
 			for feature := range features {
 				if _, err := tx.Exec(ctx, `INSERT INTO adoption_feature_daily
-				(day,scope,org_id,feature,rule_version,eligible_organizations,configured_organizations,using_organizations)
-				SELECT $1::date,'instance','',$2,$3,COALESCE(sum(eligible_organizations),0),
+				(day,scope,org_id,feature,rule_version,as_of,eligible_organizations,configured_organizations,using_organizations)
+				SELECT $1::date,'instance','',$2,$3,$4,COALESCE(sum(eligible_organizations),0),
 					COALESCE(sum(configured_organizations),0),COALESCE(sum(using_organizations),0)
 				FROM adoption_feature_daily WHERE scope='organization' AND feature=$2 AND day=$1::date AND rule_version=$3
 				ON CONFLICT (scope,org_id,feature,day,rule_version) DO UPDATE SET
-					eligible_organizations=EXCLUDED.eligible_organizations,configured_organizations=EXCLUDED.configured_organizations,
-					using_organizations=EXCLUDED.using_organizations`, day, feature, RuleVersion); err != nil {
+					as_of=EXCLUDED.as_of,eligible_organizations=EXCLUDED.eligible_organizations,configured_organizations=EXCLUDED.configured_organizations,
+					using_organizations=EXCLUDED.using_organizations`, day, feature, RuleVersion, asOf); err != nil {
 					return fmt.Errorf("adoption: publish daily instance feature: %w", err)
 				}
 			}

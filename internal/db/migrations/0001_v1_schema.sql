@@ -95,6 +95,7 @@ CREATE TABLE audit_events (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id        TEXT NOT NULL,
     actor         TEXT NOT NULL,
+    actor_class   TEXT NOT NULL DEFAULT 'unknown' CHECK (actor_class IN ('human','machine','unknown')),
     impersonator  TEXT,
     action        TEXT NOT NULL,
     object_type   TEXT NOT NULL,
@@ -887,6 +888,7 @@ CREATE TABLE audit_archive (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id        TEXT NOT NULL,
     actor         TEXT NOT NULL,
+    actor_class   TEXT NOT NULL DEFAULT 'unknown' CHECK (actor_class IN ('human','machine','unknown')),
     impersonator  TEXT,
     action        TEXT NOT NULL,
     object_type   TEXT NOT NULL,
@@ -1776,11 +1778,14 @@ CREATE TABLE adoption_activity_buckets (
     feature       TEXT NOT NULL DEFAULT '',
     cluster_id    TEXT NOT NULL DEFAULT '',
     fact_count    BIGINT NOT NULL CHECK (fact_count > 0),
+    last_generation BIGINT NOT NULL DEFAULT 0 CHECK (last_generation >= 0),
     UNIQUE (bucket_start, org_id, kind, actor_subject, feature, cluster_id)
 );
 
 CREATE INDEX adoption_activity_buckets_expiry_idx ON adoption_activity_buckets (bucket_start, bucket_key);
 CREATE INDEX adoption_activity_buckets_org_idx ON adoption_activity_buckets (org_id, bucket_start, bucket_key);
+CREATE INDEX adoption_activity_buckets_generation_idx ON adoption_activity_buckets (last_generation, bucket_start, bucket_key);
+CREATE INDEX adoption_activity_buckets_kind_idx ON adoption_activity_buckets (kind, bucket_start, org_id, bucket_key);
 
 CREATE TABLE adoption_window_members (
     scope        TEXT NOT NULL CHECK (scope IN ('organization','instance')),
@@ -1796,6 +1801,50 @@ CREATE TABLE adoption_window_members (
     )
 );
 
+CREATE TABLE adoption_window_bucket_presence (
+    window_key   TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    bucket_key   TEXT NOT NULL REFERENCES adoption_activity_buckets(bucket_key) ON DELETE CASCADE,
+    bucket_start TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (window_key,bucket_key)
+);
+
+CREATE INDEX adoption_window_bucket_presence_expiry_idx ON adoption_window_bucket_presence (window_key,bucket_start,bucket_key);
+
+CREATE TABLE adoption_window_state (
+    window_key          TEXT PRIMARY KEY CHECK (window_key IN ('24h','7d','30d')),
+    last_as_of          TIMESTAMPTZ,
+    last_fact_generation BIGINT NOT NULL DEFAULT 0 CHECK (last_fact_generation >= 0),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO adoption_window_state (window_key) VALUES ('24h'),('7d'),('30d');
+
+CREATE TABLE adoption_repair_windows (
+    scope           TEXT NOT NULL CHECK (scope IN ('organization','instance')),
+    org_id          TEXT NOT NULL DEFAULT '',
+    window_key      TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    bucket_start    TIMESTAMPTZ NOT NULL,
+    fact_generation BIGINT NOT NULL CHECK (fact_generation > 0),
+    rule_version    TEXT NOT NULL,
+    PRIMARY KEY (scope,org_id,window_key,bucket_start,rule_version),
+    CONSTRAINT adoption_repair_scope_org CHECK (
+        (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
+    )
+);
+
+CREATE INDEX adoption_repair_windows_generation_idx ON adoption_repair_windows (fact_generation,window_key,scope,org_id);
+
+CREATE TABLE adoption_coverage_gaps (
+    gap_key     TEXT PRIMARY KEY,
+    org_id      TEXT NOT NULL,
+    occurred_at TIMESTAMPTZ NOT NULL,
+    reason      TEXT NOT NULL CHECK (reason IN ('actor_class_unknown','activity_recording_failed')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX adoption_coverage_gaps_window_idx ON adoption_coverage_gaps (org_id,occurred_at,gap_key);
+CREATE INDEX adoption_coverage_gaps_retention_idx ON adoption_coverage_gaps (occurred_at,gap_key);
+
 CREATE TABLE adoption_rolling_aggregates (
     scope                    TEXT NOT NULL CHECK (scope IN ('organization','instance')),
     org_id                   TEXT NOT NULL DEFAULT '',
@@ -1806,6 +1855,8 @@ CREATE TABLE adoption_rolling_aggregates (
     logins                   BIGINT NOT NULL CHECK (logins >= 0),
     active_organizations     BIGINT NOT NULL CHECK (active_organizations >= 0),
     actively_managed_clusters BIGINT NOT NULL CHECK (actively_managed_clusters >= 0),
+    complete                  BOOLEAN NOT NULL DEFAULT FALSE,
+    coverage_start            TIMESTAMPTZ,
     PRIMARY KEY (scope, org_id, window_key, as_of, rule_version),
     CONSTRAINT adoption_rolling_scope_org CHECK (
         (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
@@ -1824,6 +1875,8 @@ CREATE TABLE adoption_feature_rolling (
     eligible_organizations  BIGINT NOT NULL CHECK (eligible_organizations >= 0),
     configured_organizations BIGINT NOT NULL CHECK (configured_organizations >= 0),
     using_organizations     BIGINT NOT NULL CHECK (using_organizations >= 0),
+    complete                BOOLEAN NOT NULL DEFAULT FALSE,
+    coverage_start          TIMESTAMPTZ,
     PRIMARY KEY (scope, org_id, window_key, feature, as_of, rule_version),
     CONSTRAINT adoption_feature_scope_org CHECK (
         (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
@@ -1836,6 +1889,7 @@ CREATE TABLE adoption_org_daily (
     day                      DATE NOT NULL,
     org_id                   TEXT NOT NULL,
     rule_version             TEXT NOT NULL,
+    as_of                    TIMESTAMPTZ,
     active_users             BIGINT NOT NULL CHECK (active_users >= 0),
     logins                   BIGINT NOT NULL CHECK (logins >= 0),
     active_organization      BOOLEAN NOT NULL,
@@ -1851,6 +1905,7 @@ CREATE TABLE adoption_feature_daily (
     org_id                   TEXT NOT NULL DEFAULT '',
     feature                  TEXT NOT NULL CHECK (feature IN ('deployments','approvals','fleet_rollouts')),
     rule_version             TEXT NOT NULL,
+    as_of                    TIMESTAMPTZ,
     eligible_organizations   BIGINT NOT NULL CHECK (eligible_organizations >= 0),
     configured_organizations BIGINT NOT NULL CHECK (configured_organizations >= 0),
     using_organizations      BIGINT NOT NULL CHECK (using_organizations >= 0),
@@ -1878,6 +1933,7 @@ CREATE TABLE adoption_refresh_state (
     last_success_at       TIMESTAMPTZ,
     source_watermark      TIMESTAMPTZ,
     coverage_start        TIMESTAMPTZ,
+    detail_retention_floor TIMESTAMPTZ,
     rule_version          TEXT NOT NULL DEFAULT 'adoption-rules-v1',
     last_error_code       TEXT NOT NULL DEFAULT '',
     repair_pending        BOOLEAN NOT NULL DEFAULT FALSE,

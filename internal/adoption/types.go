@@ -54,6 +54,8 @@ type RollingAggregate struct {
 	Logins                  int64
 	ActiveOrganizations     int64
 	ActivelyManagedClusters int64
+	Complete                bool
+	CoverageStart           *time.Time
 }
 
 type FeatureState struct {
@@ -67,6 +69,8 @@ type FeatureAggregate struct {
 	EligibleOrganizations   int64
 	ConfiguredOrganizations int64
 	UsingOrganizations      int64
+	Complete                bool
+	CoverageStart           *time.Time
 }
 
 type ClusterCurrentState struct {
@@ -82,6 +86,14 @@ type CountTrend struct {
 	AbsoluteChange *int64   `json:"absoluteChange,omitempty"`
 	PercentChange  *float64 `json:"percentChange,omitempty"`
 	Reason         string   `json:"reason,omitempty"`
+}
+
+type RateTrend struct {
+	Status                         string   `json:"status"`
+	PreviousRate                   *float64 `json:"previousRate,omitempty"`
+	AbsoluteChangePercentagePoints *float64 `json:"absoluteChangePercentagePoints,omitempty"`
+	PercentChange                  *float64 `json:"percentChange,omitempty"`
+	Reason                         string   `json:"reason,omitempty"`
 }
 
 func (w Window) Duration() (time.Duration, error) {
@@ -114,6 +126,22 @@ func BucketStart(value time.Time) time.Time {
 }
 
 func IsSmallCohort(activeUsers int64) bool { return activeUsers > 0 && activeUsers < 5 }
+
+func CompareRateTrend(current float64, previous *float64) RateTrend {
+	if previous == nil {
+		return RateTrend{Status: "unknown", Reason: "insufficient_history"}
+	}
+	previousValue := *previous
+	absolutePercentagePoints := (current - previousValue) * 100
+	trend := RateTrend{Status: "ok", PreviousRate: &previousValue, AbsoluteChangePercentagePoints: &absolutePercentagePoints}
+	if previousValue == 0 {
+		trend.Reason = "zero_baseline"
+		return trend
+	}
+	percent := (current - previousValue) / previousValue * 100
+	trend.PercentChange = &percent
+	return trend
+}
 
 func CompareCountTrend(current int64, previous *int64) CountTrend {
 	if previous == nil {

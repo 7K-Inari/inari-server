@@ -21,6 +21,9 @@ func TestServiceFreshnessRatesTrendsReachAndDORA(t *testing.T) {
 		OccurredAt: asOf.Add(-time.Hour), Source: "outbox", SourceReference: "deploy", AttributionSource: "outbox_workflow_ownership", RuleVersion: RuleVersion}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.database.Pool.Exec(ctx, `UPDATE adoption_refresh_state SET coverage_start=$1 WHERE id=1`, asOf.Add(-61*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Refresh(ctx, asOf.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +37,9 @@ func TestServiceFreshnessRatesTrendsReachAndDORA(t *testing.T) {
 		{OrgID: "org:b", Feature: FeatureApprovals, Enabled: false, Configured: false},
 		{OrgID: "org:a", Feature: FeatureFleetRollouts, Enabled: false, Configured: false},
 		{OrgID: "org:b", Feature: FeatureFleetRollouts, Enabled: false, Configured: false},
+	}
+	if err := store.PublishFeatureStates(ctx, asOf.Add(-24*time.Hour), states); err != nil {
+		t.Fatal(err)
 	}
 	if err := store.PublishFeatureStates(ctx, asOf, states); err != nil {
 		t.Fatal(err)
@@ -57,8 +63,26 @@ func TestServiceFreshnessRatesTrendsReachAndDORA(t *testing.T) {
 	if feature.Rate.Status != "ok" || feature.Rate.Numerator != 1 || feature.Rate.Denominator != 1 || !feature.Used {
 		t.Errorf("deployment feature = %+v, want 1/1 and used", feature)
 	}
+	if feature.Rate.Trend.Status != "ok" || feature.Rate.Trend.AbsoluteChangePercentagePoints == nil ||
+		*feature.Rate.Trend.AbsoluteChangePercentagePoints != 100 || feature.Rate.Trend.Reason != "zero_baseline" {
+		t.Errorf("deployment rate trend = %+v, want +100 percentage points with zero baseline", feature.Rate.Trend)
+	}
 	if got := findFeatureMetric(view.Features, FeatureApprovals); got.Rate.Status != "not_applicable" {
 		t.Errorf("disabled feature = %+v, want not_applicable", got)
+	}
+	if err := store.RecordCoverageGap(ctx, "previous-only-gap", "org:a", asOf.Add(-25*time.Hour), "activity_recording_failed"); err != nil {
+		t.Fatal(err)
+	}
+	view, err = service.Snapshot(ctx, ScopeOrganization, "org:a", Window24h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.ActiveUsers.Status != "ok" || view.ActiveUsers.Trend.Status != "unknown" || view.ActiveUsers.Trend.Reason != "insufficient_history" {
+		t.Fatalf("previous-only gap did not suppress count trend: %+v", view.ActiveUsers)
+	}
+	feature = findFeatureMetric(view.Features, FeatureDeployments)
+	if feature.Rate.Status != "ok" || feature.Rate.Trend.Status != "unknown" || feature.Rate.Trend.Reason != "insufficient_history" {
+		t.Fatalf("previous-only gap did not suppress rate trend: %+v", feature.Rate)
 	}
 	reach, err := service.EvaluateReach(ctx, ScopeOrganization, "org:a", "active_users", Window24h)
 	if err != nil {

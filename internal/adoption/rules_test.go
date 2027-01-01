@@ -28,9 +28,24 @@ func TestMeaningfulReadRegistryIsExact(t *testing.T) {
 
 func TestRequiredExistingWritesAreRegistered(t *testing.T) {
 	for _, action := range []string{"gitrepo.registered", "gitrepo.updated", "gitrepo.unregistered", "addon.adopted", "addon.updated", "addon.prune_enabled", "addon.deleted", "iam.apply", "user_git.connected", "user_git.disconnected", "member.added"} {
-		if !ClassifyAuditEvent(types.AuditEvent{Actor: "subject-a", Action: action}).UserActivity {
+		if !ClassifyAuditEvent(types.AuditEvent{Actor: "subject-a", ActorClass: types.ActorClassHuman, Action: action}).UserActivity {
 			t.Errorf("existing user write %q is missing from the positive registry", action)
 		}
+	}
+}
+
+func TestAuditClassificationRequiresPositiveHumanProvenance(t *testing.T) {
+	machine := ClassifyAuditEvent(types.AuditEvent{Actor: "service-1", ActorClass: types.ActorClassMachine, Action: "deploy.requested"})
+	if machine.UserActivity || machine.QuarantineReason != "" {
+		t.Fatalf("machine actor classification = %+v, want explicit exclusion", machine)
+	}
+	unknown := ClassifyAuditEvent(types.AuditEvent{Actor: "service-1", ActorClass: types.ActorClassUnknown, Action: "deploy.requested"})
+	if unknown.UserActivity || unknown.QuarantineReason != "actor_class_unknown" {
+		t.Fatalf("unknown actor classification = %+v, want quarantine", unknown)
+	}
+	human := ClassifyAuditEvent(types.AuditEvent{Actor: "user:subject-1", ActorClass: types.ActorClassHuman, Action: "deploy.requested"})
+	if !human.UserActivity || CanonicalActorSubject("user:subject-1") != "subject-1" {
+		t.Fatalf("human actor classification = %+v", human)
 	}
 }
 
@@ -43,8 +58,8 @@ func TestAuditClassificationSeparatesUsersAutomationAndManagedOperations(t *test
 		feature   string
 		clusterID string
 	}{
-		{name: "human deploy request", event: types.AuditEvent{Actor: "subject-1", Action: "deploy.requested", ObjectType: "resource_instance", ObjectID: "instance-1"}, user: true},
-		{name: "human approval rejection is successful feature use", event: types.AuditEvent{Actor: "subject-1", Action: "approval.rejected"}, user: true, feature: FeatureApprovals},
+		{name: "human deploy request", event: types.AuditEvent{Actor: "subject-1", ActorClass: types.ActorClassHuman, Action: "deploy.requested", ObjectType: "resource_instance", ObjectID: "instance-1"}, user: true},
+		{name: "human approval rejection is successful feature use", event: types.AuditEvent{Actor: "subject-1", ActorClass: types.ActorClassHuman, Action: "approval.rejected"}, user: true, feature: FeatureApprovals},
 		{name: "automation impersonation is not a user", event: types.AuditEvent{Actor: "subject-1", Impersonator: "user:tenant-acme-automation", Action: "deploy.requested"}},
 		{name: "agent status is ignored", event: types.AuditEvent{Actor: "agent:cluster-1", Action: "instance.status"}},
 		{name: "heartbeat is ignored", event: types.AuditEvent{Actor: "agent:cluster-1", Action: "capabilities.ingested"}},

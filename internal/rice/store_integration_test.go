@@ -124,12 +124,27 @@ func TestRiceLifecycleHistoryAndOptimisticConcurrency(t *testing.T) {
 	if _, err := store.UpdateDraft(ctx, "organization", "org:a", proposal.ID, 5, "forbidden", "", "engineer"); !errors.Is(err, ErrFinalized) {
 		t.Fatalf("finalized update error = %v, want ErrFinalized", err)
 	}
-	history, err := store.Revisions(ctx, "organization", "org:a", proposal.ID)
+	history, next, err := store.RevisionsPage(ctx, "organization", "org:a", proposal.ID, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if next != "" {
+		t.Fatalf("unexpected revision page cursor %q", next)
+	}
 	if len(history) != 5 || history[0].Revision != 1 || history[4].Revision != 5 || history[4].Reach == nil || history[4].Reach.Value != 200 {
 		t.Fatalf("history = %+v, want five complete immutable revisions", history)
+	}
+	page, next, err := store.RevisionsPage(ctx, "organization", "org:a", proposal.ID, 1, 2)
+	if err != nil || len(page) != 2 || page[0].Revision != 2 || page[1].Revision != 3 || next != "3" {
+		t.Fatalf("bounded revision page = %+v next=%q err=%v", page, next, err)
+	}
+	ownerScope, ownerOrg, err := store.ProposalOwner(ctx, proposal.ID)
+	if err != nil || ownerScope != "organization" || ownerOrg != "org:a" {
+		t.Fatalf("platform owner lookup = %s/%s, err=%v", ownerScope, ownerOrg, err)
+	}
+	listed, listNext, err := store.ListPage(ctx, "organization", "org:a", "finalized", "", 100)
+	if err != nil || len(listed) != 1 || listed[0].ID != proposal.ID || listed[0].Head.Revision != 5 || listNext != "" {
+		t.Fatalf("set-based proposal page = %+v next=%q err=%v", listed, listNext, err)
 	}
 	assertAuditCount(t, store, proposal.ID, 5)
 

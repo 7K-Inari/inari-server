@@ -2,7 +2,9 @@ package adoption
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -18,7 +20,20 @@ func NewRunner(store *Store, service *Service, interval time.Duration, batch int
 	return &Runner{store: store, service: service, interval: interval, batch: batch, now: time.Now}
 }
 
-func (r *Runner) RunOnce(ctx context.Context) error {
+func (r *Runner) RunOnce(ctx context.Context) (returnErr error) {
+	defer func() {
+		if returnErr == nil || r == nil || r.store == nil {
+			return
+		}
+		code := "refresh_failed"
+		if errors.Is(returnErr, ErrRefreshGenerationChanged) {
+			code = "repair_pending"
+		}
+		if err := r.store.PublishRefreshFailure(context.WithoutCancel(ctx), code); err != nil {
+			slog.ErrorContext(ctx, "adoption refresh failure could not be recorded", "error", err)
+		}
+		slog.ErrorContext(ctx, "adoption refresh failed", "code", code, "error", returnErr)
+	}()
 	if r == nil || r.store == nil || r.service == nil {
 		return fmt.Errorf("adoption: runner dependencies are required")
 	}
@@ -62,7 +77,9 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 // Run executes an immediate pass and then the configured schedule. Leader
 // election is owned by the caller's existing leader-leased runtime.
 func (r *Runner) Run(ctx context.Context) {
-	_ = r.RunOnce(ctx)
+	if err := r.RunOnce(ctx); err != nil {
+		slog.DebugContext(ctx, "initial adoption refresh did not complete", "error", err)
+	}
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 	for {
@@ -70,7 +87,9 @@ func (r *Runner) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = r.RunOnce(ctx)
+			if err := r.RunOnce(ctx); err != nil {
+				slog.DebugContext(ctx, "scheduled adoption refresh did not complete", "error", err)
+			}
 		}
 	}
 }

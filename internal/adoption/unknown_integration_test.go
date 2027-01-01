@@ -87,6 +87,9 @@ func TestMissingFeatureSnapshotIsUnknownNotHandlerError(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	ctx := context.Background()
 	asOf := BucketStart(time.Now().UTC())
+	if _, err := store.database.Pool.Exec(ctx, `UPDATE adoption_refresh_state SET coverage_start=$1 WHERE id=1`, asOf.Add(-31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Refresh(ctx, asOf); err != nil {
 		t.Fatal(err)
 	}

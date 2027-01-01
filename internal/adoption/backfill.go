@@ -30,6 +30,9 @@ type BackfillResult struct {
 	Facts      int
 	Mismatches int
 	Complete   bool
+
+	expectedFacts map[string]struct{}
+	expectedGaps  map[string]struct{}
 }
 
 func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (BackfillResult, error) {
@@ -38,6 +41,10 @@ func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (Backfill
 		return BackfillResult{}, err
 	}
 	result := BackfillResult{}
+	if request.Verify {
+		result.expectedFacts = map[string]struct{}{}
+		result.expectedGaps = map[string]struct{}{}
+	}
 	complete := true
 	for _, source := range []string{"audit_hot", "audit_archive"} {
 		done, err := s.backfillAuditSource(ctx, request, source, &result)
@@ -54,6 +61,11 @@ func (s *Store) Backfill(ctx context.Context, request BackfillRequest) (Backfill
 		return result, err
 	}
 	result.Complete = complete && done
+	if result.Complete && request.Verify {
+		if err := s.verifyProjection(ctx, request, &result); err != nil {
+			return result, err
+		}
+	}
 	if result.Complete && request.OrgID == "" && !request.Verify {
 		err := s.database.WithTx(ctx, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `UPDATE adoption_refresh_state SET
@@ -120,7 +132,7 @@ func (s *Store) backfillAuditSource(ctx context.Context, request BackfillRequest
 		return false, err
 	}
 	for result.Batches < request.MaxBatches {
-		query := `SELECT id,org_id,actor,COALESCE(impersonator,''),action,object_type,object_id,created_at FROM ` + table + `
+		query := `SELECT id,org_id,actor,actor_class,COALESCE(impersonator,''),action,object_type,object_id,created_at FROM ` + table + `
 			WHERE created_at >= $1 AND created_at < $2 AND ($3 = '' OR org_id = $3)
 			  AND ((NOT $4) OR created_at > $5 OR (created_at = $5 AND id > $6))
 			ORDER BY created_at,id LIMIT $7`
@@ -131,7 +143,7 @@ func (s *Store) backfillAuditSource(ctx context.Context, request BackfillRequest
 		var batch []auditSourceRow
 		for rows.Next() {
 			var row auditSourceRow
-			if err := rows.Scan(&row.id, &row.event.OrgID, &row.event.Actor, &row.event.Impersonator, &row.event.Action,
+			if err := rows.Scan(&row.id, &row.event.OrgID, &row.event.Actor, &row.event.ActorClass, &row.event.Impersonator, &row.event.Action,
 				&row.event.ObjectType, &row.event.ObjectID, &row.event.CreatedAt); err != nil {
 				rows.Close()
 				return false, err
@@ -150,10 +162,27 @@ func (s *Store) backfillAuditSource(ctx context.Context, request BackfillRequest
 		err = s.database.WithTx(ctx, func(tx pgx.Tx) error {
 			for _, row := range batch {
 				classification := ClassifyAuditEvent(row.event)
+				if classification.QuarantineReason != "" {
+					gapKey := "audit:" + row.event.ID + ":actor-class"
+					if request.Verify {
+						result.expectedGaps[gapKey] = struct{}{}
+					}
+					missing, err := processCoverageGap(ctx, tx, gapKey, row.event.OrgID,
+						row.event.CreatedAt, classification.QuarantineReason, request.Verify)
+					if err != nil {
+						return err
+					}
+					if missing {
+						mismatches++
+					}
+				}
 				if classification.UserActivity {
-					fact := Fact{Key: "audit:" + row.event.ID + ":user", OrgID: row.event.OrgID, ActorSubject: row.event.Actor,
+					fact := Fact{Key: "audit:" + row.event.ID + ":user", OrgID: row.event.OrgID, ActorSubject: CanonicalActorSubject(row.event.Actor),
 						Kind: FactUserActivity, Feature: classification.Feature, OccurredAt: row.event.CreatedAt, Source: source,
 						SourceReference: row.event.ID, AttributionSource: "audit_event_time_ownership", RuleVersion: RuleVersion}
+					if request.Verify {
+						result.expectedFacts[fact.Key] = struct{}{}
+					}
 					ok, missing, err := processBackfillFact(ctx, tx, fact, request.Verify)
 					if err != nil {
 						return err
@@ -169,6 +198,9 @@ func (s *Store) backfillAuditSource(ctx context.Context, request BackfillRequest
 					fact := Fact{Key: "audit:" + row.event.ID + ":managed", OrgID: row.event.OrgID, Kind: FactManagedOperation,
 						Feature: classification.Feature, ClusterID: classification.ClusterID, OccurredAt: row.event.CreatedAt, Source: source,
 						SourceReference: row.event.ID, AttributionSource: "audit_event_time_ownership", RuleVersion: RuleVersion}
+					if request.Verify {
+						result.expectedFacts[fact.Key] = struct{}{}
+					}
 					ok, missing, err := processBackfillFact(ctx, tx, fact, request.Verify)
 					if err != nil {
 						return err
@@ -215,16 +247,50 @@ func recordNormalizedFactTx(ctx context.Context, tx pgx.Tx, fact Fact) (bool, er
 	return recordFactTx(ctx, tx, normalized)
 }
 
+func processCoverageGap(ctx context.Context, tx pgx.Tx, key, orgID string, occurredAt time.Time, reason string, verify bool) (bool, error) {
+	if verify {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM adoption_coverage_gaps WHERE gap_key=$1)`, key).Scan(&exists); err != nil {
+			return false, err
+		}
+		return !exists, nil
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO adoption_coverage_gaps (gap_key,org_id,occurred_at,reason)
+		VALUES ($1,$2,$3,$4) ON CONFLICT (gap_key) DO NOTHING`, key, orgID, occurredAt.UTC(), reason)
+	return false, err
+}
+
 func processBackfillFact(ctx context.Context, tx pgx.Tx, fact Fact, verify bool) (bool, bool, error) {
 	if !verify {
 		inserted, err := recordNormalizedFactTx(ctx, tx, fact)
 		return inserted, false, err
 	}
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM adoption_activity_facts WHERE fact_key=$1)`, fact.Key).Scan(&exists); err != nil {
+	normalized, err := normalizeFact(fact)
+	if err != nil {
 		return false, false, err
 	}
-	return false, !exists, nil
+	var stored Fact
+	err = tx.QueryRow(ctx, `SELECT org_id,COALESCE(actor_subject,''),kind,COALESCE(feature,''),COALESCE(cluster_id,''),occurred_at,
+		source,source_reference,attribution_source,rule_version FROM adoption_activity_facts WHERE fact_key=$1`, normalized.Key).
+		Scan(&stored.OrgID, &stored.ActorSubject, &stored.Kind, &stored.Feature, &stored.ClusterID, &stored.OccurredAt,
+			&stored.Source, &stored.SourceReference, &stored.AttributionSource, &stored.RuleVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	stored.Key = normalized.Key
+	stored.OccurredAt = stored.OccurredAt.UTC()
+	mismatch := stored.OrgID != normalized.OrgID || stored.ActorSubject != normalized.ActorSubject || stored.Kind != normalized.Kind ||
+		stored.Feature != normalized.Feature || stored.ClusterID != normalized.ClusterID || !stored.OccurredAt.Equal(normalized.OccurredAt) ||
+		stored.SourceReference != normalized.SourceReference || stored.AttributionSource != normalized.AttributionSource || stored.RuleVersion != normalized.RuleVersion
+	if normalized.Source == "audit_hot" || normalized.Source == "audit_archive" {
+		mismatch = mismatch || (stored.Source != "audit_hot" && stored.Source != "audit_archive")
+	} else {
+		mismatch = mismatch || stored.Source != normalized.Source
+	}
+	return false, mismatch, nil
 }
 
 func backfillCursorName(request BackfillRequest, source string) string {
@@ -303,6 +369,9 @@ func (s *Store) backfillOutbox(ctx context.Context, request BackfillRequest, res
 				}
 				if !ok {
 					continue
+				}
+				if request.Verify {
+					result.expectedFacts[fact.Key] = struct{}{}
 				}
 				insertedFact, missing, err := processBackfillFact(ctx, tx, fact, request.Verify)
 				if err != nil {

@@ -68,7 +68,7 @@ func (s *Store) PruneRetentionPolicy(ctx context.Context, now time.Time, batch i
 			{`DELETE FROM adoption_activity_facts WHERE ctid IN (
 				SELECT ctid FROM adoption_activity_facts WHERE occurred_at < $1 ORDER BY occurred_at,fact_key LIMIT $2)`, []any{detailCutoff, batch}},
 			{`DELETE FROM adoption_event_receipts WHERE ctid IN (
-				SELECT ctid FROM adoption_event_receipts WHERE received_at < $1 ORDER BY received_at,event_id LIMIT $2)`, []any{cutoff, batch}},
+				SELECT ctid FROM adoption_event_receipts WHERE received_at < $1 ORDER BY received_at,event_id LIMIT $2)`, []any{detailCutoff, batch}},
 			{`DELETE FROM adoption_coverage_gaps WHERE ctid IN (
 				SELECT ctid FROM adoption_coverage_gaps WHERE occurred_at < $1 ORDER BY occurred_at,gap_key LIMIT $2)`, []any{detailCutoff, batch}},
 			{`DELETE FROM adoption_repair_windows WHERE ctid IN (

@@ -150,7 +150,7 @@ func TestPlatformGetUsesResolvedExactOwnership(t *testing.T) {
 }
 
 func TestPlatformListUsesSetBasedPages(t *testing.T) {
-	cursor := uuid.New().String()
+	after := uuid.New().String()
 	for _, test := range []struct {
 		name      string
 		orgFilter string
@@ -173,20 +173,25 @@ func TestPlatformListUsesSetBasedPages(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := &fakeHTTPStore{listItems: test.items, listNext: "next-page"}
+			next := uuid.New().String()
+			store := &fakeHTTPStore{listItems: test.items, listNext: next}
 			handler := &Handler{store: store, auth: fakeHTTPAuthorization{identity: &authn.Identity{Subject: "admin"}}}
-			in := &platformListInput{Org: test.orgFilter, Status: "draft", Cursor: cursor, Limit: 2}
+			in := &platformListInput{Org: test.orgFilter, Status: "draft", Cursor: encodeRiceListCursor(test.wantScope, test.orgFilter, "draft", after), Limit: 2}
 
 			out, err := handler.listPlatform(context.Background(), in)
 			if err != nil {
 				t.Fatalf("listPlatform: %v", err)
 			}
-			wantCall := httpListCall{scope: test.wantScope, orgID: test.orgFilter, status: "draft", after: cursor, limit: 2}
+			wantCall := httpListCall{scope: test.wantScope, orgID: test.orgFilter, status: "draft", after: after, limit: 2}
 			if len(store.listCalls) != 1 || store.listCalls[0] != wantCall {
 				t.Fatalf("ListPage calls = %+v, want %+v", store.listCalls, wantCall)
 			}
-			if len(out.Body.Items) != len(test.items) || out.Body.NextCursor != "next-page" {
-				t.Fatalf("list output = %+v, want %d items and next cursor", out.Body, len(test.items))
+			if len(out.Body.Items) != len(test.items) {
+				t.Fatalf("list output = %+v, want %d items", out.Body, len(test.items))
+			}
+			decodedNext, err := decodeRiceListCursor(out.Body.NextCursor, test.wantScope, test.orgFilter, "draft")
+			if err != nil || decodedNext != next {
+				t.Fatalf("next cursor = %q decoded=%q err=%v, want %q", out.Body.NextCursor, decodedNext, err, next)
 			}
 		})
 	}
@@ -229,8 +234,25 @@ func TestProposalListPreservesInfrastructureErrors(t *testing.T) {
 	}
 	var statusErr huma.StatusError
 	handler = &Handler{store: &fakeHTTPStore{listErr: ErrInvalidListQuery}}
-	if _, err := handler.list(context.Background(), "organization", "org:a", "", "bad", 25); !errors.As(err, &statusErr) || statusErr.GetStatus() != 400 {
+	if _, err := handler.list(context.Background(), "organization", "org:a", "", "", 25); !errors.As(err, &statusErr) || statusErr.GetStatus() != 400 {
 		t.Fatalf("validation error = %v, want HTTP 400", err)
+	}
+}
+
+func TestProposalListCursorIsBoundToFilters(t *testing.T) {
+	after := uuid.New().String()
+	cursor := encodeRiceListCursor("organization", "org:a", "draft", after)
+	if got, err := decodeRiceListCursor(cursor, "organization", "org:a", "draft"); err != nil || got != after {
+		t.Fatalf("matching cursor decoded=%q err=%v", got, err)
+	}
+	for _, filters := range []struct{ scope, orgID, status string }{
+		{scope: "organization", orgID: "org:b", status: "draft"},
+		{scope: "organization", orgID: "org:a", status: "finalized"},
+		{scope: "", orgID: "", status: "draft"},
+	} {
+		if _, err := decodeRiceListCursor(cursor, filters.scope, filters.orgID, filters.status); err == nil {
+			t.Errorf("cursor accepted changed filters %+v", filters)
+		}
 	}
 }
 

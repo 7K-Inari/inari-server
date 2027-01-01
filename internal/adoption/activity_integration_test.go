@@ -130,6 +130,24 @@ func TestLoginEventIDIsScopedToOrganizationAndActor(t *testing.T) {
 	}
 }
 
+func TestLoginReplaySurvivesNonAlignedRetentionBoundary(t *testing.T) {
+	store := newAdoptionDatabase(t)
+	recorder := NewActivityRecorder(store)
+	receivedAt := time.Date(2026, time.January, 15, 12, 2, 0, 0, time.UTC)
+	recorder.now = func() time.Time { return receivedAt }
+	ctx := context.Background()
+	event := LoginEvent{OrgID: "org:a", ActorSubject: "actor-a", ActorClass: types.ActorClassHuman, EventID: uuid.New(), ContractVersion: "v1"}
+	if replayed, err := recorder.RecordLogin(ctx, event); err != nil || replayed {
+		t.Fatalf("initial login replay=%t err=%v", replayed, err)
+	}
+	if _, err := store.PruneRetention(ctx, receivedAt.Add(35*24*time.Hour+time.Second), 500); err != nil {
+		t.Fatal(err)
+	}
+	if replayed, err := recorder.RecordLogin(ctx, event); err != nil || !replayed {
+		t.Fatalf("post-retention replay=%t err=%v, want durable idempotent replay", replayed, err)
+	}
+}
+
 func TestConcurrentLoginRateLimitSerializesPerActorAndOrg(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	recorder := NewActivityRecorder(store)

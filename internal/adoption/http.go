@@ -3,8 +3,10 @@ package adoption
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -182,7 +184,7 @@ func (h *Handler) platformOrganizations(ctx context.Context, in *platformOrganiz
 	if _, err := h.auth.AuthorizePlatform(ctx); err != nil {
 		return nil, err
 	}
-	after, err := decodeAnalyticsCursor(in.Cursor)
+	after, err := decodeAnalyticsCursor(in.Cursor, Window(in.Window))
 	if err != nil {
 		return nil, huma.Error400BadRequest("invalid organization cursor")
 	}
@@ -192,24 +194,46 @@ func (h *Handler) platformOrganizations(ctx context.Context, in *platformOrganiz
 	}
 	out := &platformOrganizationsOutput{}
 	out.Body.Items = items
-	out.Body.NextCursor = encodeAnalyticsCursor(next)
+	out.Body.NextCursor = encodeAnalyticsCursor(Window(in.Window), next)
 	return out, nil
 }
 
-func encodeAnalyticsCursor(value string) string {
+type analyticsCursor struct {
+	Version int    `json:"v"`
+	Window  Window `json:"window"`
+	After   string `json:"after"`
+}
+
+func encodeAnalyticsCursor(window Window, value string) string {
 	if value == "" {
 		return ""
 	}
-	return base64.RawURLEncoding.EncodeToString([]byte("v1:" + value))
+	raw, _ := json.Marshal(analyticsCursor{Version: 1, Window: window, After: value})
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func decodeAnalyticsCursor(value string) (string, error) {
+func decodeAnalyticsCursor(value string, window Window) (string, error) {
 	if value == "" {
 		return "", nil
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil || !strings.HasPrefix(string(decoded), "v1:") || strings.ContainsAny(string(decoded), "\x00\r\n\t") {
+	if err != nil {
 		return "", fmt.Errorf("invalid analytics cursor")
 	}
-	return strings.TrimPrefix(string(decoded), "v1:"), nil
+	decoder := json.NewDecoder(strings.NewReader(string(decoded)))
+	decoder.DisallowUnknownFields()
+	var cursor analyticsCursor
+	if err := decoder.Decode(&cursor); err != nil {
+		return "", fmt.Errorf("invalid analytics cursor")
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("invalid analytics cursor")
+	}
+	if cursor.Version != 1 || cursor.Window != window || cursor.After == "" || strings.ContainsAny(cursor.After, "\x00\r\n\t") {
+		return "", fmt.Errorf("invalid analytics cursor")
+	}
+	if _, err := window.Duration(); err != nil {
+		return "", fmt.Errorf("invalid analytics cursor")
+	}
+	return cursor.After, nil
 }

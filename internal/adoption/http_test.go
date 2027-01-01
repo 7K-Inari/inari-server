@@ -85,6 +85,19 @@ func TestLoginBodyIsStrictAndRouteLimited(t *testing.T) {
 	}
 }
 
+func TestAnalyticsCursorBindsWindowAndRejectsEmptyPayload(t *testing.T) {
+	cursor := encodeAnalyticsCursor(Window24h, "org:a")
+	if got, err := decodeAnalyticsCursor(cursor, Window24h); err != nil || got != "org:a" {
+		t.Fatalf("matching analytics cursor decoded=%q err=%v", got, err)
+	}
+	if _, err := decodeAnalyticsCursor(cursor, Window30d); err == nil {
+		t.Fatal("analytics cursor accepted a changed window")
+	}
+	if _, err := decodeAnalyticsCursor("djE6", Window24h); err == nil {
+		t.Fatal("legacy empty analytics cursor was accepted")
+	}
+}
+
 func TestLoginActorFailuresMapToExplicitHTTPStatus(t *testing.T) {
 	identity := &authn.Identity{Subject: "subject-a", Organizations: []string{"a"}, ActorClass: types.ActorClassHuman}
 	body := fmt.Sprintf(`{"version":"v1","eventId":%q}`, loginEventID)

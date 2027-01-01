@@ -2,8 +2,12 @@ package rice
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -115,13 +119,13 @@ func (h *Handler) create(ctx context.Context, owner proposalOwner, body createPr
 type organizationListInput struct {
 	Org    string `path:"org"`
 	Status string `query:"status" enum:"draft,finalized"`
-	Cursor string `query:"cursor" maxLength:"128"`
+	Cursor string `query:"cursor" maxLength:"2048"`
 	Limit  int    `query:"limit" minimum:"1" maximum:"100" default:"25"`
 }
 type platformListInput struct {
 	Org    string `query:"org" maxLength:"512"`
 	Status string `query:"status" enum:"draft,finalized"`
-	Cursor string `query:"cursor" maxLength:"128"`
+	Cursor string `query:"cursor" maxLength:"2048"`
 	Limit  int    `query:"limit" minimum:"1" maximum:"100" default:"25"`
 }
 type proposalListOutput struct {
@@ -149,7 +153,11 @@ func (h *Handler) listPlatform(ctx context.Context, in *platformListInput) (*pro
 	return h.list(ctx, scope, in.Org, in.Status, in.Cursor, in.Limit)
 }
 func (h *Handler) list(ctx context.Context, scope, orgID, status, cursor string, limit int) (*proposalListOutput, error) {
-	items, next, err := h.store.ListPage(ctx, scope, orgID, status, cursor, limit)
+	after, err := decodeRiceListCursor(cursor, scope, orgID, status)
+	if err != nil {
+		return nil, huma.Error400BadRequest("invalid proposal list query")
+	}
+	items, next, err := h.store.ListPage(ctx, scope, orgID, status, after, limit)
 	if errors.Is(err, ErrInvalidListQuery) {
 		return nil, huma.Error400BadRequest("invalid proposal list query")
 	}
@@ -158,8 +166,51 @@ func (h *Handler) list(ctx context.Context, scope, orgID, status, cursor string,
 	}
 	out := &proposalListOutput{}
 	out.Body.Items = items
-	out.Body.NextCursor = next
+	out.Body.NextCursor = encodeRiceListCursor(scope, orgID, status, next)
 	return out, nil
+}
+
+type riceListCursor struct {
+	Version    int    `json:"v"`
+	OwnerScope string `json:"scope"`
+	OrgID      string `json:"orgId,omitempty"`
+	Status     string `json:"status,omitempty"`
+	After      string `json:"after"`
+}
+
+func encodeRiceListCursor(scope, orgID, status, after string) string {
+	if after == "" {
+		return ""
+	}
+	raw, _ := json.Marshal(riceListCursor{Version: 1, OwnerScope: scope, OrgID: orgID, Status: status, After: after})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeRiceListCursor(value, scope, orgID, status string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return "", ErrInvalidListQuery
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	var cursor riceListCursor
+	if err := decoder.Decode(&cursor); err != nil {
+		return "", ErrInvalidListQuery
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return "", ErrInvalidListQuery
+	}
+	if cursor.Version != 1 || cursor.OwnerScope != scope || cursor.OrgID != orgID || cursor.Status != status || cursor.After == "" {
+		return "", ErrInvalidListQuery
+	}
+	after, err := uuid.Parse(cursor.After)
+	if err != nil || after == uuid.Nil {
+		return "", ErrInvalidListQuery
+	}
+	return cursor.After, nil
 }
 
 type organizationIDInput struct {

@@ -35,6 +35,9 @@ func (a Authorization) authorizeIdentity(ctx context.Context, id *authn.Identity
 	member := id.MemberOf(slug)
 	if !member {
 		if _, err := a.authorizePlatformIdentity(ctx, id); err != nil {
+			if !isAuthorizationDenial(err) {
+				return nil, nil, err
+			}
 			return nil, nil, huma.Error403Forbidden("not a member of this organization")
 		}
 	}
@@ -59,8 +62,15 @@ func (a Authorization) authorizeIdentity(ctx context.Context, id *authn.Identity
 	}
 	if _, err := a.authorizePlatformIdentity(ctx, id); err == nil {
 		return org, id, nil
+	} else if !isAuthorizationDenial(err) {
+		return nil, nil, err
 	}
 	return nil, nil, huma.Error403Forbidden("insufficient permissions")
+}
+
+func isAuthorizationDenial(err error) bool {
+	var statusErr huma.StatusError
+	return errors.As(err, &statusErr) && statusErr.GetStatus() == 403
 }
 
 func (a Authorization) AuthorizePlatform(ctx context.Context) (*authn.Identity, error) {

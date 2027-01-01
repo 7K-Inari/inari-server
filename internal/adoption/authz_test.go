@@ -2,6 +2,7 @@ package adoption
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/7K-Inari/inari-server/internal/authn"
@@ -28,9 +29,15 @@ func (s authorizationSemantic) BatchCheck(ctx context.Context, request authz.Bat
 	return nil, nil
 }
 
-type authorizationPlatform struct{ allowed bool }
+type authorizationPlatform struct {
+	allowed bool
+	err     error
+}
 
 func (a authorizationPlatform) Check(ctx context.Context, user, relation, object string) (bool, error) {
+	if a.err != nil {
+		return false, a.err
+	}
 	return a.allowed && relation == authz.RelationOrgCreator && object == authz.ObjectPlatform, nil
 }
 func (a authorizationPlatform) ListObjects(ctx context.Context, user, relation, objectType string) ([]string, error) {
@@ -73,5 +80,20 @@ func TestOrgPermissionNeverGrantsPlatformScope(t *testing.T) {
 	auth := Authorization{Semantic: authorizationSemantic{allowed: true}, Platform: authorizationPlatform{allowed: false}}
 	if _, err := auth.authorizePlatformIdentity(context.Background(), &authn.Identity{Subject: "org-operator"}); err == nil {
 		t.Fatal("platform authorization succeeded with org permission only")
+	}
+}
+
+func TestOrganizationAuthorizationPropagatesPlatformBackendFailures(t *testing.T) {
+	backendErr := errors.New("OpenFGA unavailable")
+	org := &types.Organization{ID: "org:a", Slug: "a", DisplayName: "A"}
+	for _, identity := range []*authn.Identity{
+		{Subject: "nonmember"},
+		{Subject: "member", Organizations: []string{"a"}},
+	} {
+		resolver := &authorizationTenantResolver{org: org}
+		auth := Authorization{Tenants: resolver, Semantic: authorizationSemantic{allowed: false}, Platform: authorizationPlatform{err: backendErr}}
+		if _, _, err := auth.authorizeIdentity(context.Background(), identity, "a", "analytics.read"); !errors.Is(err, backendErr) {
+			t.Errorf("identity %s error = %v, want backend failure", identity.Subject, err)
+		}
 	}
 }

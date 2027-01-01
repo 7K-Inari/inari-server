@@ -152,7 +152,7 @@ func (r *ActivityRecorder) RecordLogin(ctx context.Context, event LoginEvent) (b
 			return err
 		}
 		if !inserted {
-			return fmt.Errorf("adoption: login fact exists without its receipt")
+			return ErrLoginConflict
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO adoption_event_receipts
 			(org_id,actor_subject,event_id,contract_version,request_hash,fact_key,received_at)

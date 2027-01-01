@@ -139,8 +139,8 @@ func (h *Handler) login(ctx context.Context, in *loginInput) (*loginOutput, erro
 		return nil, err
 	}
 	eventID, err := uuid.Parse(in.Body.EventID)
-	if err != nil {
-		return nil, huma.Error400BadRequest("eventId must be a UUID")
+	if err != nil || eventID == uuid.Nil {
+		return nil, huma.Error400BadRequest("eventId must be a non-nil UUID")
 	}
 	if h.logins == nil {
 		return nil, huma.Error503ServiceUnavailable("login recording is unavailable")

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
 	"github.com/7K-Inari/inari-server/internal/adoption"
@@ -217,5 +218,32 @@ func TestPlatformRevisionsDelegatesBoundedPage(t *testing.T) {
 	}
 	if len(out.Body.Items) != 2 || out.Body.Items[0].Revision != 9 || out.Body.Items[1].Revision != 10 || out.Body.NextCursor != "10" {
 		t.Fatalf("revision output = %+v, want bounded page and store cursor", out.Body)
+	}
+}
+
+func TestProposalListPreservesInfrastructureErrors(t *testing.T) {
+	infrastructureErr := errors.New("database unavailable")
+	handler := &Handler{store: &fakeHTTPStore{listErr: infrastructureErr}}
+	if _, err := handler.list(context.Background(), "organization", "org:a", "", "", 25); !errors.Is(err, infrastructureErr) {
+		t.Fatalf("list error = %v, want original infrastructure failure", err)
+	}
+	var statusErr huma.StatusError
+	handler = &Handler{store: &fakeHTTPStore{listErr: ErrInvalidListQuery}}
+	if _, err := handler.list(context.Background(), "organization", "org:a", "", "bad", 25); !errors.As(err, &statusErr) || statusErr.GetStatus() != 400 {
+		t.Fatalf("validation error = %v, want HTTP 400", err)
+	}
+}
+
+func TestProposalMetadataRejectsPostgreSQLInvalidText(t *testing.T) {
+	invalidUTF8 := string([]byte{0xff})
+	for _, test := range []struct{ title, description string }{
+		{title: "bad\x00title"},
+		{title: "valid", description: "bad\x00description"},
+		{title: invalidUTF8},
+		{title: "valid", description: invalidUTF8},
+	} {
+		if err := validateMetadata(test.title, test.description); err == nil {
+			t.Errorf("validateMetadata(%q,%q) accepted invalid text", test.title, test.description)
+		}
 	}
 }

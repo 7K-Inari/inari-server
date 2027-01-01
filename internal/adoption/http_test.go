@@ -66,6 +66,7 @@ func TestLoginBodyIsStrictAndRouteLimited(t *testing.T) {
 		wantCalls  int
 	}{
 		{name: "valid", body: valid, wantStatus: http.StatusOK, wantCalls: 1},
+		{name: "nil UUID", body: fmt.Sprintf(`{"version":"v1","eventId":"%s"}`, uuid.Nil.String()), wantStatus: http.StatusBadRequest},
 		{name: "unknown field", body: fmt.Sprintf(`{"version":"v1","eventId":%q,"unexpected":true}`, loginEventID), wantStatus: http.StatusUnprocessableEntity},
 		{name: "trailing JSON document", body: valid + `{}`, wantStatus: http.StatusBadRequest},
 		{name: "exact body limit", body: atLimit, wantStatus: http.StatusOK, wantCalls: 1},

@@ -114,7 +114,7 @@ func (r *ActivityRecorder) RecordLogin(ctx context.Context, event LoginEvent) (b
 	}
 	requestHash := loginRequestHash(event)
 	fact := Fact{
-		Key: "login:" + event.EventID.String(), OrgID: event.OrgID, ActorSubject: event.ActorSubject, Kind: FactLogin,
+		Key: loginFactKey(event), OrgID: event.OrgID, ActorSubject: event.ActorSubject, Kind: FactLogin,
 		OccurredAt: now, Source: "server_activity", SourceReference: event.EventID.String(),
 		AttributionSource: "authenticated_resource_ownership", RuleVersion: RuleVersion,
 	}
@@ -163,6 +163,11 @@ func (r *ActivityRecorder) RecordLogin(ctx context.Context, event LoginEvent) (b
 		return nil
 	})
 	return replayed, err
+}
+
+func loginFactKey(event LoginEvent) string {
+	digest := sha256.Sum256([]byte("login\x00" + event.OrgID + "\x00" + event.ActorSubject + "\x00" + event.EventID.String()))
+	return "login:" + hex.EncodeToString(digest[:])
 }
 
 func loginRequestHash(event LoginEvent) string {

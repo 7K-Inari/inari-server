@@ -2,6 +2,7 @@ package rice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,25 +11,27 @@ import (
 	"github.com/7K-Inari/inari-server/internal/adoption"
 )
 
+var ErrInvalidListQuery = errors.New("rice: invalid list query")
+
 // ListPage returns complete current heads in one bounded query. Empty
 // ownerScope is reserved for an already platform-authorized listing; every row
 // still returns its exact ownership for subsequent mutations.
 func (s *Store) ListPage(ctx context.Context, ownerScope, orgID, status, after string, limit int) ([]Proposal, string, error) {
 	if limit < 1 || limit > 100 || status != "" && status != "draft" && status != "finalized" {
-		return nil, "", fmt.Errorf("rice: invalid list page")
+		return nil, "", fmt.Errorf("%w: invalid page or status", ErrInvalidListQuery)
 	}
 	if ownerScope == "" {
 		if orgID != "" {
-			return nil, "", fmt.Errorf("rice: organization filter requires organization owner scope")
+			return nil, "", fmt.Errorf("%w: organization filter requires organization owner scope", ErrInvalidListQuery)
 		}
 	} else if err := validateOwner(ownerScope, orgID); err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalidListQuery, err)
 	}
 	afterID := uuid.Nil
 	if after != "" {
 		parsed, err := uuid.Parse(after)
 		if err != nil {
-			return nil, "", fmt.Errorf("rice: invalid list cursor")
+			return nil, "", fmt.Errorf("%w: invalid cursor", ErrInvalidListQuery)
 		}
 		afterID = parsed
 	}

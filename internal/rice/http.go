@@ -98,6 +98,9 @@ func (h *Handler) createPlatform(ctx context.Context, in *platformCreateInput) (
 	return h.create(ctx, proposalOwner{scope: "instance", actor: identity.Subject}, in.Body)
 }
 func (h *Handler) create(ctx context.Context, owner proposalOwner, body createProposalBody) (*proposalOutput, error) {
+	if httpserver.InvalidText(body.Title) || httpserver.InvalidText(body.Description) {
+		return nil, huma.Error400BadRequest("invalid proposal metadata")
+	}
 	if err := validateMetadata(body.Title, body.Description); err != nil {
 		return nil, huma.Error400BadRequest("invalid proposal metadata")
 	}
@@ -147,8 +150,11 @@ func (h *Handler) listPlatform(ctx context.Context, in *platformListInput) (*pro
 }
 func (h *Handler) list(ctx context.Context, scope, orgID, status, cursor string, limit int) (*proposalListOutput, error) {
 	items, next, err := h.store.ListPage(ctx, scope, orgID, status, cursor, limit)
-	if err != nil {
+	if errors.Is(err, ErrInvalidListQuery) {
 		return nil, huma.Error400BadRequest("invalid proposal list query")
+	}
+	if err != nil {
+		return nil, err
 	}
 	out := &proposalListOutput{}
 	out.Body.Items = items
@@ -270,6 +276,9 @@ func (h *Handler) patch(ctx context.Context, owner proposalOwner, rawID string, 
 	id, err := parseProposalID(rawID)
 	if err != nil {
 		return nil, err
+	}
+	if httpserver.InvalidText(body.Title) || httpserver.InvalidText(body.Description) {
+		return nil, huma.Error400BadRequest("invalid proposal metadata")
 	}
 	if err := validateMetadata(body.Title, body.Description); err != nil {
 		return nil, huma.Error400BadRequest("invalid proposal metadata")

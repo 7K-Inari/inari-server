@@ -96,6 +96,40 @@ func TestActivityRecorderPersistsFailureGapAfterRequestCancellation(t *testing.T
 	}
 }
 
+func TestLoginEventIDIsScopedToOrganizationAndActor(t *testing.T) {
+	store := newAdoptionDatabase(t)
+	recorder := NewActivityRecorder(store)
+	recorder.now = func() time.Time { return time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC) }
+	ctx := context.Background()
+	eventID := uuid.New()
+	events := []LoginEvent{
+		{OrgID: "org:a", ActorSubject: "actor-a", ActorClass: types.ActorClassHuman, EventID: eventID, ContractVersion: "v1"},
+		{OrgID: "org:b", ActorSubject: "actor-a", ActorClass: types.ActorClassHuman, EventID: eventID, ContractVersion: "v1"},
+		{OrgID: "org:a", ActorSubject: "actor-b", ActorClass: types.ActorClassHuman, EventID: eventID, ContractVersion: "v1"},
+	}
+	for _, event := range events {
+		replayed, err := recorder.RecordLogin(ctx, event)
+		if err != nil || replayed {
+			t.Fatalf("cross-owner login %+v replay=%t err=%v", event, replayed, err)
+		}
+	}
+	for _, event := range events {
+		replayed, err := recorder.RecordLogin(ctx, event)
+		if err != nil || !replayed {
+			t.Fatalf("owner-scoped replay %+v replay=%t err=%v", event, replayed, err)
+		}
+	}
+	var facts, receipts int
+	if err := store.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM adoption_activity_facts WHERE kind='login'),
+		(SELECT count(*) FROM adoption_event_receipts)`).Scan(&facts, &receipts); err != nil {
+		t.Fatal(err)
+	}
+	if facts != 3 || receipts != 3 {
+		t.Fatalf("cross-owner login facts/receipts = %d/%d, want 3/3", facts, receipts)
+	}
+}
+
 func TestConcurrentLoginRateLimitSerializesPerActorAndOrg(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	recorder := NewActivityRecorder(store)

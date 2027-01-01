@@ -49,12 +49,12 @@ func TestActivityRecorderAndLoginReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayed, err = recorder.RecordLogin(ctx, LoginEvent{OrgID: "org:b", ActorSubject: "user:machine", ActorClass: types.ActorClassMachine, EventID: uuid.New(), ContractVersion: "v1"})
-	if err != nil || replayed {
-		t.Fatalf("machine login replay=%t err=%v, want excluded false/nil", replayed, err)
+	if !errors.Is(err, ErrLoginActorExcluded) || replayed {
+		t.Fatalf("machine login replay=%t err=%v, want explicit exclusion", replayed, err)
 	}
 	replayed, err = recorder.RecordLogin(ctx, LoginEvent{OrgID: "org:b", ActorSubject: "user:unknown", ActorClass: types.ActorClassUnknown, EventID: uuid.New(), ContractVersion: "v1"})
-	if err != nil || replayed {
-		t.Fatalf("unknown login replay=%t err=%v, want quarantined false/nil", replayed, err)
+	if !errors.Is(err, ErrLoginActorUnavailable) || replayed {
+		t.Fatalf("unknown login replay=%t err=%v, want quarantined unavailable result", replayed, err)
 	}
 	reason, err = store.CoverageGapReason(ctx, ScopeOrganization, "org:b", asOf.Add(-2*time.Minute), asOf)
 	if err != nil || reason != "actor_class_unknown" {

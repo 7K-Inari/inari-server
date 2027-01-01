@@ -31,7 +31,7 @@ if [[ -e "$OUTPUT_DIR" && ! -d "$OUTPUT_DIR" ]]; then
   echo "ADOPTION_SCALE_OUTPUT_DIR exists and is not a directory; refusing to reuse it" >&2
   exit 2
 fi
-if [[ -d "$OUTPUT_DIR" ]] && find "$OUTPUT_DIR" -mindepth 1 -print -quit | grep -q .; then
+if [[ -d "$OUTPUT_DIR" ]] && find -L "$OUTPUT_DIR" -mindepth 1 -print -quit | grep -q .; then
   echo "ADOPTION_SCALE_OUTPUT_DIR must be new or empty; stale/mixed evidence is refused" >&2
   exit 2
 fi

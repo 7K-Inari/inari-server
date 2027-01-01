@@ -1,5 +1,34 @@
 # Changelog
 
+## [4.4.0](https://github.com/7K-Inari/inari-server/compare/v4.3.0...v4.4.0) (2027-01-01)
+
+
+### Features
+
+* **adoption:** add analytics and RICE APIs ([9d2ac8d](https://github.com/7K-Inari/inari-server/commit/9d2ac8dee81e7b8b6bb49027efc009d36302acbd))
+* **adoption:** add analytics and RICE APIs ([d66a2fd](https://github.com/7K-Inari/inari-server/commit/d66a2fd4464e5ac938fe82a9da2c9e15ff3d78e1))
+* **adoption:** add analytics read model and RICE persistence ([4ec7bd9](https://github.com/7K-Inari/inari-server/commit/4ec7bd980db9fa5ec40532cd1207f170c7bf886d))
+* **adoption:** add analytics read model and RICE persistence ([13147a2](https://github.com/7K-Inari/inari-server/commit/13147a2fc112a92464e1d66e63a5bd8fbbdc5cff))
+
+
+### Bug Fixes
+
+* **adoption:** address read-model review findings ([891a2d4](https://github.com/7K-Inari/inari-server/commit/891a2d4c88929541beea79bb1c0a99fadccc430d))
+* **adoption:** complete source registry and state boundaries ([b2ee4d0](https://github.com/7K-Inari/inari-server/commit/b2ee4d022b5d378d32c9ef6c144dc343083a81ab))
+* **adoption:** harden API ownership and validation ([0aa4009](https://github.com/7K-Inari/inari-server/commit/0aa4009d72b4aebd5bb2d176edb482a96601a25e))
+* **adoption:** make verification retention and lifecycle aware ([ce40fd0](https://github.com/7K-Inari/inari-server/commit/ce40fd0d04bf90f46957ad420404ecbd0b6b1618))
+* **adoption:** preserve replay and cursor contracts ([0aa933f](https://github.com/7K-Inari/inari-server/commit/0aa933f859a0417e5574e9f06e9f6e9ad7a081ea))
+* **adoption:** publish complete and consistent refresh state ([4b9ee35](https://github.com/7K-Inari/inari-server/commit/4b9ee35ccf87fe36490357fa1dd341233b08cf06))
+* **adoption:** reconstruct daily history after backfill ([0d01c35](https://github.com/7K-Inari/inari-server/commit/0d01c3551adc960b1a5cf98b49d1c34755446dd6))
+* **adoption:** resume live and reconciliation cursors ([4ec321b](https://github.com/7K-Inari/inari-server/commit/4ec321b6834cffd49a5af5bd9967796a2e914cdf))
+* **adoption:** retain consistent bucket and detail cutoffs ([7912057](https://github.com/7K-Inari/inari-server/commit/79120573bbf616d06cc4152e3298aac82472b22e))
+* **adoption:** separate historical and incremental cursors ([c777085](https://github.com/7K-Inari/inari-server/commit/c777085d3c5b08a406d4ecc1907b1f67bc9b1866))
+* **adoption:** synchronize repair publication and scoped history ([cca047f](https://github.com/7K-Inari/inari-server/commit/cca047f74254bfe206186bfd6f03c1d8cb772270))
+* **iam:** derive default seed document count ([20597f2](https://github.com/7K-Inari/inari-server/commit/20597f29ac69a839809052e1288b3021147f2cd4))
+* **rice:** protect finalized proposals from deletion ([3ee1ad5](https://github.com/7K-Inari/inari-server/commit/3ee1ad54edb441bfe98012090687eb909e4174aa))
+* **rice:** require exact proposal ownership ([ce764d1](https://github.com/7K-Inari/inari-server/commit/ce764d15431b91b2f01ef83dd0820c3aaf74ea55))
+* **rice:** round decimal scores exactly half up ([c381068](https://github.com/7K-Inari/inari-server/commit/c3810688a70ced73203a52b905c7e6dff33ad8f3))
+
 ## [4.3.0](https://github.com/7K-Inari/inari-server/compare/v4.2.0...v4.3.0) (2026-12-31)
 
 

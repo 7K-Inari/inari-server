@@ -622,6 +622,9 @@ var canonicalActionRegistry = Registry{
 	},
 	actions: []ActionSpec{
 		identityAction("organization.read", "Read organization", "Read the organization profile and status", "organization"),
+		identityAction("analytics.read", "Read adoption analytics", "Read organization adoption aggregates and RICE proposals", "organization"),
+		identityAction("analytics.rice.draft", "Draft RICE proposals", "Create and edit RICE drafts and refresh Reach snapshots", "organization"),
+		identityAction("analytics.rice.finalize", "Finalize RICE proposals", "Edit manual RICE scores and finalize proposals", "organization"),
 		identityAction("organization.settings.write", "Edit organization settings", "Edit organization settings", "organization"),
 		sensitiveIdentityAction("organization.members.manage", "Manage organization members", "Invite and remove organization and team members", "organization"),
 		sensitiveIdentityAction("organization.teams.manage", "Manage organization teams", "Create, update, and delete organization teams", "organization"),

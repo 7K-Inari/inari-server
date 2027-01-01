@@ -63,6 +63,9 @@ type Config struct {
 	NotificationRetentionAge     time.Duration
 	AuditHotRetentionAge         time.Duration
 	AuditArchiveRetentionAge     time.Duration
+	AdoptionRefreshInterval      time.Duration
+	AdoptionBatch                int
+	AdoptionDetailRetention      time.Duration
 	PlanLimitsProvider           string
 	PlanLimitsCacheTTL           time.Duration
 	PlanLimitsUpgradeURL         string
@@ -511,6 +514,9 @@ func LoadForComponent(component db.Component) (*Config, error) {
 		NotificationRetentionAge:           durEnv("INARI_NOTIFICATION_RETENTION_AGE", 30*24*time.Hour),
 		AuditHotRetentionAge:               durEnv("INARI_AUDIT_HOT_RETENTION_AGE", 0),
 		AuditArchiveRetentionAge:           durEnv("INARI_AUDIT_ARCHIVE_RETENTION_AGE", 0),
+		AdoptionRefreshInterval:            durEnv("INARI_ADOPTION_REFRESH_INTERVAL", time.Minute),
+		AdoptionBatch:                      int(intEnv("INARI_ADOPTION_BATCH", 500)),
+		AdoptionDetailRetention:            durEnv("INARI_ADOPTION_DETAIL_RETENTION", 35*24*time.Hour),
 		PlanLimitsProvider:                 env("INARI_PLAN_LIMITS_PROVIDER", "unlimited"),
 		PlanLimitsCacheTTL:                 durEnv("INARI_PLAN_LIMITS_CACHE_TTL", 30*time.Second),
 		PlanLimitsUpgradeURL:               env("INARI_PLAN_LIMITS_UPGRADE_URL", ""),
@@ -838,6 +844,8 @@ var productionDurationEnvKeys = []string{
 	"INARI_NOTIFICATION_RETENTION_AGE",
 	"INARI_AUDIT_HOT_RETENTION_AGE",
 	"INARI_AUDIT_ARCHIVE_RETENTION_AGE",
+	"INARI_ADOPTION_REFRESH_INTERVAL",
+	"INARI_ADOPTION_DETAIL_RETENTION",
 	"INARI_PLAN_LIMITS_CACHE_TTL",
 	"INARI_PLATFORM_GROUP_SYNC_INTERVAL",
 	"INARI_ORG_GROUP_SYNC_INTERVAL",
@@ -886,6 +894,7 @@ var productionIntegerEnvKeys = []string{
 	"INARI_KEYCLOAK_ACCESS_TOKEN_LIFESPAN_SECONDS",
 	"INARI_NON_OUTBOX_RETENTION_BATCH",
 	"INARI_NON_OUTBOX_RETENTION_MAX_BATCHES",
+	"INARI_ADOPTION_BATCH",
 	"INARI_OUTBOX_WORKER_BATCH",
 	"INARI_OUTBOX_REPLAY_BATCH",
 	"INARI_OUTBOX_RETENTION_BATCH",
@@ -957,6 +966,15 @@ func validateRuntimeIntegration(c *Config) error {
 	}
 	if c.NotificationRetentionAge <= 0 {
 		return fmt.Errorf("config: NotificationRetentionAge must be positive")
+	}
+	if c.AdoptionRefreshInterval <= 0 || c.AdoptionRefreshInterval > 5*time.Minute {
+		return fmt.Errorf("config: AdoptionRefreshInterval must be positive and no greater than five minutes")
+	}
+	if c.AdoptionBatch < 1 || c.AdoptionBatch > 500 {
+		return fmt.Errorf("config: AdoptionBatch must be between 1 and 500")
+	}
+	if c.AdoptionDetailRetention < 35*24*time.Hour {
+		return fmt.Errorf("config: AdoptionDetailRetention must be at least 35 days")
 	}
 	positive := []struct {
 		name  string

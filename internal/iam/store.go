@@ -145,15 +145,16 @@ func (s *Store) SeedDefaults(ctx context.Context, q db.Querier, orgID string, re
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	if total > 0 {
-		if defaults == 43 && total == 43 {
-			return ApplyResult{Revision: revision}, nil
-		}
-		return ApplyResult{}, fmt.Errorf("%w: organization has existing IAM documents", ErrConflict)
-	}
 	library, err := DefaultDefinitions(orgID)
 	if err != nil {
 		return ApplyResult{}, err
+	}
+	expectedDefaults := len(library.Policies) + len(library.Roles) + len(library.RoleBindings) + len(library.ResourcePolicies)
+	if total > 0 {
+		if defaults == expectedDefaults && total == expectedDefaults {
+			return ApplyResult{Revision: revision}, nil
+		}
+		return ApplyResult{}, fmt.Errorf("%w: organization has existing IAM documents", ErrConflict)
 	}
 	bundle := Bundle{Policies: library.Policies, Roles: library.Roles, RoleBindings: library.RoleBindings, ResourcePolicies: library.ResourcePolicies}
 	return s.applyBundle(ctx, q, bundle, ApplyOptions{ExpectedRevision: revision, Actor: "system", Source: "seed", Resolver: resolver}, OriginDefault, OwnershipOrganization)

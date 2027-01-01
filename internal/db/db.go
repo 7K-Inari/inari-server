@@ -115,6 +115,20 @@ type schemaSignature struct {
 
 var recognizedV1SchemaSignature = schemaSignature{
 	tables: strings.Join([]string{
+		"adoption_activity_buckets",
+		"adoption_activity_facts",
+		"adoption_coverage_gaps",
+		"adoption_event_receipts",
+		"adoption_feature_daily",
+		"adoption_feature_rolling",
+		"adoption_ingest_cursors",
+		"adoption_org_daily",
+		"adoption_refresh_state",
+		"adoption_repair_windows",
+		"adoption_rolling_aggregates",
+		"adoption_window_bucket_presence",
+		"adoption_window_members",
+		"adoption_window_state",
 		"agent_channels",
 		"agent_command_credentials",
 		"agent_commands",
@@ -176,6 +190,9 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"resource_instances",
 		"resource_target_grants",
 		"resource_targets",
+		"rice_proposals",
+		"rice_reach_snapshots",
+		"rice_revisions",
 		"roles",
 		"rollout_targets",
 		"rollouts",
@@ -214,7 +231,7 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"command_status:pending,delivered,acked,nacked," +
 		"instance_state:pending,deploying,running,upgrading,degraded,failed,deleting," +
 		"management_mode:adopt,observe-only,ignore",
-	functions: "notify_agent_command_change(),notify_agent_session_change(),notify_outbox_insert(),protect_iam_default_document(),reject_active_iam_organization_deletion(),reject_audit_mutation(),reject_iam_version_mutation()",
+	functions: "notify_agent_command_change(),notify_agent_session_change(),notify_outbox_insert(),protect_finalized_rice_proposal(),protect_iam_default_document(),reject_active_iam_organization_deletion(),reject_audit_mutation(),reject_iam_version_mutation(),reject_rice_mutation()",
 	triggers: "agent_commands.agent_commands_notify,agent_sessions.agent_sessions_notify,audit_events.audit_events_no_update," +
 		"iam_policies.iam_policies_protect_default,iam_policy_versions.iam_policy_versions_immutable," +
 		"iam_resource_policies.iam_resource_policies_protect_default,iam_resource_policy_version_clusters.iam_resource_policy_version_clusters_immutable," +
@@ -222,7 +239,8 @@ var recognizedV1SchemaSignature = schemaSignature{
 		"iam_role_binding_version_users.iam_role_binding_version_users_immutable,iam_role_binding_versions.iam_role_binding_versions_immutable," +
 		"iam_role_bindings.iam_role_bindings_protect_default,iam_role_version_policy_refs.iam_role_version_policy_refs_immutable," +
 		"iam_role_versions.iam_role_versions_immutable,iam_roles.iam_roles_protect_default," +
-		"organizations.organizations_reject_active_iam_deletion,outbox.outbox_notify",
+		"organizations.organizations_reject_active_iam_deletion,outbox.outbox_notify," +
+		"rice_proposals.rice_proposals_finalized_immutable,rice_reach_snapshots.rice_reach_snapshots_immutable,rice_revisions.rice_revisions_immutable",
 }
 
 func readSchemaSignature(ctx context.Context, conn *sql.Conn) (schemaSignature, error) {

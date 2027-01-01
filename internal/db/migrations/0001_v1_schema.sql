@@ -95,6 +95,7 @@ CREATE TABLE audit_events (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id        TEXT NOT NULL,
     actor         TEXT NOT NULL,
+    actor_class   TEXT NOT NULL DEFAULT 'unknown' CHECK (actor_class IN ('human','machine','unknown')),
     impersonator  TEXT,
     action        TEXT NOT NULL,
     object_type   TEXT NOT NULL,
@@ -887,6 +888,7 @@ CREATE TABLE audit_archive (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id        TEXT NOT NULL,
     actor         TEXT NOT NULL,
+    actor_class   TEXT NOT NULL DEFAULT 'unknown' CHECK (actor_class IN ('human','machine','unknown')),
     impersonator  TEXT,
     action        TEXT NOT NULL,
     object_type   TEXT NOT NULL,
@@ -1724,6 +1726,327 @@ CREATE TABLE verification_promotion_policies (
 
 CREATE UNIQUE INDEX verification_promotion_policies_current_idx
     ON verification_promotion_policies(target_instance_id) WHERE current;
+
+-- M2 product analytics uses event-time canonical facts. Actor subjects are
+-- internal-only and never exposed through this schema to telemetry or APIs.
+CREATE TABLE adoption_event_receipts (
+    org_id           TEXT NOT NULL,
+    actor_subject    TEXT NOT NULL,
+    event_id         UUID NOT NULL,
+    contract_version TEXT NOT NULL CHECK (contract_version = 'v1'),
+    request_hash     TEXT NOT NULL,
+    fact_key         TEXT NOT NULL UNIQUE,
+    received_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (org_id, actor_subject, event_id)
+);
+
+CREATE INDEX adoption_event_receipts_retention_idx ON adoption_event_receipts (received_at, event_id);
+
+CREATE TABLE adoption_activity_facts (
+    fact_key          TEXT PRIMARY KEY,
+    org_id            TEXT NOT NULL,
+    actor_subject     TEXT,
+    kind              TEXT NOT NULL CHECK (kind IN ('user_activity','login','managed_operation')),
+    feature           TEXT CHECK (feature IS NULL OR feature IN ('deployments','approvals','fleet_rollouts')),
+    cluster_id        TEXT,
+    occurred_at       TIMESTAMPTZ NOT NULL,
+    received_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    source            TEXT NOT NULL,
+    source_reference  TEXT NOT NULL,
+    attribution_source TEXT NOT NULL CHECK (attribution_source IN (
+        'audit_event_time_ownership','outbox_workflow_ownership',
+        'authenticated_resource_ownership','current_platform_state')),
+    rule_version      TEXT NOT NULL,
+    CONSTRAINT adoption_activity_actor CHECK (
+        (kind IN ('user_activity','login') AND actor_subject IS NOT NULL AND actor_subject <> '')
+        OR kind = 'managed_operation'
+    )
+);
+
+CREATE INDEX adoption_activity_facts_ingest_idx ON adoption_activity_facts (occurred_at, fact_key);
+CREATE INDEX adoption_activity_facts_org_idx ON adoption_activity_facts (org_id, occurred_at, fact_key);
+CREATE INDEX adoption_activity_facts_retention_idx ON adoption_activity_facts (occurred_at, fact_key);
+CREATE INDEX adoption_activity_facts_cluster_idx ON adoption_activity_facts (org_id, cluster_id, occurred_at)
+    WHERE cluster_id IS NOT NULL;
+
+CREATE TABLE adoption_activity_buckets (
+    bucket_key    TEXT PRIMARY KEY,
+    bucket_start  TIMESTAMPTZ NOT NULL,
+    org_id        TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('user_activity','login','managed_operation')),
+    actor_subject TEXT NOT NULL DEFAULT '',
+    feature       TEXT NOT NULL DEFAULT '',
+    cluster_id    TEXT NOT NULL DEFAULT '',
+    fact_count    BIGINT NOT NULL CHECK (fact_count > 0),
+    last_generation BIGINT NOT NULL DEFAULT 0 CHECK (last_generation >= 0),
+    UNIQUE (bucket_start, org_id, kind, actor_subject, feature, cluster_id)
+);
+
+CREATE INDEX adoption_activity_buckets_expiry_idx ON adoption_activity_buckets (bucket_start, bucket_key);
+CREATE INDEX adoption_activity_buckets_org_idx ON adoption_activity_buckets (org_id, bucket_start, bucket_key);
+CREATE INDEX adoption_activity_buckets_generation_idx ON adoption_activity_buckets (last_generation, bucket_start, bucket_key);
+CREATE INDEX adoption_activity_buckets_kind_idx ON adoption_activity_buckets (kind, bucket_start, org_id, bucket_key);
+
+CREATE TABLE adoption_window_members (
+    scope        TEXT NOT NULL CHECK (scope IN ('organization','instance')),
+    org_id       TEXT NOT NULL DEFAULT '',
+    window_key   TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    subject_type TEXT NOT NULL CHECK (subject_type IN ('user','cluster')),
+    subject_key  TEXT NOT NULL,
+    feature      TEXT NOT NULL DEFAULT '',
+    bucket_count BIGINT NOT NULL CHECK (bucket_count >= 0),
+    PRIMARY KEY (scope, org_id, window_key, subject_type, subject_key, feature),
+    CONSTRAINT adoption_window_scope_org CHECK (
+        (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
+    )
+);
+
+CREATE TABLE adoption_window_bucket_presence (
+    window_key   TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    bucket_key   TEXT NOT NULL REFERENCES adoption_activity_buckets(bucket_key) ON DELETE CASCADE,
+    bucket_start TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (window_key,bucket_key)
+);
+
+CREATE INDEX adoption_window_bucket_presence_expiry_idx ON adoption_window_bucket_presence (window_key,bucket_start,bucket_key);
+
+CREATE TABLE adoption_window_state (
+    window_key          TEXT PRIMARY KEY CHECK (window_key IN ('24h','7d','30d')),
+    last_as_of          TIMESTAMPTZ,
+    last_fact_generation BIGINT NOT NULL DEFAULT 0 CHECK (last_fact_generation >= 0),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO adoption_window_state (window_key) VALUES ('24h'),('7d'),('30d');
+
+CREATE TABLE adoption_repair_windows (
+    scope           TEXT NOT NULL CHECK (scope IN ('organization','instance')),
+    org_id          TEXT NOT NULL DEFAULT '',
+    window_key      TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    bucket_start    TIMESTAMPTZ NOT NULL,
+    fact_generation BIGINT NOT NULL CHECK (fact_generation > 0),
+    rule_version    TEXT NOT NULL,
+    PRIMARY KEY (scope,org_id,window_key,bucket_start,rule_version),
+    CONSTRAINT adoption_repair_scope_org CHECK (
+        (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
+    )
+);
+
+CREATE INDEX adoption_repair_windows_generation_idx ON adoption_repair_windows (fact_generation,window_key,scope,org_id);
+
+CREATE TABLE adoption_coverage_gaps (
+    gap_key     TEXT PRIMARY KEY,
+    org_id      TEXT NOT NULL,
+    occurred_at TIMESTAMPTZ NOT NULL,
+    reason      TEXT NOT NULL CHECK (reason IN ('actor_class_unknown','activity_recording_failed')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX adoption_coverage_gaps_window_idx ON adoption_coverage_gaps (org_id,occurred_at,gap_key);
+CREATE INDEX adoption_coverage_gaps_retention_idx ON adoption_coverage_gaps (occurred_at,gap_key);
+
+CREATE TABLE adoption_rolling_aggregates (
+    scope                    TEXT NOT NULL CHECK (scope IN ('organization','instance')),
+    org_id                   TEXT NOT NULL DEFAULT '',
+    window_key               TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    as_of                    TIMESTAMPTZ NOT NULL,
+    rule_version             TEXT NOT NULL,
+    active_users             BIGINT NOT NULL CHECK (active_users >= 0),
+    logins                   BIGINT NOT NULL CHECK (logins >= 0),
+    active_organizations     BIGINT NOT NULL CHECK (active_organizations >= 0),
+    actively_managed_clusters BIGINT NOT NULL CHECK (actively_managed_clusters >= 0),
+    complete                  BOOLEAN NOT NULL DEFAULT FALSE,
+    coverage_start            TIMESTAMPTZ,
+    PRIMARY KEY (scope, org_id, window_key, as_of, rule_version),
+    CONSTRAINT adoption_rolling_scope_org CHECK (
+        (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
+    )
+);
+
+CREATE INDEX adoption_rolling_aggregates_retention_idx ON adoption_rolling_aggregates (as_of, org_id);
+
+CREATE TABLE adoption_feature_rolling (
+    scope                   TEXT NOT NULL CHECK (scope IN ('organization','instance')),
+    org_id                  TEXT NOT NULL DEFAULT '',
+    window_key              TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    feature                 TEXT NOT NULL CHECK (feature IN ('deployments','approvals','fleet_rollouts')),
+    as_of                   TIMESTAMPTZ NOT NULL,
+    rule_version            TEXT NOT NULL,
+    eligible_organizations  BIGINT NOT NULL CHECK (eligible_organizations >= 0),
+    configured_organizations BIGINT NOT NULL CHECK (configured_organizations >= 0),
+    using_organizations     BIGINT NOT NULL CHECK (using_organizations >= 0),
+    complete                BOOLEAN NOT NULL DEFAULT FALSE,
+    coverage_start          TIMESTAMPTZ,
+    PRIMARY KEY (scope, org_id, window_key, feature, as_of, rule_version),
+    CONSTRAINT adoption_feature_scope_org CHECK (
+        (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
+    )
+);
+
+CREATE INDEX adoption_feature_rolling_retention_idx ON adoption_feature_rolling (as_of, org_id);
+
+CREATE TABLE adoption_org_daily (
+    day                      DATE NOT NULL,
+    org_id                   TEXT NOT NULL,
+    rule_version             TEXT NOT NULL,
+    as_of                    TIMESTAMPTZ,
+    active_users             BIGINT NOT NULL CHECK (active_users >= 0),
+    logins                   BIGINT NOT NULL CHECK (logins >= 0),
+    active_organization      BOOLEAN NOT NULL,
+    actively_managed_clusters BIGINT NOT NULL CHECK (actively_managed_clusters >= 0),
+    PRIMARY KEY (org_id, day, rule_version)
+);
+
+CREATE INDEX adoption_org_daily_retention_idx ON adoption_org_daily (day, org_id);
+
+CREATE TABLE adoption_feature_daily (
+    day                      DATE NOT NULL,
+    scope                    TEXT NOT NULL CHECK (scope IN ('organization','instance')),
+    org_id                   TEXT NOT NULL DEFAULT '',
+    feature                  TEXT NOT NULL CHECK (feature IN ('deployments','approvals','fleet_rollouts')),
+    rule_version             TEXT NOT NULL,
+    as_of                    TIMESTAMPTZ,
+    eligible_organizations   BIGINT NOT NULL CHECK (eligible_organizations >= 0),
+    configured_organizations BIGINT NOT NULL CHECK (configured_organizations >= 0),
+    using_organizations      BIGINT NOT NULL CHECK (using_organizations >= 0),
+    PRIMARY KEY (scope, org_id, feature, day, rule_version),
+    CONSTRAINT adoption_feature_daily_scope_org CHECK (
+        (scope = 'organization' AND org_id <> '') OR (scope = 'instance' AND org_id = '')
+    )
+);
+
+CREATE INDEX adoption_feature_daily_retention_idx ON adoption_feature_daily (day, org_id);
+
+CREATE TABLE adoption_ingest_cursors (
+    source_name  TEXT PRIMARY KEY CHECK (source_name IN (
+        'audit_hot','audit_archive','outbox','server_activity',
+        'audit_hot_reconcile','audit_archive_reconcile','outbox_reconcile')),
+    cursor_time  TIMESTAMPTZ,
+    cursor_id    TEXT NOT NULL DEFAULT '',
+    rule_version TEXT NOT NULL,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE adoption_refresh_state (
+    id                    SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    last_attempt_at       TIMESTAMPTZ,
+    last_success_at       TIMESTAMPTZ,
+    source_watermark      TIMESTAMPTZ,
+    coverage_start        TIMESTAMPTZ,
+    detail_retention_floor TIMESTAMPTZ,
+    rule_version          TEXT NOT NULL DEFAULT 'adoption-rules-v1',
+    last_error_code       TEXT NOT NULL DEFAULT '',
+    repair_pending        BOOLEAN NOT NULL DEFAULT FALSE,
+    fact_generation       BIGINT NOT NULL DEFAULT 0,
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO adoption_refresh_state (id) VALUES (1);
+
+CREATE TABLE rice_proposals (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_scope      TEXT NOT NULL CHECK (owner_scope IN ('organization','instance')),
+    org_id           TEXT REFERENCES organizations(id) ON DELETE CASCADE,
+    title            TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160),
+    description      TEXT NOT NULL DEFAULT '' CHECK (char_length(description) <= 4000),
+    status           TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','finalized')),
+    current_revision BIGINT NOT NULL CHECK (current_revision > 0),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT rice_proposal_owner CHECK (
+        (owner_scope = 'organization' AND org_id IS NOT NULL)
+        OR (owner_scope = 'instance' AND org_id IS NULL)
+    )
+);
+
+CREATE INDEX rice_proposals_owner_idx ON rice_proposals (owner_scope, org_id, status, id);
+
+CREATE TABLE rice_revisions (
+    proposal_id UUID NOT NULL REFERENCES rice_proposals(id) ON DELETE CASCADE,
+    revision    BIGINT NOT NULL CHECK (revision > 0),
+    title       TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160),
+    description TEXT NOT NULL DEFAULT '' CHECK (char_length(description) <= 4000),
+    status      TEXT NOT NULL CHECK (status IN ('draft','finalized')),
+    impact      NUMERIC(5,2) CHECK (impact IS NULL OR impact IN (0.25,0.5,1,2,3)),
+    confidence  INTEGER CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 100),
+    effort      NUMERIC(12,2) CHECK (effort IS NULL OR effort BETWEEN 0.01 AND 1000),
+    score       NUMERIC(38,6) CHECK (score IS NULL OR score >= 0),
+    change_kind TEXT NOT NULL CHECK (change_kind IN (
+        'proposal_created','draft_updated','reach_refreshed','scores_updated','finalized')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (proposal_id, revision)
+);
+
+CREATE INDEX rice_revisions_history_idx ON rice_revisions (proposal_id, revision DESC);
+
+CREATE TABLE rice_reach_snapshots (
+    proposal_id         UUID NOT NULL,
+    revision            BIGINT NOT NULL,
+    population          TEXT NOT NULL CHECK (population IN ('active_users','active_organizations','active_clusters')),
+    owner_scope         TEXT NOT NULL CHECK (owner_scope IN ('organization','instance')),
+    org_id              TEXT,
+    window_key          TEXT NOT NULL CHECK (window_key IN ('24h','7d','30d')),
+    window_start        TIMESTAMPTZ NOT NULL,
+    window_end          TIMESTAMPTZ NOT NULL,
+    value               BIGINT NOT NULL CHECK (value >= 0),
+    source_query_version TEXT NOT NULL,
+    aggregate_as_of     TIMESTAMPTZ NOT NULL,
+    evaluated_at        TIMESTAMPTZ NOT NULL,
+    rule_version        TEXT NOT NULL,
+    PRIMARY KEY (proposal_id, revision),
+    CONSTRAINT rice_reach_revision_fkey FOREIGN KEY (proposal_id, revision)
+        REFERENCES rice_revisions(proposal_id, revision) ON DELETE CASCADE,
+    CONSTRAINT rice_reach_window_order CHECK (window_start < window_end),
+    CONSTRAINT rice_reach_owner CHECK (
+        (owner_scope = 'organization' AND org_id IS NOT NULL)
+        OR (owner_scope = 'instance' AND org_id IS NULL)
+    )
+);
+
+-- Direct history mutation is forbidden. Foreign-key cascades are allowed only
+-- after the parent has disappeared, which ends record lifetime on org deletion.
+-- +goose StatementBegin
+CREATE FUNCTION reject_rice_mutation() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND TG_TABLE_NAME = 'rice_revisions' AND NOT EXISTS (
+        SELECT 1 FROM rice_proposals WHERE id = OLD.proposal_id
+    ) THEN
+        RETURN OLD;
+    END IF;
+    IF TG_OP = 'DELETE' AND TG_TABLE_NAME = 'rice_reach_snapshots' AND NOT EXISTS (
+        SELECT 1 FROM rice_revisions WHERE proposal_id = OLD.proposal_id AND revision = OLD.revision
+    ) THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION protect_finalized_rice_proposal() RETURNS trigger AS $$
+BEGIN
+    IF OLD.status = 'finalized' AND (
+        TG_OP = 'UPDATE' OR OLD.org_id IS NULL OR EXISTS (
+            SELECT 1 FROM organizations WHERE id = OLD.org_id AND status NOT IN ('deleting','deleted')
+        )
+    ) THEN
+        RAISE EXCEPTION 'finalized RICE proposals are immutable';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+CREATE TRIGGER rice_revisions_immutable BEFORE UPDATE OR DELETE ON rice_revisions
+    FOR EACH ROW EXECUTE FUNCTION reject_rice_mutation();
+CREATE TRIGGER rice_reach_snapshots_immutable BEFORE UPDATE OR DELETE ON rice_reach_snapshots
+    FOR EACH ROW EXECUTE FUNCTION reject_rice_mutation();
+CREATE TRIGGER rice_proposals_finalized_immutable BEFORE UPDATE OR DELETE ON rice_proposals
+    FOR EACH ROW EXECUTE FUNCTION protect_finalized_rice_proposal();
 
 CREATE TABLE audit_ingestions (
     client_id       TEXT NOT NULL,

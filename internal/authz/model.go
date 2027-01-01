@@ -14,7 +14,7 @@ import (
 )
 
 // ModelV2Version pins the reviewed Phase 0 canonical model content.
-const ModelV2Version = "v2-sha256-c8581e6986a90e041e9e88da47a5a6a45fafbd8f348d4ca73726002e903e2027"
+const ModelV2Version = "v2-sha256-adb53bd56234ec81a6d19dfec532081a8e98608320db41f8ac3b89ac668d3351"
 
 const modelV2VersionPrefix = "v2-sha256-"
 

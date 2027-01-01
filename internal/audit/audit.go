@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/7K-Inari/inari-server/internal/authn"
 	"github.com/7K-Inari/inari-server/internal/db"
 	"github.com/7K-Inari/inari-server/internal/types"
 )
@@ -23,14 +25,41 @@ func NewStore() *Store { return &Store{} }
 
 // Record appends an audit event via q (pool or in-flight TX).
 func (s *Store) Record(ctx context.Context, q db.Querier, ev *types.AuditEvent) error {
-	const sql = `INSERT INTO audit_events (org_id, actor, impersonator, action, object_type, object_id, payload)
-	             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, created_at`
+	const sql = `INSERT INTO audit_events (org_id, actor, actor_class, impersonator, action, object_type, object_id, payload)
+	             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at`
+	ev.ActorClass = authenticatedActorClass(ctx, ev)
 	var impersonator *string
 	if ev.Impersonator != "" {
 		impersonator = &ev.Impersonator
 	}
-	return q.QueryRow(ctx, sql, ev.OrgID, ev.Actor, impersonator, ev.Action, ev.ObjectType, ev.ObjectID, ev.Payload).
+	return q.QueryRow(ctx, sql, ev.OrgID, ev.Actor, ev.ActorClass, impersonator, ev.Action, ev.ObjectType, ev.ObjectID, ev.Payload).
 		Scan(&ev.ID, &ev.CreatedAt)
+}
+
+func authenticatedActorClass(ctx context.Context, ev *types.AuditEvent) types.ActorClass {
+	if ev.ActorClass == types.ActorClassHuman || ev.ActorClass == types.ActorClassMachine || ev.ActorClass == types.ActorClassUnknown {
+		return ev.ActorClass
+	}
+	if ev.Impersonator != "" {
+		return types.ActorClassMachine
+	}
+	identity := authn.IdentityFromContext(ctx)
+	if identity != nil {
+		if identity.ActorClass == types.ActorClassHuman &&
+			(ev.Actor == identity.Subject || ev.Actor == "user:"+identity.Subject) {
+			return types.ActorClassHuman
+		}
+		if identity.ActorClass == types.ActorClassMachine {
+			return types.ActorClassMachine
+		}
+		return types.ActorClassUnknown
+	}
+	for _, prefix := range []string{"system:", "agent:"} {
+		if strings.HasPrefix(ev.Actor, prefix) {
+			return types.ActorClassMachine
+		}
+	}
+	return types.ActorClassUnknown
 }
 
 // List returns audit events for an org, newest first.
@@ -82,7 +111,7 @@ func (s *Store) ListFilteredPage(ctx context.Context, q db.Querier, orgID string
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	const sql = `SELECT id, org_id, actor, COALESCE(impersonator,''), action, object_type, object_id, payload, created_at
+	const sql = `SELECT id, org_id, actor, actor_class, COALESCE(impersonator,''), action, object_type, object_id, payload, created_at
 	             FROM audit_events
 	             WHERE org_id = $1
 	               AND ($2 = '' OR action = $2)
@@ -101,7 +130,7 @@ func (s *Store) ListFilteredPage(ctx context.Context, q db.Querier, orgID string
 	out := make([]types.AuditEvent, 0, limit+1)
 	for rows.Next() {
 		var ev types.AuditEvent
-		if err := rows.Scan(&ev.ID, &ev.OrgID, &ev.Actor, &ev.Impersonator, &ev.Action, &ev.ObjectType, &ev.ObjectID, &ev.Payload, &ev.CreatedAt); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.OrgID, &ev.Actor, &ev.ActorClass, &ev.Impersonator, &ev.Action, &ev.ObjectType, &ev.ObjectID, &ev.Payload, &ev.CreatedAt); err != nil {
 			return EventPage{}, err
 		}
 		out = append(out, ev)

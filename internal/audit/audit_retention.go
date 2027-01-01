@@ -22,11 +22,11 @@ func (s *Store) PruneAuditRetention(ctx context.Context, database *db.DB, hotBef
 			return err
 		}
 		tag, err := tx.Exec(ctx, `WITH candidates AS (
-			SELECT id,org_id,actor,impersonator,action,object_type,object_id,payload,created_at
+			SELECT id,org_id,actor,actor_class,impersonator,action,object_type,object_id,payload,created_at
 			FROM audit_events WHERE created_at < $1::timestamptz ORDER BY created_at,id LIMIT $2
 		), archived AS (
-			INSERT INTO audit_archive (id,org_id,actor,impersonator,action,object_type,object_id,payload,created_at,archived_at)
-			SELECT id,org_id,actor,impersonator,action,object_type,object_id,payload,created_at,now()
+			INSERT INTO audit_archive (id,org_id,actor,actor_class,impersonator,action,object_type,object_id,payload,created_at,archived_at)
+			SELECT id,org_id,actor,actor_class,impersonator,action,object_type,object_id,payload,created_at,now()
 			FROM candidates ON CONFLICT (id) DO NOTHING
 		)
 		DELETE FROM audit_events WHERE id IN (SELECT id FROM candidates)`, hotBefore, batch)

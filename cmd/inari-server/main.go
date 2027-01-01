@@ -22,6 +22,7 @@ import (
 	"github.com/open-feature/go-sdk/openfeature"
 
 	"github.com/7K-Inari/inari-server/internal/addons"
+	"github.com/7K-Inari/inari-server/internal/adoption"
 	"github.com/7K-Inari/inari-server/internal/agentgateway"
 	"github.com/7K-Inari/inari-server/internal/approvals"
 	"github.com/7K-Inari/inari-server/internal/artifactadmission"
@@ -602,6 +603,9 @@ func run() error {
 	}
 	limitsProvider = planlimits.NewCachedProvider(limitsProvider, cfg.PlanLimitsCacheTTL)
 	limitEvaluator := planlimits.NewEvaluator(limitsProvider, cfg.PlanLimitsUpgradeURL)
+	adoptionStore := adoption.NewStore(database)
+	adoptionService := adoption.NewService(adoptionStore, limitEvaluator)
+	adoptionRunner := adoption.NewRunner(adoptionStore, adoptionService, cfg.AdoptionRefreshInterval, cfg.AdoptionBatch)
 	var meteringEmitter planlimits.MeteringEventEmitter = planlimits.NoopMeteringEmitter{}
 	if cfg.MeteringEmitter == "outbox" {
 		meteringEmitter = planlimits.NewOutboxEmitter(database)
@@ -1193,6 +1197,7 @@ func run() error {
 		Notifications: notificationsStore,
 		Verification:  verificationStore,
 		Audit:         auditStore,
+		Adoption:      adoptionRetentionAdapter{store: adoptionStore, detailRetention: cfg.AdoptionDetailRetention},
 		Intents:       tenantStore,
 	})
 	if err != nil {
@@ -1217,6 +1222,11 @@ func run() error {
 			})
 			runtime.Go(func(ctx context.Context) {
 				nonOutboxRunner.Run(ctx)
+			})
+			runtime.Go(func(ctx context.Context) {
+				leaderlease.Run(ctx, leaser, "adoption-aggregation", func(lctx context.Context) {
+					adoptionRunner.Run(lctx)
+				}, log)
 			})
 			runtime.Go(func(ctx context.Context) {
 				leaderlease.Run(ctx, leaser, "keycloak-lifecycle-intents", func(lctx context.Context) {

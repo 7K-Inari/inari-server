@@ -14,8 +14,8 @@ func TestDefaultDefinitionsMatchApprovedLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(library.Policies) != 33 {
-		t.Fatalf("default Policy count = %d, want 33", len(library.Policies))
+	if len(library.Policies) != 36 {
+		t.Fatalf("default Policy count = %d, want 36", len(library.Policies))
 	}
 	wantActions := map[string][]string{
 		"organization-read":          {"organization.read"},
@@ -51,6 +51,9 @@ func TestDefaultDefinitionsMatchApprovedLibrary(t *testing.T) {
 		"cluster-feature-flag-admin": {"clusters.feature_flags.read", "clusters.feature_flags.manage"},
 		"addon-admin":                {"addons.addons.read", "addons.addons.manage", "addons.addons.adopt"},
 		"verification-admin":         {"verification.suites.read", "verification.suites.manage"},
+		"analytics-read":             {"analytics.read"},
+		"rice-draft":                 {"analytics.rice.draft"},
+		"rice-finalize":              {"analytics.rice.finalize"},
 	}
 	seenPolicies := map[string]struct{}{}
 	for _, policy := range library.Policies {
@@ -84,8 +87,8 @@ func TestDefaultDefinitionsMatchApprovedLibrary(t *testing.T) {
 	if len(roles) != 4 {
 		t.Fatalf("default Roles = %d, want 4", len(roles))
 	}
-	if got := len(roles["admin"].PolicyRefs); got != 33 {
-		t.Errorf("admin policyRefs = %d, want 33", got)
+	if got := len(roles["admin"].PolicyRefs); got != 36 {
+		t.Errorf("admin policyRefs = %d, want 36", got)
 	}
 	newPolicies := []string{"policy-pack-admin", "tenant-zone-admin", "audit-admin", "tenancy-admin", "notification-admin", "secret-store-admin", "cluster-feature-flag-admin", "addon-admin", "verification-admin"}
 	for _, name := range newPolicies {
@@ -102,6 +105,22 @@ func TestDefaultDefinitionsMatchApprovedLibrary(t *testing.T) {
 		if containsString(roles["editor"].PolicyRefs, name) || containsString(roles["viewer"].PolicyRefs, name) {
 			t.Errorf("editor/viewer unexpectedly include %s", name)
 		}
+	}
+	for _, name := range []string{"analytics-read", "rice-draft"} {
+		for _, role := range []string{"admin", "operator"} {
+			if !containsString(roles[role].PolicyRefs, name) {
+				t.Errorf("%s missing %s", role, name)
+			}
+		}
+		for _, role := range []string{"editor", "viewer"} {
+			if containsString(roles[role].PolicyRefs, name) {
+				t.Errorf("%s unexpectedly includes %s", role, name)
+			}
+		}
+	}
+	if !containsString(roles["admin"].PolicyRefs, "rice-finalize") || containsString(roles["operator"].PolicyRefs, "rice-finalize") ||
+		containsString(roles["editor"].PolicyRefs, "rice-finalize") || containsString(roles["viewer"].PolicyRefs, "rice-finalize") {
+		t.Error("rice-finalize must be granted only to the built-in admin role")
 	}
 	if containsString(roles["operator"].PolicyRefs, "iam-admin") {
 		t.Error("operator unexpectedly includes iam-admin")

@@ -339,7 +339,7 @@ func TestStoreSeedDefaultsAreIndependentReadOnlyAndIdempotent(t *testing.T) {
 			(SELECT count(*) FROM cluster_access_grants WHERE org_id=$1)`, orgID).Scan(&policies, &roles, &bindings, &resourcePolicies, &grants); err != nil {
 			t.Fatal(err)
 		}
-		if policies != 33 || roles != 4 || bindings != 4 || resourcePolicies != 2 || grants != 0 {
+		if policies != 36 || roles != 4 || bindings != 4 || resourcePolicies != 2 || grants != 0 {
 			t.Fatalf("default counts for %s = %d/%d/%d/%d grants=%d", orgID, policies, roles, bindings, resourcePolicies, grants)
 		}
 		result, err := fixture.store.SeedDefaultsAtomic(context.Background(), orgID, &fakeResolver{})

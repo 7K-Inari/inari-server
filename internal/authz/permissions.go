@@ -32,6 +32,9 @@ const (
 	PermDeploymentsCreate         = "deployments.create"
 	PermApprovalsManage           = "approvals.manage"
 	PermResourceTargetsManage     = "resourcetargets.manage"
+	PermAnalyticsRead             = "analytics.read"
+	PermAnalyticsRiceDraft        = "analytics.rice.draft"
+	PermAnalyticsRiceFinalize     = "analytics.rice.finalize"
 )
 
 // FGA relation constants for the organization permission relations (the
@@ -62,6 +65,9 @@ const (
 	RelationDeploymentsCreate     = "deployments_create"
 	RelationApprovalsManage       = "approvals_manage"
 	RelationResourceTargetsManage = "resourcetargets_manage"
+	RelationAnalyticsRead         = "analytics_read"
+	RelationAnalyticsRiceDraft    = "analytics_rice_draft"
+	RelationAnalyticsRiceFinalize = "analytics_rice_finalize"
 )
 
 // Permission is one catalog entry served to the role editor UI.
@@ -102,6 +108,9 @@ func PermissionCatalog() []Permission {
 		{PermDeploymentsCreate, "Deploy workloads", "Deploy, update, roll back, and undeploy instances; run scaffolds", "workloads", "editor"},
 		{PermApprovalsManage, "Manage approvals", "Decide approval requests and configure approval policy", "workloads", ""},
 		{PermResourceTargetsManage, "Manage resource targets", "Register shared resource targets and manage their team grants", "infrastructure", ""},
+		{PermAnalyticsRead, "Read adoption analytics", "View authorized organization adoption aggregates and RICE proposals", "tenant", ""},
+		{PermAnalyticsRiceDraft, "Draft RICE proposals", "Create and edit RICE drafts and refresh Reach snapshots", "workloads", ""},
+		{PermAnalyticsRiceFinalize, "Finalize RICE proposals", "Edit manual RICE scores and finalize proposals", "workloads", ""},
 	}
 }
 
@@ -191,6 +200,7 @@ func BuiltinRoles() []BuiltinRole {
 		PermFleetManage, PermPoliciesManage, PermSecretStoresManage,
 		PermExtensionsManage, PermExtensionsInvoke,
 		PermCatalogManage, PermDeploymentsCreate, PermApprovalsManage, PermResourceTargetsManage,
+		PermAnalyticsRead, PermAnalyticsRiceDraft,
 	}
 	editor := []string{
 		PermTenantRead, PermCatalogManage, PermDeploymentsCreate,

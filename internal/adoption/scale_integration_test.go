@@ -520,13 +520,32 @@ func (r *scaleAdoptionRun) cleanRICECheckpoint() error {
 	if err := resetScaleUnknown(r.ctx, r.database, r.profile.Unknown); err != nil {
 		return err
 	}
+	runner := NewRunner(r.store, r.service, time.Minute, 500)
+	if err := runner.RunOnce(r.ctx); err != nil {
+		return err
+	}
+	// Advance to the latest actual boundary after the runner finishes. Using a
+	// pre-run truncated timestamp can cross the five-minute freshness boundary
+	// before the six Reach evaluations complete.
 	checkpoint := time.Now().UTC().Truncate(5 * time.Minute)
 	if checkpoint.Before(r.asOf.Add(50*time.Minute)) || !checkpoint.Before(r.asOf.Add(6*time.Hour)) {
 		return fmt.Errorf("C_RICE %s outside stability guard relative to A0 %s", checkpoint, r.asOf)
 	}
-	runner := NewRunner(r.store, r.service, time.Minute, 500)
-	runner.now = func() time.Time { return checkpoint }
-	if err := runner.RunOnce(r.ctx); err != nil {
+	generation, err := r.store.RefreshWithGeneration(r.ctx, checkpoint)
+	if err != nil {
+		return err
+	}
+	states, err := r.service.FeatureStates(r.ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.store.PublishFeatureStates(r.ctx, checkpoint, states); err != nil {
+		return err
+	}
+	if err := r.store.PublishDaily(r.ctx, checkpoint, states); err != nil {
+		return err
+	}
+	if err := r.store.PublishRefreshSuccess(r.ctx, checkpoint, generation); err != nil {
 		return err
 	}
 	state, err := r.store.RefreshState(r.ctx)

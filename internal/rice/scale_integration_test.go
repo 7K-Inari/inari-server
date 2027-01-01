@@ -342,7 +342,8 @@ func seedScaleRetentionEnrichment(ctx context.Context, database *db.DB, asOf tim
 		UNION ALL SELECT ((date_trunc('month',$1::timestamptz)::date - interval '12 months')::date - 1) FROM generate_series(0,0)
 	), orgs AS (SELECT 'org:scale-'||lpad(g::text,3,'0') AS id FROM generate_series(0,99) g)
 	INSERT INTO adoption_org_daily (day,org_id,rule_version,active_users,logins,active_organization,actively_managed_clusters)
-	SELECT days.day,orgs.id,$2,0,0,false,0 FROM days CROSS JOIN orgs`, asOf, adoption.RuleVersion)
+	SELECT days.day,orgs.id,$2,0,0,false,0 FROM days CROSS JOIN orgs
+	ON CONFLICT (org_id,day,rule_version) DO NOTHING`, asOf, adoption.RuleVersion)
 	if err != nil {
 		return err
 	}
@@ -351,7 +352,8 @@ func seedScaleRetentionEnrichment(ctx context.Context, database *db.DB, asOf tim
 		UNION ALL SELECT ((date_trunc('month',$1::timestamptz)::date - interval '12 months')::date - 1) FROM generate_series(0,0)
 	), orgs AS (SELECT 'org:scale-'||lpad(g::text,3,'0') AS id FROM generate_series(0,99) g), features(feature) AS (VALUES ('deployments'),('approvals'),('fleet_rollouts'))
 	INSERT INTO adoption_feature_daily (day,scope,org_id,feature,rule_version,eligible_organizations,configured_organizations,using_organizations)
-	SELECT days.day,'organization',orgs.id,features.feature,$2,0,0,0 FROM days CROSS JOIN orgs CROSS JOIN features`, asOf, adoption.RuleVersion)
+	SELECT days.day,'organization',orgs.id,features.feature,$2,0,0,0 FROM days CROSS JOIN orgs CROSS JOIN features
+	ON CONFLICT (scope,org_id,feature,day,rule_version) DO NOTHING`, asOf, adoption.RuleVersion)
 	return err
 }
 

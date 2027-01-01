@@ -133,10 +133,10 @@ export GOMEMLIMIT=1536MiB
 STATS_PID=$!
 
 set +e
-timeout 170m go test -tags='integration adoption_scale' -count=1 -run '^TestAdoptionMillionFactLifecycle$' ./internal/adoption 2>&1 | tee "$OUTPUT_DIR/adoption.log"
+timeout 170m go test -tags='integration adoption_scale' -count=1 -timeout=170m -run '^TestAdoptionMillionFactLifecycle$' ./internal/adoption 2>&1 | tee "$OUTPUT_DIR/adoption.log"
 ADOPTION_STATUS=${PIPESTATUS[0]}
 if [[ "$ADOPTION_STATUS" -eq 0 ]]; then
-  timeout 60m go test -tags='integration adoption_scale' -count=1 -run '^TestRiceReachSnapshotScaleLifecycle$' ./internal/rice 2>&1 | tee "$OUTPUT_DIR/rice.log"
+  timeout 60m go test -tags='integration adoption_scale' -count=1 -timeout=60m -run '^TestRiceReachSnapshotScaleLifecycle$' ./internal/rice 2>&1 | tee "$OUTPUT_DIR/rice.log"
   TEST_STATUS=${PIPESTATUS[0]}
 else
   TEST_STATUS=$ADOPTION_STATUS

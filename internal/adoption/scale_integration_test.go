@@ -128,8 +128,23 @@ func (r *scaleAdoptionRun) phase(id string, fn func() error) {
 	r.currentPhase = id
 	started := time.Now().UTC()
 	err := fn()
+	elapsed := time.Since(started)
+	if err == nil {
+		var budget time.Duration
+		switch id {
+		case "seed-initial-sources":
+			budget = 10 * time.Minute
+		case "bounded-initial-backfill", "read-only-verification":
+			budget = 30 * time.Minute
+		case "previous-and-current-publication":
+			budget = 10 * time.Minute
+		}
+		if budget > 0 && elapsed > budget {
+			err = fmt.Errorf("phase budget exceeded: %s > %s", elapsed, budget)
+		}
+	}
 	phase := scaletest.Phase{ID: id, Status: "PASS", StartedAt: started, FinishedAt: time.Now().UTC()}
-	phase.DurationMS = phase.FinishedAt.Sub(started).Milliseconds()
+	phase.DurationMS = elapsed.Milliseconds()
 	if err != nil {
 		phase.Status = "FAIL"
 		phase.ErrorCode = "phase_failed"
@@ -179,8 +194,15 @@ func (r *scaleAdoptionRun) captureStorage(id string) {
 
 func (r *scaleAdoptionRun) publish(asOf time.Time) error {
 	previous := asOf.Add(-24 * time.Hour)
+	previousStarted := time.Now()
 	if err := r.store.Refresh(r.ctx, previous); err != nil {
 		return err
+	}
+	previousLatency := scaletest.SummarizeLatency("initial-previous-refresh", "instance", "24h",
+		[]float64{float64(time.Since(previousStarted)) / float64(time.Millisecond)}, 0, 300000, 300000)
+	r.evidence.Latency = append(r.evidence.Latency, previousLatency)
+	if previousLatency.Status != "PASS" {
+		return fmt.Errorf("initial previous refresh exceeded five minutes: %.3fms", previousLatency.MaxMS)
 	}
 	states, err := r.service.FeatureStates(r.ctx)
 	if err != nil {
@@ -189,9 +211,16 @@ func (r *scaleAdoptionRun) publish(asOf time.Time) error {
 	if err := r.store.PublishFeatureStates(r.ctx, previous, states); err != nil {
 		return err
 	}
+	currentStarted := time.Now()
 	generation, err := r.store.RefreshWithGeneration(r.ctx, asOf)
 	if err != nil {
 		return err
+	}
+	currentLatency := scaletest.SummarizeLatency("initial-current-refresh", "instance", "24h",
+		[]float64{float64(time.Since(currentStarted)) / float64(time.Millisecond)}, 0, 300000, 300000)
+	r.evidence.Latency = append(r.evidence.Latency, currentLatency)
+	if currentLatency.Status != "PASS" {
+		return fmt.Errorf("initial current refresh exceeded five minutes: %.3fms", currentLatency.MaxMS)
 	}
 	if err := r.store.PublishFeatureStates(r.ctx, asOf, states); err != nil {
 		return err
@@ -521,8 +550,15 @@ func (r *scaleAdoptionRun) cleanRICECheckpoint() error {
 		return err
 	}
 	runner := NewRunner(r.store, r.service, time.Minute, 500)
+	runnerStarted := time.Now()
 	if err := runner.RunOnce(r.ctx); err != nil {
 		return err
+	}
+	runnerLatency := scaletest.SummarizeLatency("runner-full-pass", "instance", "5m",
+		[]float64{float64(time.Since(runnerStarted)) / float64(time.Millisecond)}, 0, 300000, 300000)
+	r.evidence.Latency = append(r.evidence.Latency, runnerLatency)
+	if runnerLatency.Status != "PASS" {
+		return fmt.Errorf("runner full pass exceeded five minutes: %.3fms", runnerLatency.MaxMS)
 	}
 	// Advance to the latest actual boundary after the runner finishes. Using a
 	// pre-run truncated timestamp can cross the five-minute freshness boundary

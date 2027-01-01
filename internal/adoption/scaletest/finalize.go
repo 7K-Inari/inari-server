@@ -94,6 +94,7 @@ func FinalizeEvidence(evidencePath, cleanupPath, statsPath string) error {
 	}
 	budget("resource-go-rss", evidence.Resources.GoPeakRSSBytes > 0 && evidence.Resources.GoPeakRSSBytes <= 2<<30, "<=2GiB", evidence.Resources.GoPeakRSSBytes)
 	budget("resource-postgres-sampled-memory", samples > 0 && peak <= 2560<<20, "<=2.5GiB with samples", fmt.Sprintf("%d bytes/%d samples", peak, samples))
+	budget("resource-combined-measured-memory", evidence.Resources.GoPeakRSSBytes+peak <= 4608<<20, "<=4.5GiB", evidence.Resources.GoPeakRSSBytes+peak)
 	budget("resource-database-storage", evidence.Resources.DatabaseMaxBytes > 0 && evidence.Resources.DatabaseMaxBytes <= 8<<30, "<=8GiB", evidence.Resources.DatabaseMaxBytes)
 	budget("resource-postgres-no-oom-restart", !cleanup.OOMKilled && cleanup.Restarts == 0, "no OOM/restart", fmt.Sprintf("oom=%t restarts=%d", cleanup.OOMKilled, cleanup.Restarts))
 	budget("cleanup-retention-budget", evidence.Cleanup.RetentionStatus == "PASS" && evidence.Cleanup.RetentionDurationMS <= int64((5*time.Minute)/time.Millisecond), "<=5m", evidence.Cleanup.RetentionDurationMS)

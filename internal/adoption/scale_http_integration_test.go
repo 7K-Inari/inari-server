@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/7K-Inari/inari-server/internal/adoption/scaletest"
@@ -37,7 +36,6 @@ func (v scaleIdentityValidator) Validate(context.Context, string) (*authn.Identi
 }
 
 type scaleHTTPRunner struct {
-	t       *testing.T
 	router  http.Handler
 	warmup  int
 	samples int

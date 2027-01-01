@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -182,7 +183,7 @@ func NewEvidence(config RunConfig, commit string, clean bool, asOf time.Time) Ev
 	return Evidence{SchemaVersion: "adoption-scale-evidence/v1",
 		Run:         Run{ID: config.RunID, Profile: config.Profile, AcceptanceEligible: config.Profile == "million-v1", Status: "INCOMPLETE", StartedAt: time.Now().UTC()},
 		Source:      Source{Repository: "inari-server", CommitSHA: commit, CleanTree: clean, GoVersion: runtime.Version(), BaselineRelease: "4.4.0"},
-		Environment: Environment{OS: runtime.GOOS, Architecture: runtime.GOARCH, CPUs: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0)},
+		Environment: Environment{OS: runtime.GOOS, Architecture: runtime.GOARCH, CPUs: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0), GOMEMLIMITBytes: debug.SetMemoryLimit(-1)},
 		Dataset: Dataset{Profile: config.Profile, ShapeHash: shapeHash, ManifestHash: manifestHash, Seed: "4d335731", AsOf: asOf,
 			AuditFirstFacts: int64(profile.Total), NarrowFacts: int64(profile.Narrow), CuratedReads: CuratedReadSchedule(), LoginCurrent: 40000 / profile.Divisor,
 			LoginPrevious: 10000 / profile.Divisor, NegativeControls: negativeControls, DuplicateAttempts: int64(70000 / profile.Divisor),

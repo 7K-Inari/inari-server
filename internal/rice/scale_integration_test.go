@@ -324,11 +324,11 @@ func scaleRiceHistoryHash(t *testing.T, store *Store, items []scaleRiceProposal)
 func seedScaleRetentionEnrichment(ctx context.Context, database *db.DB, asOf time.Time, count int) error {
 	cutoff := adoption.BucketStart(asOf.Add(-35 * 24 * time.Hour))
 	for _, item := range []struct {
-		prefix, source string
-		occurred       time.Time
+		prefix   string
+		occurred time.Time
 	}{
-		{prefix: "expired", source: "expired", occurred: cutoff.Add(-time.Nanosecond)},
-		{prefix: "boundary", source: "boundary", occurred: cutoff},
+		{prefix: "expired", occurred: cutoff.Add(-time.Nanosecond)},
+		{prefix: "boundary", occurred: cutoff},
 	} {
 		if _, err := database.Pool.Exec(ctx, `INSERT INTO adoption_activity_facts
 			(fact_key,org_id,actor_subject,kind,occurred_at,source,source_reference,attribution_source,rule_version)

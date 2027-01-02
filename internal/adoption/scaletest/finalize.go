@@ -38,6 +38,8 @@ type RunnerCleanup struct {
 	Storage                   string `json:"storage"`
 	HostMemoryBytes           int64  `json:"hostMemoryBytes"`
 	ConcurrentScaleContainers int    `json:"concurrentScaleContainers"`
+	WatchdogWork              string `json:"watchdogWork"`
+	WatchdogKillAfter         string `json:"watchdogKillAfter"`
 }
 
 // FinalizeEvidence binds runner-owned measurements to the current run, applies
@@ -73,6 +75,8 @@ func FinalizeEvidence(evidencePath, cleanupPath, statsPath string) error {
 	if cleanup.ConcurrentScaleContainers > 0 {
 		evidence.Environment.WorkloadIsolation = fmt.Sprintf("%d pre-existing running adoption-scale containers; concurrent workload, smoke mechanics only", cleanup.ConcurrentScaleContainers)
 	}
+	evidence.Environment.WatchdogWork = cleanup.WatchdogWork
+	evidence.Environment.WatchdogKillAfter = cleanup.WatchdogKillAfter
 	evidence.Resources.PostgresSampledPeak = peak
 	evidence.Resources.PostgresMemoryLimit = cleanup.PostgresMemory
 	evidence.Resources.PostgresOOMKilled = cleanup.OOMKilled

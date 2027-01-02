@@ -23,6 +23,10 @@ if [[ "$PROFILE" != "million-v1" && "$PROFILE" != "smoke-v1" ]]; then
   echo "ADOPTION_SCALE_PROFILE must be million-v1 or smoke-v1" >&2
   exit 2
 fi
+if [[ "$PROFILE" == "million-v1" && ( "$WATCHDOG_WORK" != "179m" || "$WATCHDOG_KILL_AFTER" != "60s" ) ]]; then
+  echo "million-v1 requires the default 179m/60s watchdog; overridden durations are acceptance-ineligible" >&2
+  exit 2
+fi
 RUN_ID=${ADOPTION_SCALE_RUN_ID:-m3w1-$(date -u +%Y%m%dT%H%M%S)-$$}
 if [[ ! "$RUN_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$ ]]; then
   echo "invalid ADOPTION_SCALE_RUN_ID" >&2
@@ -95,7 +99,7 @@ cleanup() {
     cleanup_status=FAIL
   fi
   cat > "$OUTPUT_DIR/cleanup.json" <<JSON
- {"schemaVersion":"adoption-scale-cleanup/v1","runId":"$RUN_ID","profile":"$PROFILE","status":"$cleanup_status","durationMs":$duration,"residual":$residual,"oomKilled":${oom:-false},"restarts":${restarts:-0},"dockerVersion":"$DOCKER_VERSION","postgresImage":"$POSTGRES_IMAGE","postgresDigest":"$POSTGRES_DIGEST","postgresCpus":"$POSTGRES_CPUS","postgresMemoryBytes":$(docker_memory_bytes "$POSTGRES_MEMORY"),"kernel":"$KERNEL","storage":"$STORAGE","hostMemoryBytes":$HOST_MEMORY,"concurrentScaleContainers":$CONCURRENT_SCALE_CONTAINERS}
+ {"schemaVersion":"adoption-scale-cleanup/v1","runId":"$RUN_ID","profile":"$PROFILE","status":"$cleanup_status","durationMs":$duration,"residual":$residual,"oomKilled":${oom:-false},"restarts":${restarts:-0},"dockerVersion":"$DOCKER_VERSION","postgresImage":"$POSTGRES_IMAGE","postgresDigest":"$POSTGRES_DIGEST","postgresCpus":"$POSTGRES_CPUS","postgresMemoryBytes":$(docker_memory_bytes "$POSTGRES_MEMORY"),"kernel":"$KERNEL","storage":"$STORAGE","hostMemoryBytes":$HOST_MEMORY,"concurrentScaleContainers":$CONCURRENT_SCALE_CONTAINERS,"watchdogWork":"$WATCHDOG_WORK","watchdogKillAfter":"$WATCHDOG_KILL_AFTER"}
 JSON
   if [[ -f "$OUTPUT_DIR/run.json" && -f "$OUTPUT_DIR/docker-stats.jsonl" ]]; then
     go run ./internal/adoption/scaletest/cmd/finalize -evidence "$OUTPUT_DIR/run.json" -cleanup "$OUTPUT_DIR/cleanup.json" -stats "$OUTPUT_DIR/docker-stats.jsonl" > "$OUTPUT_DIR/finalizer.log" 2>&1

@@ -68,6 +68,8 @@ type Environment struct {
 	GOMEMLIMITBytes      int64  `json:"gomemlimitBytes"`
 	DependencyCacheState string `json:"dependencyCacheState"`
 	WorkloadIsolation    string `json:"workloadIsolation"`
+	WatchdogWork         string `json:"watchdogWork"`
+	WatchdogKillAfter    string `json:"watchdogKillAfter"`
 }
 
 type Dataset struct {
@@ -360,6 +362,12 @@ func validateEvidenceSemantics(evidence Evidence) error {
 		if evidence.Cleanup.RetentionStatus != "PASS" || evidence.Cleanup.ContainerStatus != "PASS" || evidence.Cleanup.ResidualContainers != 0 {
 			return fmt.Errorf("scaletest: million-v1 PASS requires complete retention and container cleanup")
 		}
+		if evidence.Environment.WatchdogWork != "179m" || evidence.Environment.WatchdogKillAfter != "60s" {
+			return fmt.Errorf("scaletest: million-v1 PASS requires the default 179m/60s watchdog")
+		}
+	}
+	if evidence.Run.Status == "PASS" && (evidence.Environment.WatchdogWork == "" || evidence.Environment.WatchdogKillAfter == "") {
+		return fmt.Errorf("scaletest: PASS requires effective watchdog settings")
 	}
 	if evidence.Run.Profile == "smoke-v1" && evidence.Run.AcceptanceEligible {
 		return fmt.Errorf("scaletest: smoke-v1 can never be acceptance eligible")

@@ -26,7 +26,7 @@ func validEvidence() Evidence {
 		SchemaVersion: "adoption-scale-evidence/v1",
 		Run:           Run{ID: "run-1", Profile: "million-v1", AcceptanceEligible: true, Status: "PASS", StartedAt: now.Add(-time.Hour), FinishedAt: now},
 		Source:        Source{Repository: "inari-server", CommitSHA: "abc123", CleanTree: true, GoVersion: "go1.27.5", BaselineRelease: "4.4.0"},
-		Environment:   Environment{OS: "linux", Architecture: "amd64", CPUs: 4, MemoryBytes: 8589934592, PostgresImage: "postgres:16-alpine", PostgresDigest: "sha256:abc", PostgresCPUs: "2", PostgresMemoryBytes: 3221225472, GOMAXPROCS: 2, GOMEMLIMITBytes: 1610612736},
+		Environment:   Environment{OS: "linux", Architecture: "amd64", CPUs: 4, MemoryBytes: 8589934592, PostgresImage: "postgres:16-alpine", PostgresDigest: "sha256:abc", PostgresCPUs: "2", PostgresMemoryBytes: 3221225472, GOMAXPROCS: 2, GOMEMLIMITBytes: 1610612736, WatchdogWork: "179m", WatchdogKillAfter: "60s"},
 		Dataset:       Dataset{Profile: "million-v1", ShapeHash: "shape", ManifestHash: "manifest", Seed: "4d335731", AsOf: now, AuditFirstFacts: 1000000, NarrowFacts: 100000, CuratedReads: CuratedReadSchedule(), LoginCurrent: 40000, LoginPrevious: 10000, NegativeControls: NegativeControlSchedule(), DuplicateAttempts: 70000, LateFacts: 30000, ArrivingFacts: 20000, UnknownAttribution: 10000, Organizations: 100, Actors: 10000, Clusters: 200, Counts: map[string]int64{"instanceUsers": 10000, "archiveDuplicateSourceRows": 50000, "explicitOutboxReplayRows": 20000}},
 		Phases:        phases,
 		Checks:        []Check{{ID: "16-instance-distinct", Status: "PASS", Expected: "10000", Actual: "10000", Phase: "backfill"}},
@@ -57,6 +57,11 @@ func TestEvidenceValidationEnforcesScaleAndCleanupSemantics(t *testing.T) {
 	invalid.Run.AcceptanceEligible = false
 	if err := ValidateEvidence(invalid); err == nil {
 		t.Fatal("million-v1 PASS accepted with acceptance_eligible=false")
+	}
+	invalid = validEvidence()
+	invalid.Environment.WatchdogWork = "180m"
+	if err := ValidateEvidence(invalid); err == nil || !strings.Contains(err.Error(), "default 179m/60s watchdog") {
+		t.Fatalf("over-cap million watchdog error = %v", err)
 	}
 	invalid = validEvidence()
 	invalid.Artifacts = invalid.Artifacts[:len(invalid.Artifacts)-1]
@@ -121,6 +126,8 @@ func TestSmokeEvidenceUsesActualCuratedReadSchedule(t *testing.T) {
 	evidence.Dataset.Counts["archiveDuplicateSourceRows"] = 500
 	evidence.Dataset.Counts["explicitOutboxReplayRows"] = 200
 	evidence.Cleanup.BoundaryRowsRetained = 50
+	evidence.Environment.WatchdogWork = "45s"
+	evidence.Environment.WatchdogKillAfter = "30s"
 	if err := ValidateEvidence(evidence); err != nil {
 		t.Fatalf("valid smoke evidence rejected: %v", err)
 	}

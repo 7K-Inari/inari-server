@@ -5,8 +5,15 @@ set -euo pipefail
 
 # One whole-run watchdog: allow 179 minutes for work and reserve one final
 # minute for trapped cleanup, for a hard 180-minute setup-through-teardown cap.
+# Test-only overrides exercise expiry without waiting for the default deadline.
+WATCHDOG_WORK=${ADOPTION_SCALE_WATCHDOG_WORK:-179m}
+WATCHDOG_KILL_AFTER=${ADOPTION_SCALE_WATCHDOG_KILL_AFTER:-60s}
+if [[ ! "$WATCHDOG_WORK" =~ ^[0-9]+[smh]$ || ! "$WATCHDOG_KILL_AFTER" =~ ^[0-9]+[smh]$ ]]; then
+  echo "watchdog durations must be simple second/minute/hour values" >&2
+  exit 2
+fi
 if [[ "${ADOPTION_SCALE_WATCHDOG_ACTIVE:-0}" != "1" ]]; then
-  exec timeout --signal=TERM --kill-after=60s 179m env ADOPTION_SCALE_WATCHDOG_ACTIVE=1 bash "$0" "$@"
+  exec timeout --signal=TERM --kill-after="$WATCHDOG_KILL_AFTER" "$WATCHDOG_WORK" env ADOPTION_SCALE_WATCHDOG_ACTIVE=1 bash "$0" "$@"
 fi
 
 ROOT=$(git rev-parse --show-toplevel)
@@ -152,10 +159,10 @@ export GOMEMLIMIT=1536MiB
 STATS_PID=$!
 
 set +e
-timeout 170m go test -tags='integration adoption_scale' -count=1 -timeout=170m -run '^TestAdoptionMillionFactLifecycle$' ./internal/adoption 2>&1 | tee "$OUTPUT_DIR/adoption.log"
+go test -tags='integration adoption_scale' -count=1 -timeout=170m -run '^TestAdoptionMillionFactLifecycle$' ./internal/adoption 2>&1 | tee "$OUTPUT_DIR/adoption.log"
 ADOPTION_STATUS=${PIPESTATUS[0]}
 if [[ "$ADOPTION_STATUS" -eq 0 ]]; then
-  timeout 60m go test -tags='integration adoption_scale' -count=1 -timeout=60m -run '^TestRiceReachSnapshotScaleLifecycle$' ./internal/rice 2>&1 | tee "$OUTPUT_DIR/rice.log"
+  go test -tags='integration adoption_scale' -count=1 -timeout=60m -run '^TestRiceReachSnapshotScaleLifecycle$' ./internal/rice 2>&1 | tee "$OUTPUT_DIR/rice.log"
   TEST_STATUS=${PIPESTATUS[0]}
 else
   TEST_STATUS=$ADOPTION_STATUS

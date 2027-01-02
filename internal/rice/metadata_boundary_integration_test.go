@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -30,11 +31,26 @@ func (e metadataReachEvaluator) EvaluateReach(context.Context, string, string, s
 }
 
 type metadataMutationCounts struct {
-	proposals int64
-	revisions int64
-	audit     int64
+	proposals     int64
+	revisions     int64
+	audit         int64
+	proposalsHash string
+	revisionsHash string
+	auditHash     string
 }
 
+func metadataRowsHash(ctx context.Context, database *db.DB, table, order, where string) string {
+	query := fmt.Sprintf(`SELECT COALESCE(md5(string_agg(md5(row_to_json(t)::text), '' ORDER BY %s)),md5('')) FROM %s t %s`, order, table, where)
+	var hash string
+	if err := database.Pool.QueryRow(ctx, query).Scan(&hash); err != nil {
+		panic(err)
+	}
+	return hash
+}
+
+// metadataCounts includes deterministic full-row hashes, not only counts. The
+// hashes cover title/description/currentRevision/updatedAt and all existing
+// revision/audit fields, catching rewrites and delete/reinsert at equal counts.
 func metadataCounts(ctx context.Context, database *db.DB) metadataMutationCounts {
 	var counts metadataMutationCounts
 	if err := database.Pool.QueryRow(ctx, `SELECT
@@ -43,6 +59,9 @@ func metadataCounts(ctx context.Context, database *db.DB) metadataMutationCounts
 		Scan(&counts.proposals, &counts.revisions, &counts.audit); err != nil {
 		panic(err)
 	}
+	counts.proposalsHash = metadataRowsHash(ctx, database, "rice_proposals", "id", "")
+	counts.revisionsHash = metadataRowsHash(ctx, database, "rice_revisions", "proposal_id,revision", "")
+	counts.auditHash = metadataRowsHash(ctx, database, "audit_events", "id", "WHERE object_type='rice_proposal'")
 	return counts
 }
 
@@ -148,7 +167,7 @@ func TestRealHumaMetadataBoundariesAndRejectionAtomicity(t *testing.T) {
 			if test.name == "title invalid UTF8" {
 				// Direct store coverage above retains the invalid UTF-8 case. JSON
 				// replaces it during decoding; NUL remains an explicit HTTP case.
-				return
+				t.Skip("invalid UTF-8 is covered by the direct store table; JSON replaces it during decoding")
 			}
 			t.Run("create", func(t *testing.T) {
 				before := metadataCounts(ctx, database)
@@ -208,5 +227,29 @@ func TestRealHumaMetadataBoundariesAndRejectionAtomicity(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestMetadataStateFingerprintDetectsSameCountRewrite(t *testing.T) {
+	database, store, _ := newMetadataStore(t)
+	ctx := context.Background()
+	proposal, err := store.Create(ctx, CreateInput{OwnerScope: "organization", OrgID: "org:a", Title: "original",
+		Description: "original", Population: "active_users", Window: adoption.Window24h, Actor: "engineer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := metadataCounts(ctx, database)
+	if _, err := database.Pool.Exec(ctx, `UPDATE rice_proposals SET title='rewritten',updated_at=now() WHERE id=$1`, proposal.ID); err != nil {
+		t.Fatal(err)
+	}
+	after := metadataCounts(ctx, database)
+	if after.proposals != before.proposals || after.revisions != before.revisions || after.audit != before.audit {
+		t.Fatalf("rewrite unexpectedly changed counts: before %+v after %+v", before, after)
+	}
+	if after.proposalsHash == before.proposalsHash {
+		t.Fatal("same-count proposal content rewrite was not detected")
+	}
+	if after.revisionsHash != before.revisionsHash || after.auditHash != before.auditHash {
+		t.Fatal("immutable revision/audit content changed unexpectedly")
 	}
 }

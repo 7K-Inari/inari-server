@@ -1,5 +1,16 @@
 # Changelog
 
+## [4.4.1](https://github.com/7K-Inari/inari-server/compare/v4.4.0...v4.4.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **adoption:** enforce scale timeouts and phase budgets ([051b080](https://github.com/7K-Inari/inari-server/commit/051b0800bfb14a23bcb2df5f4a625d60665be2e7))
+* **adoption:** harden scale harness SQL and diagnostics ([7c1979e](https://github.com/7K-Inari/inari-server/commit/7c1979e6bb7a46e4d81c6de7af277bb113c49877))
+* **adoption:** recompute historical feature repair rows ([3cad68f](https://github.com/7K-Inari/inari-server/commit/3cad68f9c260f5298b28e589543ad51902e3df79))
+* **adoption:** stabilize scale checkpoint and retention fixtures ([da93278](https://github.com/7K-Inari/inari-server/commit/da9327842fd7dbe9b386146ae7d168d1e2a8805b))
+* **rice:** return explicit success status for proposals ([86053fb](https://github.com/7K-Inari/inari-server/commit/86053fb7cc91823d6007e9c6cd198fa886e519ed))
+
 ## [4.4.0](https://github.com/7K-Inari/inari-server/compare/v4.3.0...v4.4.0) (2027-01-01)
 
 

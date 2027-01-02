@@ -20,18 +20,23 @@ import (
 type routeHTTPStore struct{ fakeHTTPStore }
 
 func (s *routeHTTPStore) Create(context.Context, CreateInput) (Proposal, error) {
+	s.calls = append(s.calls, "create")
 	return s.proposal, nil
 }
 func (s *routeHTTPStore) UpdateDraft(context.Context, string, string, uuid.UUID, int64, string, string, string) (Proposal, error) {
+	s.calls = append(s.calls, "updateDraft")
 	return s.proposal, nil
 }
 func (s *routeHTTPStore) RefreshReach(context.Context, string, string, uuid.UUID, int64, string, adoption.Window, string) (Proposal, error) {
+	s.calls = append(s.calls, "refreshReach")
 	return s.proposal, nil
 }
 func (s *routeHTTPStore) UpdateScores(context.Context, string, string, uuid.UUID, int64, float64, int, float64, string) (Proposal, error) {
+	s.calls = append(s.calls, "updateScores")
 	return s.proposal, nil
 }
 func (s *routeHTTPStore) Finalize(context.Context, string, string, uuid.UUID, int64, string) (Proposal, error) {
+	s.calls = append(s.calls, "finalize")
 	return s.proposal, nil
 }
 

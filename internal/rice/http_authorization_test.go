@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,26 @@ func rejectRicePrivateJSON(value any) error {
 	return nil
 }
 
+func TestRouteHTTPStoreCallCountersDetectEveryMethod(t *testing.T) {
+	fixture := newRiceAuthFixture(&authn.Identity{Subject: "counter"}, nil, nil, false)
+	store := fixture.store
+	ctx := context.Background()
+	id := uuid.MustParse("018fc940-4b62-4f2f-8f6f-8a2a4f82a0f1")
+	_, _ = store.Create(ctx, CreateInput{})
+	_, _ = store.Get(ctx, "organization", "org:a", id)
+	_, _, _ = store.ListPage(ctx, "organization", "org:a", "", "", 100)
+	_, _, _ = store.ProposalOwner(ctx, id)
+	_, _ = store.UpdateDraft(ctx, "organization", "org:a", id, 1, "title", "description", "actor")
+	_, _ = store.RefreshReach(ctx, "organization", "org:a", id, 1, "active_users", adoption.Window24h, "actor")
+	_, _ = store.UpdateScores(ctx, "organization", "org:a", id, 1, 2, 80, 4, "actor")
+	_, _ = store.Finalize(ctx, "organization", "org:a", id, 1, "actor")
+	_, _, _ = store.RevisionsPage(ctx, "organization", "org:a", id, 0, 100)
+	want := []string{"create", "get", "list", "owner", "updateDraft", "refreshReach", "updateScores", "finalize", "revisions"}
+	if !slices.Equal(store.calls, want) {
+		t.Fatalf("recorded calls = %v, want %v", store.calls, want)
+	}
+}
+
 func TestRiceOrganizationRealHumaAuthorizationMatrix(t *testing.T) {
 	proposalID := "018fc940-4b62-4f2f-8f6f-8a2a4f82a0f1"
 	routes := []struct {
@@ -249,6 +270,9 @@ func TestRicePlatformRealHumaRequiresAdmin(t *testing.T) {
 				fixture := newRiceAuthFixture(nil, errors.New("invalid token"), nil, false)
 				if response := fixture.request(t, route.method, route.path, route.body); response.Code != http.StatusUnauthorized {
 					t.Fatalf("status = %d, want 401", response.Code)
+				}
+				if len(fixture.store.calls) != 0 {
+					t.Fatal("unauthenticated platform request reached the store")
 				}
 			})
 			t.Run("all org permissions are not platform admin", func(t *testing.T) {

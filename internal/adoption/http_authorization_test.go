@@ -139,6 +139,25 @@ func rejectRoutePrivateJSON(value any) error {
 	return nil
 }
 
+func TestRouteAdoptionApplicationCallCountersDetectEveryMethod(t *testing.T) {
+	app := &routeAdoptionApplication{}
+	if _, err := app.Snapshot(context.Background(), ScopeOrganization, "org:a", Window24h); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := app.ListOrganizationSnapshots(context.Background(), Window24h, "", 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.DORA(context.Background(), ScopeOrganization, "org:a", "2027-01"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.RecordLogin(context.Background(), LoginEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	if app.snapshotCalls != 1 || app.listCalls != 1 || app.doraCalls != 1 || app.loginCalls != 1 {
+		t.Fatalf("application call counters = snapshot %d, list %d, DORA %d, login %d; want one each", app.snapshotCalls, app.listCalls, app.doraCalls, app.loginCalls)
+	}
+}
+
 func TestAdoptionAndLoginRealHumaAuthorizationMatrix(t *testing.T) {
 	routes := []struct {
 		name   string
@@ -237,6 +256,9 @@ func TestAdoptionPlatformRealHumaRequiresAdmin(t *testing.T) {
 				if response := fixture.request(t, route.method, route.path, ""); response.Code != http.StatusUnauthorized {
 					t.Fatalf("status = %d, want 401", response.Code)
 				}
+				if fixture.calls() != 0 {
+					t.Fatal("unauthenticated platform request reached the application")
+				}
 			})
 			t.Run("all org permissions are not platform admin", func(t *testing.T) {
 				identity := &authn.Identity{Subject: "org-operator", Organizations: []string{"a"}, ActorClass: types.ActorClassHuman}
@@ -246,6 +268,9 @@ func TestAdoptionPlatformRealHumaRequiresAdmin(t *testing.T) {
 					t.Fatalf("status = %d, want 403: %s", response.Code, response.Body.String())
 				}
 				assertRouteResponsePrivacy(t, response, "secret-org")
+				if fixture.calls() != 0 {
+					t.Fatal("non-admin platform request reached the application")
+				}
 			})
 			t.Run("platform admin succeeds", func(t *testing.T) {
 				identity := &authn.Identity{Subject: "inari-admin", ActorClass: types.ActorClassHuman}

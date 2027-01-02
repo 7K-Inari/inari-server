@@ -272,7 +272,7 @@ func (h *Handler) getOrganization(ctx context.Context, in *organizationIDInput) 
 	if err != nil {
 		return nil, riceHTTPError(err)
 	}
-	return &proposalOutput{Body: proposal}, nil
+	return &proposalOutput{Status: http.StatusOK, Body: proposal}, nil
 }
 func (h *Handler) getPlatform(ctx context.Context, in *platformIDInput) (*proposalOutput, error) {
 	id, err := parseProposalID(in.ID)
@@ -287,7 +287,7 @@ func (h *Handler) getPlatform(ctx context.Context, in *platformIDInput) (*propos
 	if err != nil {
 		return nil, riceHTTPError(err)
 	}
-	return &proposalOutput{Body: proposal}, nil
+	return &proposalOutput{Status: http.StatusOK, Body: proposal}, nil
 }
 
 type patchBody struct {
@@ -338,7 +338,7 @@ func (h *Handler) patch(ctx context.Context, owner proposalOwner, rawID string, 
 	if err != nil {
 		return nil, riceHTTPError(err)
 	}
-	return &proposalOutput{Body: proposal}, nil
+	return &proposalOutput{Status: http.StatusOK, Body: proposal}, nil
 }
 
 type reachBody struct {
@@ -383,7 +383,7 @@ func (h *Handler) reach(ctx context.Context, owner proposalOwner, rawID string, 
 	if err != nil {
 		return nil, riceHTTPError(err)
 	}
-	return &proposalOutput{Body: proposal}, nil
+	return &proposalOutput{Status: http.StatusOK, Body: proposal}, nil
 }
 
 type scoresBody struct {
@@ -432,7 +432,7 @@ func (h *Handler) scores(ctx context.Context, owner proposalOwner, rawID string,
 	if err != nil {
 		return nil, riceHTTPError(err)
 	}
-	return &proposalOutput{Body: proposal}, nil
+	return &proposalOutput{Status: http.StatusOK, Body: proposal}, nil
 }
 
 type finalizeBody struct {
@@ -475,7 +475,7 @@ func (h *Handler) finalize(ctx context.Context, owner proposalOwner, rawID strin
 	if err != nil {
 		return nil, riceHTTPError(err)
 	}
-	return &proposalOutput{Body: proposal}, nil
+	return &proposalOutput{Status: http.StatusOK, Body: proposal}, nil
 }
 
 type organizationRevisionsInput struct {

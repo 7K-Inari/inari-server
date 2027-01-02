@@ -251,7 +251,7 @@ func repairDirtyWindows(ctx context.Context, tx pgx.Tx, asOf time.Time, generati
 		if err := repairHistoricalSnapshots(ctx, tx, item, asOf, coverageStart, detailFloor); err != nil {
 			return err
 		}
-		if err := repairHistoricalFeatureAndDailyRows(ctx, tx, item, asOf); err != nil {
+		if err := repairHistoricalFeatureAndDailyRows(ctx, tx, item, asOf, coverageStart, detailFloor); err != nil {
 			return err
 		}
 	}
@@ -281,13 +281,8 @@ func rebuildScopedMembership(ctx context.Context, tx pgx.Tx, scope, orgID string
 	return nil
 }
 
-func repairHistoricalFeatureAndDailyRows(ctx context.Context, tx pgx.Tx, item repairWindow, asOf time.Time) error {
+func repairHistoricalFeatureAndDailyRows(ctx context.Context, tx pgx.Tx, item repairWindow, asOf time.Time, coverageStart, detailFloor *time.Time) error {
 	duration, _ := item.window.Duration()
-	if _, err := tx.Exec(ctx, `UPDATE adoption_feature_rolling SET complete=FALSE
-		WHERE scope=$1 AND org_id=$2 AND window_key=$3 AND rule_version=$4 AND as_of<$5 AND as_of>$6 AND as_of<=$7`,
-		item.scope, item.orgID, string(item.window), RuleVersion, asOf, item.from, item.to.Add(duration)); err != nil {
-		return err
-	}
 	if item.scope == ScopeInstance {
 		if _, err := tx.Exec(ctx, `UPDATE adoption_feature_daily d SET using_organizations=COALESCE((
 			SELECT sum(o.using_organizations) FROM adoption_feature_daily o
@@ -295,7 +290,31 @@ func repairHistoricalFeatureAndDailyRows(ctx context.Context, tx pgx.Tx, item re
 			WHERE d.scope='instance' AND d.as_of IS NOT NULL AND d.as_of>$1 AND d.day<=$2`, item.from, item.to); err != nil {
 			return err
 		}
-		return nil
+		_, err := tx.Exec(ctx, `UPDATE adoption_feature_rolling i SET
+			eligible_organizations=totals.eligible,configured_organizations=totals.configured,using_organizations=totals.using,
+			complete=totals.complete,coverage_start=totals.coverage_start
+		FROM (
+			SELECT window_key,feature,as_of,rule_version,sum(eligible_organizations) AS eligible,
+				sum(configured_organizations) AS configured,sum(using_organizations) AS using,
+				bool_and(complete) AS complete,max(coverage_start) AS coverage_start
+			FROM adoption_feature_rolling WHERE scope='organization'
+			GROUP BY window_key,feature,as_of,rule_version
+		) totals
+		WHERE i.scope='instance' AND i.org_id='' AND i.window_key=totals.window_key AND i.feature=totals.feature
+			AND i.as_of=totals.as_of AND i.rule_version=totals.rule_version AND i.rule_version=$1 AND i.window_key=$2
+			AND i.as_of<$3 AND i.as_of>$4 AND i.as_of<=$5`, RuleVersion, string(item.window), asOf, item.from, item.to.Add(duration))
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE adoption_feature_rolling f SET
+		using_organizations=CASE WHEN f.eligible_organizations>0 AND EXISTS(
+			SELECT 1 FROM adoption_activity_buckets b WHERE b.org_id=f.org_id AND b.feature=f.feature
+				AND b.bucket_start>=f.as_of-$7::interval AND b.bucket_start<f.as_of) THEN 1 ELSE 0 END,
+		complete=$5::timestamptz IS NOT NULL AND $5::timestamptz<=f.as_of-$7::interval
+			AND ($6::timestamptz IS NULL OR f.as_of-$7::interval>=$6::timestamptz),coverage_start=$5
+		WHERE f.scope='organization' AND f.org_id=$8 AND f.window_key=$9 AND f.rule_version=$1
+			AND f.as_of<$2 AND f.as_of>$3 AND f.as_of<=$4`, RuleVersion, asOf, item.from, item.to.Add(duration), coverageStart, detailFloor,
+		fmt.Sprintf("%d hours", int64(duration/time.Hour)), item.orgID, string(item.window)); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE adoption_org_daily d SET
 		active_users=(SELECT count(DISTINCT actor_subject) FROM adoption_activity_buckets b

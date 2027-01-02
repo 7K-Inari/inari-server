@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://inari.local/schemas/adoption-scale-evidence-v1.schema.json",
+  "title": "Inari adoption scale evidence v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "run", "source", "environment", "dataset", "phases", "checks", "latency", "resources", "cleanup", "limitations", "artifacts"],
+  "properties": {
+    "schemaVersion": {"const": "adoption-scale-evidence/v1"},
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "profile", "acceptanceEligible", "status", "startedAt", "finishedAt"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "profile": {"enum": ["million-v1", "smoke-v1"]},
+        "acceptanceEligible": {"type": "boolean"},
+        "status": {"enum": ["PASS", "FAIL", "INCOMPLETE"]},
+        "startedAt": {"type": "string", "format": "date-time"},
+        "finishedAt": {"type": "string", "format": "date-time"},
+        "failedPhase": {"type": "string"}
+      }
+    },
+    "source": {"type": "object"},
+    "environment": {"type": "object"},
+    "dataset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "shapeHash", "manifestHash", "seed", "asOf", "auditFirstFacts", "narrowFacts", "curatedReads", "loginCurrent", "loginPrevious", "negativeControls", "duplicateAttempts", "lateFacts", "arrivingFacts", "unknownAttribution", "organizations", "actors", "clusters", "counts"],
+      "properties": {
+        "profile": {"enum": ["million-v1", "smoke-v1"]},
+        "shapeHash": {"type": "string", "minLength": 1},
+        "manifestHash": {"type": "string", "minLength": 1},
+        "seed": {"const": "4d335731"},
+        "asOf": {"type": "string", "format": "date-time"},
+        "auditFirstFacts": {"type": "integer", "minimum": 0},
+        "narrowFacts": {"type": "integer", "minimum": 0},
+        "curatedReads": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/readAllocation"}
+        },
+        "loginCurrent": {"type": "integer", "minimum": 0},
+        "loginPrevious": {"type": "integer", "minimum": 0},
+        "negativeControls": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/negativeControl"}
+        },
+        "duplicateAttempts": {"type": "integer", "minimum": 0},
+        "lateFacts": {"type": "integer", "minimum": 0},
+        "arrivingFacts": {"type": "integer", "minimum": 0},
+        "unknownAttribution": {"type": "integer", "minimum": 0},
+        "organizations": {"type": "integer", "minimum": 1},
+        "actors": {"type": "integer", "minimum": 1},
+        "clusters": {"type": "integer", "minimum": 1},
+        "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "unknownEvidenceHash": {"type": "string"},
+        "cleanRiceAsOf": {"type": "string", "format": "date-time"}
+      }
+    },
+    "phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "startedAt", "finishedAt", "durationMs", "bounds", "metricsRecorded", "batches", "maxBatches", "inputRows", "outputRows", "duplicateRows"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "status": {"enum": ["PASS", "FAIL", "NOT_RUN"]},
+          "startedAt": {"type": "string", "format": "date-time"},
+          "finishedAt": {"type": "string", "format": "date-time"},
+          "durationMs": {"type": "integer", "minimum": 0},
+          "bounds": {"type": "string"},
+          "metricsRecorded": {"type": "boolean"},
+          "batches": {"type": "integer", "minimum": 0},
+          "maxBatches": {"type": "integer", "minimum": 0},
+          "inputRows": {"type": "integer", "minimum": 0},
+          "outputRows": {"type": "integer", "minimum": 0},
+          "duplicateRows": {"type": "integer", "minimum": 0},
+          "errorCode": {"type": "string"}
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "expected", "actual", "phase"],
+        "properties": {
+          "id": {"type": "string"},
+          "status": {"enum": ["PASS", "FAIL", "NOT_RUN"]},
+          "expected": {"type": "string"},
+          "actual": {"type": "string"},
+          "phase": {"type": "string"}
+        }
+      }
+    },
+    "latency": {"type": "array", "items": {"type": "object"}},
+    "resources": {"type": "object"},
+    "cleanup": {"type": "object"},
+    "limitations": {"type": "array", "items": {"type": "string"}},
+    "artifacts": {"type": "array", "items": {"type": "object"}}
+  },
+  "$defs": {
+    "readAllocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "current", "previous", "distinctActors"],
+      "properties": {
+        "operation": {"enum": ["listCatalog", "getCatalogItem", "getSourceCatalogItem", "listTemplates", "getTemplate", "getSourceTemplate"]},
+        "current": {"type": "integer", "minimum": 0},
+        "previous": {"type": "integer", "minimum": 0},
+        "distinctActors": {"type": "integer", "minimum": 0}
+      }
+    },
+    "negativeControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "count"],
+      "properties": {
+        "category": {"enum": ["unapproved_read_polling", "token_refresh", "machine_approved_read", "impersonated_write", "heartbeat_status_audit"]},
+        "count": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

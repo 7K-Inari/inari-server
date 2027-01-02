@@ -79,6 +79,67 @@ func TestActivityRecorderAndLoginReceipts(t *testing.T) {
 	}
 }
 
+func TestAllApprovedReadsActivateUsersWithoutExcludedInflation(t *testing.T) {
+	store := newAdoptionDatabase(t)
+	recorder := NewActivityRecorder(store)
+	asOf := time.Date(2026, time.January, 15, 12, 5, 0, 0, time.UTC)
+	recorder.now = func() time.Time { return asOf.Add(-time.Minute) }
+	ctx := context.Background()
+	operations := []string{"listCatalog", "getCatalogItem", "getSourceCatalogItem", "listTemplates", "getTemplate", "getSourceTemplate"}
+	for i, operation := range operations {
+		subject := "read-only-" + string(rune('a'+i))
+		for attempt := 0; attempt < 2; attempt++ {
+			if err := recorder.RecordMeaningfulRead(ctx, "org:a", subject, types.ActorClassHuman, operation); err != nil {
+				t.Fatalf("%s read: %v", operation, err)
+			}
+		}
+		if err := recorder.RecordMeaningfulRead(ctx, "org:a", "excluded-machine", types.ActorClassMachine, operation); err != nil {
+			t.Fatalf("machine %s exclusion: %v", operation, err)
+		}
+	}
+	for _, operation := range []string{"getOverview", "listAuditEvents", "tokenRefresh", "listClusters"} {
+		if err := recorder.RecordMeaningfulRead(ctx, "org:a", "excluded-only", types.ActorClassHuman, operation); err == nil {
+			t.Fatalf("unapproved %s operation was accepted", operation)
+		}
+	}
+	if _, err := recorder.RecordLogin(ctx, LoginEvent{OrgID: "org:b", ActorSubject: "login-only", ActorClass: types.ActorClassHuman, EventID: uuid.New(), ContractVersion: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Refresh(ctx, asOf); err != nil {
+		t.Fatal(err)
+	}
+	orgA, err := store.Snapshot(ctx, ScopeOrganization, "org:a", Window24h, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orgA.ActiveUsers != 6 || orgA.Logins != 0 {
+		t.Errorf("six-operation org aggregate = %+v, want six distinct users and zero logins", orgA)
+	}
+	orgB, err := store.Snapshot(ctx, ScopeOrganization, "org:b", Window24h, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orgB.ActiveUsers != 0 || orgB.Logins != 1 || orgB.ActiveOrganizations != 0 {
+		t.Errorf("login-only org aggregate = %+v, want zero active users/orgs and one login", orgB)
+	}
+	instance, err := store.Snapshot(ctx, ScopeInstance, "", Window24h, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instance.ActiveUsers != 6 || instance.Logins != 1 {
+		t.Errorf("instance aggregate = %+v, want six users and one separate login", instance)
+	}
+	var excludedFacts, tokenReceipts int
+	if err := store.database.Pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM adoption_activity_facts WHERE actor_subject IN ('excluded-only','excluded-machine','login-only') AND kind='user_activity'),
+		(SELECT count(*) FROM adoption_event_receipts WHERE actor_subject='excluded-only')`).Scan(&excludedFacts, &tokenReceipts); err != nil {
+		t.Fatal(err)
+	}
+	if excludedFacts != 0 || tokenReceipts != 0 {
+		t.Errorf("excluded user facts/token receipts = %d/%d, want 0/0", excludedFacts, tokenReceipts)
+	}
+}
+
 func TestActivityRecorderPersistsFailureGapAfterRequestCancellation(t *testing.T) {
 	store := newAdoptionDatabase(t)
 	recorder := NewActivityRecorder(store)
